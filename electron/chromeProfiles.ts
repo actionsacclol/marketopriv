@@ -210,6 +210,9 @@ function chromeExe(): string | null {
   return candidates.find((c) => fs.existsSync(c)) ?? null;
 }
 
+/** Google Chrome is on this computer, in one of the places it installs to. */
+export const installed = (): boolean => !!chromeExe();
+
 const launchedAt = new Map<string, number>();
 /** When that Chrome profile was last opened from here (0 = never). */
 export const lastLaunch = (dir: string): number => launchedAt.get(dir) ?? 0;
@@ -222,6 +225,22 @@ export function launch(dir: string): void {
   if (!exe) throw new Error('Google Chrome was not found on this computer.');
   launchedAt.set(dir, Date.now());
   const child = spawn(exe, [...rootArgs(), `--profile-directory=${p.dir}`], { detached: true, stdio: 'ignore' });
+  child.on('error', () => {});
+  child.unref();
+}
+
+/**
+ * Open Chrome on its extensions page, where the Krypt Marketo extension is added by hand: in that Chrome profile when
+ * one is given (only one from Chrome's own list), otherwise in the profile Chrome opens by itself. The address is
+ * fixed here and never comes from the window.
+ */
+export function openExtensions(dir?: string): void {
+  const exe = chromeExe();
+  if (!exe) throw new Error('Google Chrome was not found on this computer.');
+  const p = dir ? list(true).find((x) => x.dir === dir) : undefined;
+  if (dir && !p) throw new Error('That Chrome profile is not in Chrome any more. Pick another one on the Setup page.');
+  if (p) launchedAt.set(p.dir, Date.now());
+  const child = spawn(exe, [...rootArgs(), ...(p ? [`--profile-directory=${p.dir}`] : []), 'chrome://extensions/'], { detached: true, stdio: 'ignore' });
   child.on('error', () => {});
   child.unref();
 }

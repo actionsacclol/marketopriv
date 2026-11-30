@@ -147,7 +147,7 @@ export function exportLogs(out: string, info: string[]): { file: string; files: 
     [
       `Krypt Marketo ${app.getVersion()}${app.isPackaged ? '' : ' (development copy)'}`,
       `Exported ${new Date().toISOString()}`,
-      `System: ${os.type()} ${os.release()} ${process.arch}, ${Math.round(os.totalmem() / 1073741824)} GB memory, ${os.cpus().length} CPU threads`,
+      `System: ${os.type()} ${os.release()} ${process.arch},${Math.round(os.totalmem() / 1073741824)} GB memory, ${os.cpus().length} CPU threads`,
       `Electron ${process.versions.electron}, Chromium ${process.versions.chrome}, Node ${process.versions.node}`,
       ...info,
       '',

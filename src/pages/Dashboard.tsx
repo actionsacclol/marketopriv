@@ -1,6 +1,6 @@
 import { runCountdown, runWhen } from '../lib/autopilotWindow';
 import { useEffect, useMemo, useState } from 'react';
-import { Activity, Bot, CircleAlert, Clapperboard, Eye, Heart, LineChart, MousePointerClick, Play, Radio, Send, ShieldCheck, Sparkles, UserPlus, Wand2, Zap } from 'lucide-react';
+import { Activity, Bot, CircleAlert, Clapperboard, Eye, Heart, LineChart, MousePointerClick, OctagonX, Play, Radio, Send, ShieldCheck, Sparkles, UserPlus, Wand2, Zap } from 'lucide-react';
 import type { AccountSnapshot, McpActivity, Session, Site } from '@shared/types';
 import { SITE_LABEL, sameHandle } from '@shared/warmup';
 import { Card, Empty, GhostButton, Section, StatusChip } from '../components/ui';
@@ -10,6 +10,9 @@ import { GLASS_RINGS, GLASS_TINTS } from '../components/glass/glassPresets';
 import { ReelThumb } from '../components/ReelThumb';
 import { PlatformTile } from '../components/Platforms';
 import { PlatformPanel } from '../components/PlatformPanel';
+import { HubNotices } from '../components/HubNotices';
+import { SetupChecklist } from '../components/SetupChecklist';
+import { dueWord, firstPostDue } from '../lib/setupChecklist';
 import { accountSites, openSite, SITE_COLOR, SITE_ICON } from '../lib/platforms';
 import { refreshAutopilot, useApp } from '../state/store';
 import { cls, fmtDate, fmtNum, timeAgo } from '../lib/format';
@@ -256,6 +259,29 @@ function AutopilotCard() {
   const toast = useApp((s) => s.toast);
   const ai = ap?.ais.find((x) => x.id === ap.ai)?.name ?? 'Claude Code';
   const on = !!ap?.on;
+  // Force stop asks once more before it ends a run (the question goes away by itself after a few seconds).
+  const [sure, setSure] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  useEffect(() => {
+    if (!sure) return;
+    const t = setTimeout(() => setSure(false), 6000);
+    return () => clearTimeout(t);
+  }, [sure]);
+  const forceStop = (): void => {
+    if (!sure) return setSure(true);
+    setSure(false);
+    setStopping(true);
+    void window.marketo.autopilot
+      .stop()
+      .then((r) => {
+        if (r.ok) toast('ok', on ? 'Run stopped. Autopilot stays on: the next run starts at its time.' : 'Run stopped.');
+        else toast('error', r.message ?? 'Could not stop the run.');
+      })
+      .finally(() => {
+        setStopping(false);
+        void refreshAutopilot();
+      });
+  };
   return (
     <GlassPanel preset="card" tint={on ? GLASS_TINTS.brand : GLASS_TINTS.card} style={on ? { boxShadow: GLASS_RINGS.brand } : undefined} className="relative overflow-hidden rounded-2xl p-5">
       <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-krypt-muted">
@@ -297,6 +323,17 @@ function AutopilotCard() {
         <GhostButton small onClick={() => go('autopilot')}>
           {on ? 'Reports' : 'Set it up'}
         </GhostButton>
+        {ap?.running || stopping ? (
+          <button
+            type="button"
+            disabled={stopping}
+            onClick={forceStop}
+            title="Ends the run that is going right now. Chrome and Marketo stay open, and autopilot stays on."
+            className={`ml-auto inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60 ${sure ? 'border-rose-400 bg-rose-500/80 text-white' : 'border-rose-400/40 bg-rose-500/15 text-rose-100 hover:bg-rose-500/30'}`}
+          >
+            <OctagonX className="h-3.5 w-3.5" /> {stopping ? 'Stopping…' : sure ? 'Stop this run?' : 'Force stop'}
+          </button>
+        ) : null}
       </div>
     </GlassPanel>
   );
@@ -360,6 +397,8 @@ export default function Dashboard() {
   const postsDone = sites.reduce((n, s) => n + s.posts.done, 0);
   const postsTarget = sites.reduce((n, s) => n + s.posts.target, 0);
   const signedIn = sites.filter((s) => s.tone === 'ok').length;
+  // Nothing to post today (a new account's first warm-up days): when the plan has its first post.
+  const firstPost = account && !postsTarget ? firstPostDue(account, db) : null;
 
   // Followers on every platform (latest snapshot each).
   const followers = sites
@@ -383,6 +422,9 @@ export default function Dashboard() {
   return (
     <div className="h-full overflow-auto px-8 pb-10 pt-7">
       {panelSite && account && <PlatformPanel a={account} s={panelSite} onClose={() => setPanel(null)} />}
+      {/* Problems the hub noticed by itself, then what is left before the first post */}
+      <HubNotices />
+      <SetupChecklist />
       {/* Hero */}
       <GlassPanel preset="hero" tint={GLASS_TINTS.hero} className="relative mb-6 overflow-hidden rounded-3xl p-7">
         <div className="pointer-events-none absolute -right-20 -top-24 h-72 w-72 rounded-full bg-krypt-pink/25 blur-3xl" />
@@ -401,8 +443,23 @@ export default function Dashboard() {
                   </span>{' '}
                   posts done today across {sites.length} platform{sites.length === 1 ? '' : 's'} · {signedIn} of {sites.length} signed in
                 </>
-              ) : (
+              ) : !account ? (
                 'Add an account and pick its platforms to start.'
+              ) : firstPost && firstPost.inDays > 0 ? (
+                <>
+                  {firstPost.day !== undefined ? (
+                    <>
+                      <span className="font-semibold text-white">Warm-up day {firstPost.day}</span>: watching and a few likes, no posts yet.
+                    </>
+                  ) : (
+                    'No posts are due today.'
+                  )}{' '}
+                  First post {firstPost.inDays > 1 ? 'on ' : ''}
+                  {dueWord(firstPost)}
+                  {sites.length > 1 ? ` (${SITE_LABEL[firstPost.site]})` : ''} · {signedIn} of {sites.length} signed in
+                </>
+              ) : (
+                'No posts are planned for today. Posts a day and the daily limits are set on the Accounts page.'
               )}
             </p>
           </div>

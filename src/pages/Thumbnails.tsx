@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, FolderOpen, Image as ImageIcon, Loader2, Sparkles } from 'lucide-react';
 import type { LongVideo, Reel, ReelCover } from '@shared/types';
-import { COVER_COLORS, COVER_LOOKS, COVER_PLACES, COVER_SAFE, DEFAULT_COVER, cleanCover } from '@shared/covers';
+import { COVER_COLORS, COVER_LOOKS, COVER_PLACES, COVER_SAFE, cleanCover, coverDefaults } from '@shared/covers';
 import { timingFor } from '@shared/presets';
 import { Card, Empty, GhostButton, Page, PrimaryButton, Toggle } from '../components/ui';
 import { ReelThumb } from '../components/ReelThumb';
@@ -23,7 +23,7 @@ const totalOf = (r: Reel): number => {
   }
 };
 const fresh = (p: string, at?: string): string => `${window.marketo.app.mediaUrl(p)}?v=${encodeURIComponent(at ?? '')}`;
-const startOf = (r: Reel): ReelCover => cleanCover({ ...DEFAULT_COVER, text: '', t: Math.min(1.2, totalOf(r) / 2), ...r.cover }, totalOf(r));
+const startOf = (r: Reel): ReelCover => cleanCover({ ...coverDefaults(r), text: '', t: Math.min(1.2, totalOf(r) / 2), ...r.cover }, totalOf(r));
 
 function Seg<T extends string>({ value, options, onChange }: { value: T; options: Array<{ id: T; label: string }>; onChange: (v: T) => void }) {
   return (

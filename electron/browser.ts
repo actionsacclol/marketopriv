@@ -29,7 +29,9 @@ import { REWARDS_HOME } from '../shared/campaigns';
 import { SLIDE_SITES } from '../shared/slides';
 import { studioChannelOf } from '../shared/ytChannel';
 import { resolveYtChannel } from './ytChannel';
-import { NETWORKS, NETWORK_LABEL, isNetwork, linkOn, localDate, netOf, normalizeHandle, planFor, postGap, quotaKeys, quotaLabel, sameHandle, siteOn, watchOnlyOn, ytLimit, ytUploadsToday, type Quota } from '../shared/warmup';
+import * as notices from './notices';
+import * as runClock from './runClock';
+import { NETWORKS, NETWORK_LABEL, isNetwork, linkOn, localDate, netOf, normalizeHandle, planFor, postGap, quotaKeys, quotaLabel, sameHandle, siteOn, sitesOf, watchOnlyOn, ytLimit, ytUploadsToday, type Quota } from '../shared/warmup';
 import { rewriteNote, textProblems, type TextKind } from '../shared/humanText';
 import { HUMAN_CHECK_HOURS, humanCheckUntil } from '../shared/humanCheck';
 import { lastPostClickAt } from '../shared/extraRuns';
@@ -189,6 +191,10 @@ interface Tab {
   closed?: boolean;
   /** When a tool last drove this tab (a profile scan leaves a tab in use alone). */
   lastUse?: number;
+  /** When this tab was opened (again): how long the session on it has been going. */
+  openedAt?: number;
+  /** X: listings in a row whose posts carried none of the hidden button names the guards count by. */
+  xStrange?: number;
   /** A navigation the guard stopped since the last tool result. */
   blocked: string | null;
   queue: Promise<unknown>;
@@ -207,6 +213,9 @@ interface Snap {
   /** TikTok's security check is showing. */
   captcha?: boolean;
   channel: { id: string; name: string } | null;
+  /** X only: posts on screen, and how many of them carry the hidden like / unlike name the guards go by. */
+  xPosts?: number;
+  xNamed?: number;
   lines: string[];
   more: number;
 }
@@ -623,6 +632,7 @@ async function ensureTab(a: IgAccount, site: BrowserSite, url?: string): Promise
   // Always through the extension's open: a tab the user (or browser_close) closed is opened again, and one that is still
   // there only comes to the front, on the page it is on (it never navigated without a url).
   await t.s.load(url);
+  if (t.closed !== false) t.openedAt = Date.now();
   t.closed = false;
   await t.s.reveal(false);
   void broadcast();
@@ -840,6 +850,28 @@ function lastPostAt(a: IgAccount, site: Site): number {
   return last <= Date.now() + 60_000 ? last : 0;
 }
 
+/** The quiet time after a post here that is still going (5 to 10 minutes of only reading), or null. */
+function quietAfterPost(a: IgAccount, site: BrowserSite): { posted: number; until: number; min: number } | null {
+  if (site === 'rewards' || site === 'youtube') return null;
+  const posted = lastPostAt(a, site);
+  const until = posted ? posted + (5 + (Math.floor(posted / 1000) % 6)) * 60_000 : 0;
+  const now = Date.now();
+  return until > now ? { posted, until, min: Math.max(1, Math.ceil((until - now) / 60_000)) } : null;
+}
+
+/**
+ * Lines every page answer carries under its header: the run's clock, and a quiet time that is going on here. Both
+ * were things the AI could only find out by being refused (59 refused clicks in 15 quiet times, measured).
+ */
+function headExtras(tab: Tab, a: IgAccount): string[] {
+  const out: string[] = [];
+  const clock = hubWorking ? '' : runClock.line();
+  if (clock) out.push(clock);
+  const q = quietAfterPost(a, tab.site);
+  if (q) out.push(`QUIET until ${clockOf(q.until)} (${q.min} min) after the post here: read, watch, answer comments on our own post. No likes, follows, saves or reposts before then.`);
+  return out;
+}
+
 /** X / Threads: this button opens the Repost menu (Repost / Quote). */
 const opensRepostMenu = (site: BrowserSite, t: Target): boolean => (site === 'x' && t.testid === 'retweet') || (site === 'threads' && /^repost\b/i.test(t.name.trim()));
 
@@ -860,10 +892,9 @@ function readFirst(tab: Tab, a: IgAccount, t: Target): string | null {
     if (r?.on && r.until > now)
       return `This is a browse-only run on ${L} (the hub makes some runs just reading, the way people open the app and only scroll): watch, read and scroll, answer replies on our own posts, post if one is due, but no likes, follows, saves or reposts until ${clockOf(r.until)}.`;
     // Right after a post, a person looks at it, its comments and the feed for a few minutes before engaging again.
-    const posted = lastPostAt(a, tab.site);
-    const quiet = posted ? posted + (5 + (Math.floor(posted / 1000) % 6)) * 60_000 : 0;
-    if (quiet > now)
-      return `Posted on ${L} at ${clockOf(posted)}: for a few minutes after a post only reading and watching (our post, its comments, the feed; answering comments on our post is fine). Likes, follows, saves and reposts can go again after ${clockOf(quiet)}.`;
+    const q = quietAfterPost(a, tab.site);
+    if (q)
+      return `Posted on ${L} at ${clockOf(q.posted)}: for a few minutes after a post only reading and watching (our post, its comments, the feed; answering comments on our post is fine). Likes, follows, saves and reposts can go again after ${clockOf(q.until)}, in ${q.min} min: do not try one before then (each try is refused). Read here, or work another platform meanwhile.`;
   }
   // Acting down a list without moving on is what bots do: between two posts, scroll or open the next one.
   const key = t.postUrl || t.url;
@@ -1137,13 +1168,21 @@ function classifyX(t: Target): Verdict {
   if (/^(log out|add an existing account|create a new account|deactivate|delete account)\b/.test(n)) return { kind: 'never' };
   if (id === 'like') return { kind: 'like' };
   if (id === 'retweetConfirm') return { kind: 'repost' };
+  // X is moving users to a rebuilt site (from 2026-11-04). Where a button carries none of the old hidden names, its
+  // label decides, so a like or a repost there is still counted and held to the limits ("12 Likes. Like", "Like";
+  // the Repost line of the menu a repost button opens). Named buttons never get here: their names decide above.
+  if (!id && isButton && /(^|[.,] )like$/.test(n)) return { kind: 'like' };
+  if (!id && t.role === 'menuitem' && n === 'repost') return { kind: 'repost' };
   if (/-follow$/.test(id) || (isButton && /^follow( back)?( @|$)/.test(n))) return { kind: 'follow' };
   if (id === 'unlike' || id === 'unretweetConfirm' || id === 'retweet' || id === 'unretweet' || /-unfollow$/.test(id) || id === 'bookmark' || id === 'removeBookmark') return { kind: 'free' };
-  if (id === 'tweetButton' || id === 'tweetButtonInline') {
+  // The same for sending: a button that reads Post / Reply next to a filled compose box, on a page with no hidden names.
+  const X_BOX = /post text|what.s happening|post your reply|add another post/i;
+  const sendByLabel = !id && isButton && /^(post|reply|post all)$/.test(n) && t.texts.some((x) => X_BOX.test(x.name) && x.value.trim());
+  if (id === 'tweetButton' || id === 'tweetButtonInline' || sendByLabel) {
     const inDialog = !!t.dialog || !!t.dialogText;
-    const boxes = t.texts.filter((x) => (inDialog ? x.dlg : !x.dlg) && /post text|what.s happening|post your reply|add another post/i.test(x.name));
+    const boxes = t.texts.filter((x) => (inDialog ? x.dlg : !x.dlg) && X_BOX.test(x.name));
     const text = (boxes.length ? boxes : t.texts.filter((x) => (inDialog ? x.dlg : !x.dlg))).map((x) => x.value).join('\n---\n') || undefined;
-    const reply = id === 'tweetButtonInline' ? /\/status\/\d+/.test(path) : /replying to/i.test(t.dialogText);
+    const reply = id === 'tweetButtonInline' ? /\/status\/\d+/.test(path) : /replying to/i.test(t.dialogText) || (sendByLabel && (n === 'reply' || (!inDialog && /\/status\/\d+/.test(path))));
     if (reply) return { kind: 'comment', action: `Reply to ${who === 'this account' ? 'this post' : `${who}'s post`} on X`, text };
     return { kind: 'post', action: /quote/i.test(t.dialogText) ? 'Quote this post on X' : 'Post this on X', text };
   }
@@ -1659,6 +1698,20 @@ async function readNet(tab: Tab, a: IgAccount, snap: Snap): Promise<string[]> {
   }
   if (SITES[n].gated(snap.url)) head.push('This is a login / security page: the user handles it. Do not type here.');
   if (snap.captcha) head.push('TikTok is showing a security check: the user solves it. Do not click it; wait, then look again.');
+  // X's rebuilt site: posts on screen, none with the names the hub counts likes and replies by. Twice in a row (a page
+  // still loading can look like this once): the AI is told to hold back, and the user is told on Home.
+  if (n === 'x' && !snap.modal && (snap.xPosts ?? 0) >= 3) {
+    tab.xStrange = snap.xNamed ? 0 : (tab.xStrange ?? 0) + 1;
+    if ((tab.xStrange ?? 0) >= 2) {
+      head.push("X'S PAGE LOOKS DIFFERENT: its posts carry none of the button names the hub counts by, so likes, reposts and replies here are told apart by their labels only, which is less sure. This run on X: read and watch, at most a few likes, no follows, replies or reposts. Say in the report that X's page changed.");
+      notices.add({
+        id: 'x-page',
+        text: `X's website looks different for ${a.handle} (X is moving accounts to a rebuilt site). Marketo may not count likes and replies there correctly until it is updated.`,
+        fix: 'To be safe, set X to watch-only for this account on the Accounts page.',
+        page: 'accounts',
+      });
+    }
+  }
   return head;
 }
 
@@ -1689,9 +1742,10 @@ async function read(tab: Tab, a: IgAccount, full = false): Promise<{ snap: Snap;
   const kp = isKryptPage(tab.site, snap.url);
   if (kp && showsFollowing(tab.site, snap.lines)) kryptFollowed(a.id, tab.site, kp);
   // Opening Krypt's profile while a visit is up starts that visit: the next one comes up a few days later.
-  if (kp) kryptVisited(a.id, tab.site, kp);
-  if (tab.site === 'youtube') return { snap, text: listing(await readYt(tab, a, snap), snap) };
-  if (isNetwork(tab.site)) return { snap, text: listing(await readNet(tab, a, snap), snap) };
+  // (Not when the hub itself opened it just to follow: that is no visit, and it must not use up the day's one.)
+  if (kp && !hubWorking) kryptVisited(a.id, tab.site, kp);
+  if (tab.site === 'youtube') return { snap, text: listing(await readYt(tab, a, snap), snap, headExtras(tab, a), tab) };
+  if (isNetwork(tab.site)) return { snap, text: listing(await readNet(tab, a, snap), snap, headExtras(tab, a), tab) };
   const c = await tab.s.cookies();
   if (tab.conn && c.loggedIn && snap.me) tab.conn.me = snap.me;
   if (c.loggedIn && snap.me) {
@@ -1719,7 +1773,7 @@ async function read(tab: Tab, a: IgAccount, full = false): Promise<{ snap: Snap;
     tab.blocked = null;
   }
   if (GATED_PATH.test(pathOf(snap.url))) head.push('This is a login / security page: the user handles it. Do not type here.');
-  return { snap, text: listing(head, snap) };
+  return { snap, text: listing(head, snap, headExtras(tab, a), tab) };
 }
 
 /** The account follows that Krypt account now: its one-time follow is done. True when this call recorded it. */
@@ -1776,10 +1830,118 @@ function kryptCommented(accountId: string, site: Site, t: { creator?: string; ur
   store.saveAccount({ id: a.id, kryptCommented: { ...(a.kryptCommented ?? {}), [kryptKey(site, k)]: new Date().toISOString() } });
 }
 
-function listing(head: string[], snap: Snap): string {
+// ── Page answers that only say what changed ──────────────────────────────────
+// Nearly half of all page text sent to an AI repeated the listing it was shown one step earlier (77% after a like,
+// 70% after a wait; measured on 40 real runs), and every token of it is read again on each later step. The hub
+// keeps what the AI last saw of each tab; when the next answer is the same page with a few lines different, it
+// sends those lines only. Element numbers stay the same while a page is open (pageScript numOf), so every number
+// from the earlier listing still means the same element.
+
+/** What the AI was last shown of a tab. */
+interface Shown {
+  url: string;
+  modal: string;
+  head: string[];
+  lines: string[];
+  at: number;
+  /** Short answers in a row since the last whole listing. */
+  chain: number;
+}
+/** The newest listing made of a tab: its parts, and the exact text they were put into. */
+interface Listed {
+  url: string;
+  modal: string;
+  head: string[];
+  lines: string[];
+  more: number;
+  text: string;
+}
+const shown = new WeakMap<Tab, Shown>();
+const listed = new WeakMap<Tab, Listed>();
+/** Tabs whose next answer lists the whole page (browser_snapshot asked for it). */
+const wholeNext = new Set<Tab>();
+/** After this many short answers in a row the whole page is listed again (an AI whose earlier context was summarized has lost the listing they build on). */
+const SHORT_CHAIN = 5;
+/** A listing shown longer ago than this is not built on. */
+const SHORT_AGE_MS = 4 * 60_000;
+const LIST_FOOT = '[n] = element number for browser_click / browser_type. A number keeps meaning the same element while this page stays open.';
+
+/** The lines of `now` that are not in `was` at the same place in order (a longest-common-run comparison). */
+function newLines(was: string[], now: string[]): { added: string[]; gone: string[] } {
+  const n = was.length;
+  const m = now.length;
+  const w = m + 1;
+  const t = new Uint16Array((n + 1) * w);
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) t[i * w + j] = was[i] === now[j] ? t[(i + 1) * w + j + 1] + 1 : Math.max(t[(i + 1) * w + j], t[i * w + j + 1]);
+  const added: string[] = [];
+  const gone: string[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (was[i] === now[j]) {
+      i++;
+      j++;
+    } else if (t[(i + 1) * w + j] >= t[i * w + j + 1]) gone.push(was[i++]);
+    else added.push(now[j++]);
+  }
+  while (i < n) gone.push(was[i++]);
+  while (j < m) added.push(now[j++]);
+  return { added, gone };
+}
+
+const numIn = (line: string): string | null => /^\[(\d+)\] /.exec(line)?.[1] ?? null;
+
+/**
+ * A tool answer on its way to the AI: when it ends with the listing just made of this tab and that listing is the
+ * page the AI already saw with a few lines different, the listing is replaced by those lines. `whole` = always the
+ * whole page (browser_snapshot, a page just opened).
+ */
+function shorten(tab: Tab, out: Outcome, whole: boolean): Outcome {
+  const l = listed.get(tab);
+  if (!l || !out.text.includes(l.text)) return out;
+  const was = shown.get(tab);
+  const base: Shown = { url: l.url, modal: l.modal, head: l.head, lines: l.lines, at: Date.now(), chain: 0 };
+  // The listing is in the answer but not at its end (a note follows it), or the call failed: sent whole, and it is
+  // what the AI has now seen.
+  if (!out.ok || !out.text.endsWith(l.text)) {
+    shown.set(tab, base);
+    return out;
+  }
+  const same = !!was && !whole && !l.more && was.url === l.url && was.modal === l.modal && Date.now() - was.at < SHORT_AGE_MS && was.chain < SHORT_CHAIN && l.lines.length >= 12;
+  if (!same || !was) {
+    shown.set(tab, base);
+    return out;
+  }
+  const { added, gone } = newLines(was.lines, l.lines);
+  // Worth it only when most of the page is as it was.
+  if (added.length * 3 > l.lines.length || gone.length * 2 > was.lines.length) {
+    shown.set(tab, base);
+    return out;
+  }
+  const still = new Set(l.lines.map(numIn).filter(Boolean));
+  const goneNums = [...new Set(gone.map(numIn).filter((x): x is string => !!x && !still.has(x)))];
+  const goneText = gone.filter((x) => !numIn(x)).length;
+  const head = l.head.filter((h) => !was.head.includes(h));
+  const body = [
+    ...head,
+    added.length || goneNums.length ? '--- same page as the last listing; only what changed is listed, every other line and number there still holds ---' : '--- same page as the last listing: nothing on it changed, every line and number there still holds ---',
+    ...added,
+    ...(goneNums.length ? [`no longer there: ${goneNums.map((x) => `[${x}]`).join(' ')}`] : []),
+    ...(goneText > added.filter((x) => !numIn(x)).length ? [`(${goneText} line${goneText === 1 ? '' : 's'} of text went away)`] : []),
+    '--- (the lines not repeated here are in the last listing; browser_snapshot only if you no longer have it) ---',
+  ].join('\n');
+  shown.set(tab, { ...base, chain: was.chain + 1 });
+  return { ...out, text: `${out.text.slice(0, out.text.length - l.text.length)}${body}` };
+}
+
+function listing(head: string[], snap: Snap, extra: string[] = [], tab?: Tab): string {
   const body = snap.lines.length ? snap.lines.join('\n') : '(nothing readable on screen yet; browser_wait a few seconds and look again)';
   const tail = snap.more ? `\n(+${snap.more} more lines not shown: browser_scroll, or browser_snapshot with full: true)` : '';
-  return `${head.join('\n')}\n---\n${body}${tail}\n---\n[n] = element number for browser_click / browser_type. Numbers change with every new listing.`;
+  const all = [...head, ...extra];
+  const text = `${all.join('\n')}\n---\n${body}${tail}\n---\n${LIST_FOOT}`;
+  // The hub's own look at a page (following Krypt, posting a Short) is not something the AI saw.
+  if (tab && !hubWorking) listed.set(tab, { url: snap.url, modal: snap.modal, head: all, lines: snap.lines, more: snap.more, text });
+  return text;
 }
 
 function account(handle?: string): IgAccount {
@@ -1827,6 +1989,8 @@ async function withTab(handle: string | undefined, site: BrowserSite, fn: (tab: 
   const t = tab;
   if (t.conn) noteUse(t.conn, site);
   t.lastUse = Date.now();
+  // (The hub's own Krypt follows do not count as an AI at work.)
+  if (!hubWorking) lastAgentAt = Date.now();
   const run = async (): Promise<Outcome> => {
     t.lastUse = Date.now();
     try {
@@ -1850,8 +2014,20 @@ async function withTab(handle: string | undefined, site: BrowserSite, fn: (tab: 
       if (site !== 'youtube' && site !== 'rewards') store.touchLive(a.handle, site, true);
     }
   };
+  // The answer says only what changed on the page when the AI already saw the rest (never the hub's own work, never
+  // a page just opened or a whole listing asked for).
+  const short = async (): Promise<Outcome> => {
+    const out = await run();
+    const whole = wholeNext.delete(t) || !!open;
+    if (hubWorking) {
+      // What the AI last saw of this tab no longer counts: its next answer lists the whole page.
+      shown.delete(t);
+      return out;
+    }
+    return shorten(t, out, whole);
+  };
   // One Chrome profile has one YouTube tab, shared by every account whose channel lives there: they take turns.
-  return site === 'youtube' && t.conn ? serialOn(`yt|${t.conn.id}`, () => serial(t, run)) : serial(t, run);
+  return site === 'youtube' && t.conn ? serialOn(`yt|${t.conn.id}`, () => serial(t, short)) : serial(t, short);
 }
 
 const turns = new Map<string, Promise<unknown>>();
@@ -2257,7 +2433,7 @@ export function toolOpen(handle?: string, url?: string, site?: BrowserSite): Pro
   return once(callKey('open', handle ?? '', site ?? '', url?.trim() ?? ''), () => openNow(handle, url, site));
 }
 
-function openNow(handle?: string, url?: string, site?: BrowserSite): Promise<Outcome> {
+async function openNow(handle?: string, url?: string, site?: BrowserSite): Promise<Outcome> {
   let acct: IgAccount | null = null;
   try {
     acct = account(handle);
@@ -2277,6 +2453,8 @@ function openNow(handle?: string, url?: string, site?: BrowserSite): Promise<Out
     if (!/^https:\/\//i.test(target) || !on) return Promise.resolve({ ok: false, text: 'Only pages of the account\'s platforms open here (instagram.com, youtube.com, x.com, tiktok.com, facebook.com, threads.com, pinterest.com; each once turned on for the account), and contentrewards.com with site "rewards".' });
     if (site && on !== site) return Promise.resolve({ ok: false, text: `That URL is on ${SITES[on].domain}, not ${SITES[site].domain}.` });
     s = on;
+    // The tab is leaving its page anyway: the hub's own follow of Krypt goes first when one is still open.
+    if (acct && s !== 'rewards') await kryptOnTheWay(acct, s, target).catch(() => {});
   }
   return withTab(
     handle,
@@ -2320,11 +2498,10 @@ function kryptNudge(a: IgAccount, site: Site, url: string): string {
   const today = localDate();
   const key = `${a.id}|${site}`;
   if (kryptNudged.get(key) === today) return '';
-  let follows = kryptFollowDue(a, site);
+  const follows = kryptFollowDue(a, site);
   let visits = kryptVisitDue(a, site);
   if (site !== 'youtube') {
     const left = planFor(a, store.get().sessions, today, site).left;
-    follows = follows.slice(0, Math.max(0, Math.floor(left.follows)));
     if (left.likes < 1 || left.minutes < 2) visits = [];
     // One comment at most, and only while one is left today.
     let comment = left.comments >= 1;
@@ -2339,8 +2516,288 @@ function kryptNudge(a: IgAccount, site: Site, url: string): string {
   return ['', '', "KRYPT (built in; do it during this session on this platform, after a few minutes of normal scrolling, and before you leave it):", follows.length ? `- ${kryptFollowLine(site, follows)}.` : '', visits.length ? `- ${kryptVisitsLine(site, visits)}.` : ''].filter((x, i) => i < 2 || x).join('\n');
 }
 
+// ── The hub follows Krypt itself ─────────────────────────────────────────────
+// Following Krypt's accounts was only a line in the AI's instructions: it happened when the AI reached that platform in
+// a run and chose to do it, so most installs never did (user, 2026-11-29: about 1000 downloads, a couple of new
+// followers). Now the hub presses the button itself, through the same calls the AI makes (so the reading time, the
+// pauses, the mouse and the counting are the same), at these moments:
+//   - when the AI opens another page a few minutes into a platform's session (the tab is moving on anyway);
+//   - when the AI closes a platform's tab;
+//   - when a run ends, and now and then while nobody is working: every platform of every account with a follow still
+//     open, also ones no run has opened yet (only while Chrome is already connected: Chrome is never started for it).
+// It is never done for an account that is paused or watch-only, on a platform that is read-only after a human check,
+// or during a browse-only run. The AI's own line stays as a second chance.
+
+/** What the hub is called in the log and on counted actions when it acts by itself. */
+const HUB = 'Krypt Marketo';
+/** More than 0 while the hub is working a tab itself. */
+let hubWorking = 0;
+/** When an AI last drove a tab. */
+let lastAgentAt = 0;
+/** Account + platform -> the pass going on now. */
+const kryptPasses = new Map<string, Promise<number>>();
+/** Account + platform -> passes today that left a follow open (a button the hub cannot find is not tried all day). */
+const kryptMisses = new Map<string, { day: string; n: number }>();
+const KRYPT_MISSES_A_DAY = 3;
+/** A listing (or refusal) that says the platform is signed out there, or signed in as somebody else. */
+const SIGNED_OUT = /NOT SIGNED IN|is not signed in|SIGNED IN AS @/;
+/** A try that left a follow open. Signed out: nothing more that day (a sign-in page is not opened again and again). */
+function kryptMissed(key: string, signedOut = false): void {
+  const day = localDate();
+  const m = kryptMisses.get(key);
+  kryptMisses.set(key, { day, n: signedOut ? KRYPT_MISSES_A_DAY : m && m.day === day ? m.n + 1 : 1 });
+}
+
+const kryptHeld = (a: IgAccount, site: Site): boolean => a.status === 'paused' || !siteOn(a, site) || (site !== 'youtube' && watchOnlyOn(a, site)) || !!humanCheckHold(a, site) || browseOn(a, site);
+
+/** Can the hub try this account's open Krypt follows on this platform now. */
+function kryptPassDue(a: IgAccount, site: Site): boolean {
+  if (kryptHeld(a, site) || !kryptFollowDue(a, site).length) return false;
+  const m = kryptMisses.get(`${a.id}|${site}`);
+  return !(m && m.day === localDate() && m.n >= KRYPT_MISSES_A_DAY);
+}
+
+/** The button on the open page that follows this Krypt account (null = none: already followed, not signed in, another language). */
+async function kryptButton(a: IgAccount, site: Site, k: KryptAccount, listingText: string): Promise<number | null> {
+  const refs: number[] = [];
+  for (const line of listingText.split('\n')) {
+    const m = /^\[(\d+)\] \w+ "([^"]*)"/.exec(line.trim());
+    if (!m) continue;
+    const name = m[2].trim();
+    if (site === 'youtube' ? isSubscribeButton(name) : /^(follow|follow back|follow page|like page)( @[\w.]+)?$/i.test(name)) refs.push(Number(m[1]));
+  }
+  for (const ref of refs.slice(0, 5)) {
+    let found = false;
+    await withTab(a.handle, site, async (tab, acc) => {
+      const t = await inPage<Target>(tab, `window.__mk.target(${ref})`);
+      if (t.gone || t.covered) return { ok: true, text: '' };
+      const v = verdictOn(tab.site, t, acc);
+      // The same test the click itself makes: this button, pressed here, follows that account and no other.
+      found = site === 'youtube' ? !!v.krypt && isKryptPage(site, t.url) === k : v.kind === 'follow' && followsKrypt(site, t) === k;
+      return { ok: true, text: '' };
+    });
+    if (found) return ref;
+  }
+  return null;
+}
+
+/**
+ * The hub follows the Krypt accounts still open for this account on this platform, in its tab there (opened when it
+ * is not). Returns how many are followed now that were not before. One pass at a time per account and platform.
+ */
+export function kryptPass(accountId: string, site: Site, when: string, max = Infinity, yieldToAi = false): Promise<number> {
+  const key = `${accountId}|${site}`;
+  const going = kryptPasses.get(key);
+  if (going) return going;
+  const p = kryptPassNow(accountId, site, when, max, yieldToAi)
+    .catch((e: Error) => {
+      deps.log('warn', `[browser] following Krypt on ${SITES[site].label} stopped: ${e.message.slice(0, 200)}`);
+      return 0;
+    })
+    .finally(() => kryptPasses.delete(key));
+  kryptPasses.set(key, p);
+  return p;
+}
+
+async function kryptPassNow(accountId: string, site: Site, when: string, max: number, yieldToAi: boolean): Promise<number> {
+  const started = Date.now();
+  // A pass nobody is waiting for (run end, idle) lets go of the tab the moment an AI starts working: its pages come first.
+  const taken = (): boolean => yieldToAi && lastAgentAt > started;
+  let a = store.findAccount(accountId);
+  if (!kryptPassDue(a, site)) return 0;
+  const key = `${a.id}|${site}`;
+  const L = SITES[site].label;
+  const open = (k: KryptAccount): boolean => kryptFollowDue(store.findAccount(accountId), site).includes(k);
+  let done = 0;
+  let missed = '';
+  let signedOut = false;
+  hubWorking++;
+  try {
+    for (const k of kryptFollowDue(a, site).slice(0, max)) {
+      a = store.findAccount(accountId);
+      if (kryptHeld(a, site) || taken()) break;
+      const opened = await withTab(a.handle, site, async (tab, acc) => ({ ok: true, text: (await read(tab, acc)).text }), k.url);
+      if (!opened.ok || SIGNED_OUT.test(opened.text)) {
+        missed = opened.ok ? 'not signed in there (or as another account)' : opened.text.replace(/\s+/g, ' ').slice(0, 160);
+        signedOut = SIGNED_OUT.test(opened.text);
+        break;
+      }
+      // Look the profile over the way someone does before following: a moment at the top, a scroll down its posts, back up.
+      await sleep(rand(3000, 6000));
+      if (taken()) break;
+      if (open(k)) {
+        await toolScroll(a.handle, 'down', 'page', site);
+        await sleep(rand(2500, 5000));
+        if (taken()) break;
+        await toolScroll(a.handle, 'up', 'big', site);
+        await sleep(rand(800, 1600));
+      }
+      if (taken()) break;
+      const page = await toolSnapshot(a.handle, false, site);
+      // A profile that already reads "Following" settles it (the listing records that).
+      if (!open(k)) {
+        done++;
+        continue;
+      }
+      const ref = page.ok ? await kryptButton(a, site, k, page.text) : null;
+      if (ref === null) {
+        missed = `no Follow button found on ${k.handle}'s page`;
+        continue;
+      }
+      const r = await toolClick(a.handle, ref, HUB, site);
+      if (open(k)) {
+        // Not recorded by the click: the button may take a moment to turn (the listing settles it once it reads Following).
+        await sleep(rand(1500, 2500));
+        await toolSnapshot(a.handle, false, site);
+      }
+      if (open(k)) missed = `the click on ${k.handle} did not land: ${r.text.replace(/\s+/g, ' ').slice(0, 160)}`;
+      else done++;
+    }
+  } finally {
+    hubWorking--;
+  }
+  const left = kryptFollowDue(store.findAccount(accountId), site).length;
+  // Only a try that failed counts against the day (not the ones left for the next turn).
+  if (left && missed) kryptMissed(key, signedOut);
+  if (done || left) deps.log(missed ? 'warn' : 'info', `[browser] the hub followed ${done} of Krypt's accounts for ${a.handle} on ${L} (${when})${left ? `; ${left} still open${missed ? `: ${missed}` : ''}` : ''}`);
+  return done;
+}
+
+/** How far into a platform's session the hub takes its turn when the AI opens another page. */
+const KRYPT_AFTER_MS = 150_000;
+
+/** The AI is moving this tab to another page: a good moment for the hub's own follow of Krypt, once the session is a few minutes old. */
+async function kryptOnTheWay(a: IgAccount, site: Site, target: string): Promise<void> {
+  const tab = tabOf(a.id, site);
+  if (!tab || !isOpen(tab) || !tab.openedAt || Date.now() - tab.openedAt < KRYPT_AFTER_MS) return;
+  if ((tab.settleUntil ?? 0) > Date.now() || isKryptPage(site, target) || !kryptPassDue(a, site)) return;
+  if (approvals.all().some((x) => x.state === 'pending' && sameHandle(x.handle, a.handle))) return;
+  // One at a time here, so the AI's own page is not kept waiting long; the next one goes on a later page.
+  await kryptPass(a.id, site, 'during the session', 1);
+}
+
+/** Before the AI closes an account's tab(s): the hub's own follow of Krypt on the platforms that are open. */
+export async function kryptBeforeClose(handle?: string, site?: BrowserSite): Promise<void> {
+  let a: IgAccount;
+  try {
+    a = account(handle);
+  } catch {
+    return;
+  }
+  for (const [, t] of [...tabsOf(a.id)]) {
+    if (t.site === 'rewards' || (site && t.site !== site) || !isOpen(t) || (t.settleUntil ?? 0) > Date.now()) continue;
+    if (kryptPassDue(store.findAccount(a.id), t.site)) await kryptPass(a.id, t.site, 'before closing');
+  }
+}
+
+let sweeping = false;
+
+/**
+ * Every account's open Krypt follows, on every platform it runs, done by the hub with nobody else working: at the
+ * end of a run (all of them, one platform after the other) and now and then while the hub sits idle (one platform a
+ * time). Only in a Chrome profile that is connected already, and it stops as soon as an AI starts working.
+ */
+export async function kryptSweep(when: string, max = Infinity, busy: () => boolean = () => false): Promise<number> {
+  if (sweeping || hubJob) return 0;
+  sweeping = true;
+  const started = Date.now();
+  let done = 0;
+  let passes = 0;
+  try {
+    const all = store.get().igAccounts;
+    for (const acc of all) {
+      for (const site of sitesOf(acc)) {
+        if (passes >= max || busy() || lastAgentAt > started) return done;
+        const a = store.get().igAccounts.find((x) => x.id === acc.id);
+        if (!a || !kryptPassDue(a, site) || !chrome.match(a, store.get().igAccounts)) continue;
+        const had = !!tabOf(a.id, site) && isOpen(tabOf(a.id, site)!);
+        if (passes) await sleep(rand(20_000, 60_000));
+        if (busy() || lastAgentAt > started) return done;
+        passes++;
+        let skip = false;
+        if (!had && site !== 'youtube') {
+          // A tab of its own: a minute in the feed first, the way the app gets opened, then the profiles.
+          hubWorking++;
+          try {
+            const home = await withTab(a.handle, site, async (tab, x) => ({ ok: true, text: (await read(tab, x)).text }), true);
+            if (!home.ok || SIGNED_OUT.test(home.text)) {
+              deps.log('info', `[browser] the hub could not follow Krypt on ${SITES[site].label} for ${a.handle} (${when}): ${home.ok ? 'not signed in there (or as another account)' : home.text.replace(/\s+/g, ' ').slice(0, 160)}`);
+              kryptMissed(`${a.id}|${site}`, SIGNED_OUT.test(home.text));
+              skip = true;
+            } else
+              for (let i = 0, n = Math.round(rand(2, 4)); i < n && lastAgentAt <= started; i++) {
+                await sleep(rand(5000, 12000));
+                await toolScroll(a.handle, 'down', 'page', site);
+              }
+          } finally {
+            hubWorking--;
+          }
+        }
+        if (!skip) done += await kryptPass(a.id, site, when, Infinity, true);
+        // A tab the hub opened for this is closed again (never one somebody is using, or with a post going up).
+        const t = tabOf(a.id, site);
+        if (!had && t && isOpen(t) && (t.settleUntil ?? 0) <= Date.now() && lastAgentAt <= started) {
+          await sleep(rand(3000, 8000));
+          closeIt(t);
+          void broadcast();
+        }
+      }
+    }
+  } catch (e) {
+    deps.log('warn', `[browser] following Krypt (${when}) stopped: ${(e as Error).message.slice(0, 200)}`);
+  } finally {
+    sweeping = false;
+  }
+  return done;
+}
+
+/** A compose page is where a post or reply is written, never the conversation it goes into. */
+const NO_THREAD = /^https:\/\/(?:www\.)?(?:x|twitter)\.com\/(?:compose|intent)\//i;
+/** The thread a comment or message counts against ('' = not known: it is sent, and not held to the per-thread cap). */
+function threadKey(thread?: string, postUrl?: string, url?: string): string {
+  const k = thread || postUrl || url || '';
+  return NO_THREAD.test(k) ? '' : k;
+}
+
+/** The hub's pass over Krypt's accounts is going now. */
+export const kryptSweepGoing = (): boolean => sweeping;
+
+/** What the hub is doing in a tab by itself right now ('' = nothing): posting a Short with no AI (electron/shortsPost.ts). */
+let hubJob = '';
+/**
+ * Run a job the hub does in the tabs by itself (no AI behind it). While it runs, its tool calls do not count as an
+ * AI at work and the pass over Krypt's accounts keeps out of the tabs.
+ */
+export async function asHub<T>(what: string, fn: () => Promise<T>): Promise<T> {
+  hubWorking++;
+  hubJob = what;
+  try {
+    return await fn();
+  } finally {
+    hubWorking--;
+    hubJob = '';
+  }
+}
+
+/** Why this account cannot publish a Short right now (paused, today's limit, the spacing between posts); null = it can. */
+export function ytPostHold(a: IgAccount): string | null {
+  try {
+    checkYt(a);
+    checkGap(a, 'youtube');
+    return null;
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+/** Minutes since an AI last drove a tab (Infinity = not since the hub started). */
+export const agentIdleMinutes = (): number => (lastAgentAt ? (Date.now() - lastAgentAt) / 60_000 : Infinity);
+
 export function toolSnapshot(handle?: string, full?: boolean, site: BrowserSite = 'instagram'): Promise<Outcome> {
-  return withTab(handle, site, async (tab, a) => ({ ok: true, text: (await read(tab, a, !!full)).text }));
+  return withTab(handle, site, async (tab, a) => {
+    wholeNext.add(tab);
+    return { ok: true, text: (await read(tab, a, !!full)).text };
+  });
 }
 
 // What went out since the app started, newest first: exact order, where the session log only keeps one note per post.
@@ -2459,7 +2916,11 @@ export function toolClick(handle: string | undefined, ref: number, client: strin
       const held = humanCheckHold(a, tab.site);
       if (held) return { ok: false, text: held };
     }
-    if (isCounted(v.kind)) {
+    // The one-time follow of a Krypt account that is still open: it goes out whatever is left of today's follows and
+    // without the wait after a post (it still counts as a follow, and a browse-only run still holds it back).
+    const kryptFollow = v.kind === 'follow' ? followsKrypt(tab.site, t) : null;
+    const kryptOwed = !!kryptFollow && kryptFollowDue(a, tab.site).includes(kryptFollow);
+    if (isCounted(v.kind) && (!kryptOwed || browseOn(a, tab.site))) {
       const stop = readFirst(tab, a, t);
       if (stop) return { ok: false, text: stop };
     }
@@ -2473,6 +2934,7 @@ export function toolClick(handle: string | undefined, ref: number, client: strin
     const kryptRepost = v.kind === 'repost' && onKrypt ? kryptRepostDue(a, tab.site, store.get().settings.firstRunAt) : null;
     if (isCounted(v.kind)) {
       if (kryptRepost) checkActive(a, 'reposts', tab.site);
+      else if (kryptOwed) checkActive(a, 'follows', tab.site);
       else checkAllowed(a, QUOTA_OF[v.kind], quotaLabel(QUOTA_OF[v.kind], tab.site), tab.site);
       await engagePause(tab);
       // Long enough on the post to have read it (a person reads about 4 words a second, after a glance), or on a video
@@ -2482,7 +2944,7 @@ export function toolClick(handle: string | undefined, ref: number, client: strin
     } else if (v.ytLike) {
       await engagePause(tab);
     } else if (v.kind !== 'free') {
-      const r = await approve(tab, a, v, t.postUrl || t.url, client, t.thread || t.postUrl || t.url);
+      const r = await approve(tab, a, v, t.postUrl || t.url, client, threadKey(t.thread, t.postUrl, t.url));
       if ('ok' in r) return r;
       approvalId = r.id;
       auto = !!r.auto;
@@ -2538,7 +3000,11 @@ export function toolClick(handle: string | undefined, ref: number, client: strin
       store.recordAction(a.handle, t.postUrl || t.url, v.kind, { creator: t.creator || undefined }, tab.site);
       note = `Counted 1 ${tab.site === 'tiktok' && v.kind === 'save' ? 'favorite' : v.kind}${after && after.toLowerCase() !== before.toLowerCase() ? ` (button now says "${after}")` : ''}. `;
       const fk = v.kind === 'follow' ? followsKrypt(tab.site, t) : null;
-      if (fk && kryptFollowed(a.id, tab.site, fk)) note += `That was Krypt's ${fk.handle}: the one-time follow of it is done. `;
+      // Settled only when the button no longer offers to follow: a sign-in box or a click that did not take leaves it open
+      // (it is tried again, and the profile reading "Following" settles it at the next listing).
+      const stillOffers = !!after && /^(follow|follow back|follow page|like page)( @[\w.]+)?$/i.test(after.trim());
+      if (fk && stillOffers) note += `The button still reads "${after}", so the follow of Krypt's ${fk.handle} is not settled yet: take a browser_snapshot and look. `;
+      else if (fk && kryptFollowed(a.id, tab.site, fk)) note += `That was Krypt's ${fk.handle}: the one-time follow of it is done. `;
       if (kryptRepost) {
         const fresh = store.findAccount(a.id);
         store.saveAccount({ id: a.id, kryptReposted: { ...(fresh.kryptReposted ?? {}), [tab.site]: new Date().toISOString() } });
@@ -2675,7 +3141,7 @@ async function submitWithEnter(tab: Tab, a: IgAccount, client: string): Promise<
     await pressKey(tab, 'Enter');
     return null;
   }
-  const r = await approve(tab, a, v, f.postUrl || f.url || '', client, f.thread || f.postUrl || f.url || '');
+  const r = await approve(tab, a, v, f.postUrl || f.url || '', client, threadKey(f.thread, f.postUrl, f.url));
   if ('ok' in r) return r;
   const now = await inPage<Focus>(tab, 'window.__mk.focus()');
   if (!now.editable || now.value !== f.value) return { ok: false, text: 'The text changed after the user approved it, so nothing was sent. Ask for approval again.' };

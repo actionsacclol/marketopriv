@@ -48,16 +48,59 @@ export function seek(v: HTMLVideoElement, t: number): Promise<void> {
   });
 }
 
+/**
+ * The frame the element shows once a jump has really landed. Right after "seeked" an element that is not on screen
+ * can still hand out the frame from before the jump, or none at all (seen 2026-11-29: stills of a clip showed the
+ * wrong second, or black); asking for the frame is what makes it catch up. So the frame is asked for until its own
+ * time is the target's, or, for a recording with no new frame at that moment, until it has stopped changing.
+ */
+async function landedFrame(v: HTMLVideoElement, target: number): Promise<VideoFrame | null> {
+  if (typeof VideoFrame === 'undefined') return null;
+  let last = NaN;
+  let same = 0;
+  for (let i = 0; i < 75; i++) {
+    let f: VideoFrame | null = null;
+    try {
+      f = new VideoFrame(v);
+    } catch {
+      /* no frame yet */
+    }
+    if (f) {
+      const t = f.timestamp / 1e6;
+      same = Math.abs(t - last) < 1e-4 ? same + 1 : 0;
+      last = t;
+      if ((t <= target + 0.05 && target - t < 0.12) || same >= 5) return f;
+      f.close();
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  return null;
+}
+
 /** Exact frames by seeking a <video> (for a handful of stills). */
 export async function seekingSource(path: string): Promise<FrameSource> {
   const v = videoElement(path);
   await waitMeta(v);
+  let copy: HTMLCanvasElement | null = null;
+  let lastT = NaN;
   return {
     size: { w: v.videoWidth, h: v.videoHeight },
     duration: Number.isFinite(v.duration) ? v.duration : 0,
     async frameAt(t) {
+      // A small step on from the last frame (a render going through the video) is drawn as before; a jump waits
+      // for the frame to land and hands back a copy of exactly that frame.
+      const jump = !(Math.abs(t - lastT) < 0.25);
+      lastT = t;
       await seek(v, t);
-      return v;
+      if (!jump) return v;
+      const f = await landedFrame(v, Math.max(0, Math.min(t, (v.duration || t) - 0.04)));
+      if (!f) return v;
+      copy ??= document.createElement('canvas');
+      copy.width = v.videoWidth;
+      copy.height = v.videoHeight;
+      copy.getContext('2d')!.drawImage(f, 0, 0, copy.width, copy.height);
+      f.close();
+      return copy;
     },
     dispose() {
       v.removeAttribute('src');

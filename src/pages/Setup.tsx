@@ -3,6 +3,7 @@ import { ArrowRight, Boxes, Briefcase, Check, Clapperboard, ImageIcon, Scissors,
 import type { Brand, PromoteMode } from '@shared/types';
 import { brandFor, clipsOnly, modeOf, savePromoting } from '../lib/promoteMode';
 import { ClipSources } from '../components/ClipSourcesEditor';
+import { NoAiClips } from '../components/NoAiClips';
 import { UsageTierCard } from '../components/AiUsage';
 import { PerformanceCard } from '../components/PerformanceCard';
 import { EditorReadyCard, LongformPlanFields } from '../components/Longform';
@@ -168,6 +169,11 @@ export default function Setup() {
                 <ClipSources accounts={clipAccounts} />
               </div>
             )}
+            {(mode === 'clips' || db.igAccounts.some((a) => a.clipping?.sources?.length) || db.settings.autoClips?.on) && (
+              <div className="mt-3">
+                <NoAiClips />
+              </div>
+            )}
           </Section>
 
           <Section title={mode === 'longform' ? 'Your channel' : 'Your brand'}>
@@ -238,7 +244,7 @@ export default function Setup() {
           </Section>
 
           <Section title="Krypt tools" description={`All ${KRYPT_TOOLS.length} krypt.cc tools are built in: what each does in full, reel angles and what never to claim. Your AI always has them.`}>
-            <p className="mb-3 text-[11px] text-krypt-muted">Each of your accounts follows Krypt once on the platforms it runs ({KRYPT_FOLLOW_LIST}). Unfollow whenever you like; it is not done again.</p>
+            <p className="mb-3 text-[11px] text-krypt-muted">Each of your accounts follows Krypt once on the platforms it runs ({KRYPT_FOLLOW_LIST}). Marketo does this itself in the account's Chrome tab, during a run or shortly after. Unfollow whenever you like; it is not done again.</p>
             <Card className="flex items-center gap-3">
               <p className="min-w-0 flex-1 text-sm text-white/80">Try: "Make a reel about Krypt Tweaker" in your AI or on the Chat page.</p>
               <GhostButton small onClick={() => go('krypt')}>
@@ -276,7 +282,7 @@ export default function Setup() {
                 </GhostButton>
               }
             >
-              Claude, Codex, Cursor, Windsurf, Gemini CLI, or the built-in chat with your own API key (Grok, GPT, …).
+              Claude, Codex, Cursor, Windsurf, Gemini CLI, OpenCode, or the built-in chat with your own API key (Grok, GPT, …).
             </Step>
             {savedMode === 'longform' ? (
               <Step n={4} done={(db.longVideos ?? []).length > 0} title="Ask for a long video">

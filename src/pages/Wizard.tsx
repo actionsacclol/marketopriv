@@ -12,10 +12,13 @@ import { CreatorCard } from '../components/CreatorCard';
 import { ElevenCard } from '../components/ElevenCard';
 import { ModelPicker, TierPicker } from '../components/AiUsage';
 import { USAGE_TIERS, type UsageTier } from '@shared/aiUsage';
-import { ExtensionSetup, chromeLabel, extensionCheck } from '../components/ExtensionSetup';
+import { CHROME_DOWNLOAD_URL, ExtensionSetup, chromeLabel, extensionCheck } from '../components/ExtensionSetup';
 import { Card, GhostButton, PrimaryButton, Toggle } from '../components/ui';
-import { useApp } from '../state/store';
+import { SetupLines, useSetupState } from '../components/SetupChecklist';
+import { refreshAutopilot, useApp } from '../state/store';
 import { cls } from '../lib/format';
+import { autopilotRunner, type SetupLine } from '../lib/setupChecklist';
+import { clearWizardStart, wizardStartStep } from '../lib/wizardStart';
 import { fieldsFor } from './Setup';
 import { EditorSetup, LongformPlanFields, useEditorStatus } from '../components/Longform';
 import { ClientRow } from './Agents';
@@ -44,6 +47,11 @@ const STEPS: Array<{ id: StepId; label: string }> = [
   { id: 'voice', label: 'Voice' },
   { id: 'rules', label: 'Daily rules' },
 ];
+/** The screens a mode goes through (a clip channel and a long-form channel each have one more after Start). */
+const stepsFor = (mode: Mode | null): Array<{ id: StepId; label: string }> =>
+  mode === 'clips' ? [STEPS[0], PLAN_STEP, ...STEPS.slice(1)] : mode === 'longform' ? [STEPS[0], EDITOR_STEP, { id: 'brand' as StepId, label: 'Channel' }, ...STEPS.slice(2)] : STEPS;
+/** The three lines of the setup checklist that are done here in the wizard. */
+const SETUP_KEYS = ['chrome', 'account', 'ai'] as const;
 
 const SITE_ICON: Record<Site, typeof AtSign> = { instagram: Instagram, tiktok: Music2, youtube: Youtube, x: AtSign, facebook: Facebook, threads: MessageCircle, pinterest: Pin };
 const SITE_ABOUT: Record<Site, string> = {
@@ -127,9 +135,23 @@ export default function Wizard() {
 
   // Run again with accounts already there: the wizard edits the active one.
   const existing: IgAccount | undefined = db.igAccounts.find((a) => sameHandle(a.handle, db.settings.handle)) ?? db.igAccounts[0];
-  const [step, setStep] = useState<StepId>('start');
   const startMode = modeOf(db);
-  const [mode, setMode] = useState<Mode | null>(db.brand.setupDone ? startMode : null);
+  /** The brand was saved at least once (a setup left on the first screens has none: it starts over from the top). */
+  const hadBrand = db.brand.setupDone && !!db.brand.name.trim();
+  /** A first setup: never finished, or left early ("Look around first"; an earlier version's "Skip setup" before the brand was saved) and continued now. Read once, when the wizard opens. */
+  const [firstTime] = useState(() => !db.brand.setupDone || !!db.settings.setupLeft || !db.brand.name.trim());
+  const [step, setStep] = useState<StepId>(() => {
+    // Reopened from Home ("Continue setup", or a line of the checklist): the screen asked for, else the one it was left on.
+    const want = wizardStartStep() ?? db.settings.setupLeft ?? '';
+    if (!want || !hadBrand) return 'start';
+    const list = stepsFor(startMode);
+    const i = list.findIndex((s) => s.id === want);
+    if (i < 0) return 'start';
+    // No account saved yet: the screens after Accounts have nothing to work on.
+    return !existing && i > list.findIndex((s) => s.id === 'where') ? 'where' : list[i].id;
+  });
+  useEffect(() => clearWizardStart(), []);
+  const [mode, setMode] = useState<Mode | null>(hadBrand ? startMode : null);
   const forKrypt = mode === 'krypt';
   const [clipping, setClipping] = useState<ClipSettings>(existing?.clipping ?? EMPTY_CLIPPING);
   const [brand, setBrand] = useState<Brand>(db.brand.name ? db.brand : { ...EMPTY_BRAND });
@@ -156,13 +178,21 @@ export default function Wizard() {
   const [pushProduct, setPushProduct] = useState(existing?.pushProduct ?? '');
   const [accountId, setAccountId] = useState<string | null>(existing?.id ?? null);
   const [clients, setClients] = useState<ClientInfo[]>([]);
-  const [auto, setAuto] = useState(false);
+  const ap = useApp((s) => s.autopilot);
+  /** The AI app that can run by itself here: installed as a command-line program and connected (Claude Code, Codex or OpenCode). */
+  const runner = autopilotRunner(ap, clients);
+  /** The autopilot switch as the user set it on the last screen (null = not touched). */
+  const [autoPick, setAutoPick] = useState<boolean | null>(null);
+  // Not touched: on for a first setup as soon as an AI app can run by itself; a setup run again shows autopilot as it is.
+  const auto = autoPick ?? (ap?.on ? true : firstTime && !!runner);
+  /** What Finish is doing right now, on its button. */
+  const [finishing, setFinishing] = useState('');
   /** The model scheduled runs use ('' = the AI app's own setting). */
   const [runModel, setRunModel] = useState<string | undefined>(useApp.getState().autopilot?.model);
   /** The usage tier: a new install starts on Low (a $20 plan lasts the month); an existing one shows what it runs. */
   const [tier, setTierState] = useState<UsageTier>(() => {
     const t = useApp.getState().autopilot?.tier;
-    return t ?? (db.brand.setupDone ? 'max' : 'low');
+    return t ?? (firstTime ? 'low' : 'max');
   });
   const pickTier = (t: UsageTier): void => {
     setTierState(t);
@@ -172,8 +202,9 @@ export default function Wizard() {
       setRunModel(r.data?.model ?? '');
     });
   };
-  const claudeReady = clients.some((c) => c.id === 'claude-code' && c.connected);
   const [busy, setBusy] = useState(false);
+  /** What is done and what is missing (the same list Home shows), for the last screen and for Finish. */
+  const setup = useSetupState(true);
 
   // ── What the picked Chrome profile is signed in to (read once it is connected; fills in the handles) ──
   const [scan, setScan] = useState<ProfileScan | null>(null);
@@ -211,8 +242,15 @@ export default function Wizard() {
 
   const refreshClients = (): void => void window.marketo.mcp.clients().then(setClients);
   useEffect(refreshClients, []);
+  // The AI screen and the last one show what is installed and connected right now.
+  useEffect(() => {
+    if (step !== 'ai' && step !== 'rules') return;
+    refreshClients();
+    void refreshAutopilot();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step]);
 
-  const steps = mode === 'clips' ? [STEPS[0], PLAN_STEP, ...STEPS.slice(1)] : mode === 'longform' ? [STEPS[0], EDITOR_STEP, { id: 'brand' as StepId, label: 'Channel' }, ...STEPS.slice(2)] : STEPS;
+  const steps = stepsFor(mode);
   const editor = useEditorStatus(step === 'editor' || (step === 'ai' && mode === 'longform'));
   const at = Math.max(0, steps.findIndex((s) => s.id === step));
   const next = (): void => setStep(steps[Math.min(steps.length - 1, at + 1)].id);
@@ -225,16 +263,26 @@ export default function Wizard() {
   };
   const close = (): void => {
     void doneFirstOpen();
+    // Still not finished: "Continue setup" on Home comes back to this screen.
+    if (firstTime && db.brand.setupDone && db.settings.setupLeft !== step) void window.marketo.db.updateSettings({ setupLeft: step });
     setWizard(false);
   };
-  /** Leave the wizard without finishing it: what is saved stays, the rest is on the Setup and Accounts pages. */
+  /**
+   * "Look around first": leave the wizard without finishing it. What is saved stays. The wizard does not open by
+   * itself again; Home's checklist shows what is left and its "Continue setup" button comes back to this screen.
+   */
   const skipAll = async (): Promise<void> => {
     setBusy(true);
+    // A new profile that came set up (made from another one) has nothing left to continue.
+    const cameSetUp = db.brand.setupDone;
     const r = await window.marketo.brand.save({ setupDone: true });
-    if (r.ok) await doneFirstOpen();
+    if (r.ok) {
+      await doneFirstOpen();
+      if (!cameSetUp) await window.marketo.db.updateSettings({ setupLeft: step });
+    }
     setBusy(false);
     if (!r.ok) return toast('error', r.message ?? 'Could not skip.');
-    toast('ok', db.brand.setupDone ? 'Setup skipped. This profile keeps what it was made with; Setup and Accounts have the rest.' : 'Setup skipped. The Setup page and Accounts have everything when you want it.');
+    toast('ok', cameSetUp ? 'Setup skipped. This profile keeps what it was made with; Setup and Accounts have the rest.' : 'Setup is not finished yet. Home shows what is left, and "Continue setup" there brings you back.');
     setWizard(false);
     go('dashboard');
   };
@@ -246,7 +294,7 @@ export default function Wizard() {
     if (mode) setDrafts((d) => ({ ...d, [mode]: brand }));
     const carry = { setupDone: brand.setupDone, ...((brand.creator ?? db.brand.creator) ? { creator: brand.creator ?? db.brand.creator } : {}) };
     // The mode's own saved copy (Setup keeps one per mode), else its defaults.
-    setBrand(drafts[m] ? { ...drafts[m]!, ...carry } : db.brand.setupDone && m === startMode ? { ...db.brand, ...carry } : brandFor(db, m, { ...brand, ...carry }));
+    setBrand(drafts[m] ? { ...drafts[m]!, ...carry } : hadBrand && m === startMode ? { ...db.brand, ...carry } : brandFor(db, m, { ...brand, ...carry }));
     setMode(m);
     // A long-form channel is a YouTube channel: YouTube starts picked.
     if (m === 'longform') setSites((v) => new Set<Site>([...v, 'youtube']));
@@ -327,19 +375,64 @@ export default function Wizard() {
     // A long-form channel posts no Shorts unless a number was typed for them on this page.
     if (accountId) await window.marketo.db.saveAccount({ id: accountId, targets: mode === 'longform' ? { youtube: 0, ...targets } : targets });
     const r = await window.marketo.brand.save({ ...brand, setupDone: true });
-    if (r.ok) await doneFirstOpen();
-    setBusy(false);
-    if (!r.ok) return toast('error', r.message ?? 'Could not save.');
-    if (auto) {
-      // The tier's run times; a tier never picked here is saved now, so the runs are sized to it.
-      if (!useApp.getState().autopilot?.tier) await window.marketo.autopilot.setTier(tier);
-      const a = await window.marketo.autopilot.enable({ ai: 'claude', times: USAGE_TIERS[tier].times });
-      if (!a.ok) toast('warn', `Autopilot did not turn on: ${a.message ?? 'unknown error'}. The Autopilot page has it.`);
+    if (r.ok) {
+      await doneFirstOpen();
+      if (db.settings.setupLeft) await window.marketo.db.updateSettings({ setupLeft: '' });
     }
-    toast('ok', auto ? 'Set up, with autopilot on.' : 'Set up. Your AI now works from this.');
+    if (!r.ok) {
+      setBusy(false);
+      return toast('error', r.message ?? 'Could not save.');
+    }
+    // A first setup with no tier saved yet: the one shown on the AI screen is saved now, so runs are sized to it.
+    if (firstTime && !useApp.getState().autopilot?.tier) await window.marketo.autopilot.setTier(tier);
+    let on = !!ap?.on;
+    let started = false;
+    let note = '';
+    if (auto && runner) {
+      // Already on with this AI app: left as it is (its times may be the user's own).
+      if (!(ap?.on && ap.ai === runner.id)) {
+        setFinishing('Turning autopilot on…');
+        const a = await window.marketo.autopilot.enable({ ai: runner.id, times: runTimes });
+        on = a.ok;
+        if (!a.ok) note = `Autopilot did not turn on: ${a.message ?? 'unknown error'}. The Autopilot page has it.`;
+      }
+      // The first run starts now, through the same path as "Run once now", instead of waiting for the clock.
+      if (on && firstRunAtFinish && !firstRunBlock) {
+        setFinishing('Starting the first run…');
+        const s = await window.marketo.autopilot.runNow(runner.id);
+        started = s.ok;
+        if (!s.ok) note = `Autopilot is on, but the first run did not start: ${s.message ?? 'unknown error'}. Press Run now on Home to try again.`;
+      }
+    } else if (autoPick === false && ap?.on) {
+      // Switched off here on purpose.
+      const d = await window.marketo.autopilot.disable();
+      on = !d.ok;
+      if (!d.ok) note = `Autopilot did not turn off: ${d.message ?? 'unknown error'}. The Autopilot page has it.`;
+    }
+    setFinishing('');
+    setBusy(false);
+    void refreshAutopilot();
+    // Say what is true: what is still missing comes before any "set up".
+    const left = (setup?.lines ?? []).filter((l) => (SETUP_KEYS as readonly string[]).includes(l.key) && !l.done).map((l) => l.title);
+    const missing = left.length ? ` Still missing: ${left.join('; ')}. Home lists each one with a button.` : '';
+    if (note) toast('warn', note);
+    if (started) toast(left.length ? 'warn' : 'ok', `${left.length ? 'Saved.' : 'Set up.'} The first run is starting now, in the background.${missing || ' Home shows it.'}`);
+    else if (left.length) toast('warn', `Saved, but not ready to run yet.${missing}`);
+    else if (on && firstRunAtFinish && firstRunBlock) toast('warn', `Set up, with autopilot on. The first run did not start: ${firstRunBlock}.`);
+    else if (on) toast('ok', 'Set up, with autopilot on. Home shows when the next run starts.');
+    else if (!note) toast('ok', 'Set up. Nothing runs by itself yet: say the first prompt to your AI, or turn on autopilot.');
     setWizard(false);
-    go(auto ? 'autopilot' : 'dashboard');
+    go('dashboard');
   };
+
+  // ── Autopilot on the last screen ──
+  /** No run ever happened here: Finish starts the first one instead of leaving it to the clock. */
+  const noRunYet = !!ap && ap.reports.length === 0 && !ap.running && db.sessions.length === 0;
+  const firstRunAtFinish = auto && !!runner && noRunYet;
+  /** Why that first run cannot start at Finish ('' = it can). A run with no account or no extension would only use up the AI plan. */
+  const firstRunBlock = !accountId ? 'no account is saved yet' : !extensionCheck(chrome, chromeDir || undefined).added ? 'the Marketo extension is not in Chrome yet' : '';
+  /** The run times autopilot gets: its own when it is on already, otherwise the picked usage tier's. */
+  const runTimes = ap?.on ? ap.times : USAGE_TIERS[tier].times;
 
   const st = browser.find((b) => b.accountId === accountId);
   const signedIn = (s: Site): boolean => (s === 'instagram' ? !!st?.loggedIn : s === 'youtube' ? !!st?.youtube?.loggedIn : !!st?.[s]?.loggedIn);
@@ -375,7 +468,7 @@ export default function Wizard() {
       <>
         <h1 className="text-3xl font-bold tracking-tight text-white">Welcome to Krypt Marketo</h1>
         <p className="mt-2 max-w-2xl text-sm text-krypt-muted">
-          Marketo makes short videos and runs your social accounts with the AI you already use: posting, warming up new accounts, replying to comments and messages, and learning what works. Setup takes about five minutes, and you can skip anything and finish it later.
+          Marketo makes short videos and runs your social accounts with the AI you already use: posting, warming up new accounts, replying to comments and messages, and learning what works. Setup takes 10 to 20 minutes, most of it in Chrome and in your AI app. You can look around first and finish it later from Home.
         </p>
         <VideoCard url={GUIDE_VIDEO_URL} thumb={GUIDE_VIDEO_THUMB} title="New here? Watch the guide first">
           Krypt walks through what Marketo does and how to set it up. Opens on YouTube in your browser.
@@ -594,7 +687,12 @@ export default function Wizard() {
   } else if (step === 'where') {
     if (where === 'chrome') {
       const c = extensionCheck(chrome, chromeDir);
-      if (!c.ready) warn = c.connected ? 'Chrome is running an older copy of the extension: reload it (see the check above).' : 'Chrome is not connected yet. You can go on and finish this later on the Accounts page, but nothing can run in Chrome until the checks above are green.';
+      if (!c.ready)
+        warn = c.connected
+          ? 'Chrome is running an older copy of the extension: reload it (see the check above).'
+          : chrome?.chromeInstalled === false && chrome.profiles.length === 0
+            ? 'Google Chrome was not found on this computer. You can go on, but nothing can run until Chrome is installed and the extension is added to it.'
+            : 'Chrome is not connected yet. You can go on and finish this later from Home, but nothing can run in Chrome until the checks above are green.';
     }
     onNext = saveAccount;
     body = (
@@ -771,6 +869,11 @@ export default function Wizard() {
             />
           </Card>
         )}
+        {mode === 'clips' && (
+          <p className="mt-4 text-xs text-krypt-muted">
+            No AI app or plan? Skip this step. A clip channel also runs without one: on the Setup page, switch on "No AI clips" and Marketo makes the clips itself. It can post them as YouTube Shorts too; other platforms you post yourself.
+          </p>
+        )}
         {mode === 'longform' && editor.status && (
           <div className="mt-3">
             <Status ok={editor.status.connected.length > 0}>
@@ -823,6 +926,55 @@ export default function Wizard() {
     );
   } else {
     const picked = SITES.filter((s) => sites.has(s));
+    /** Autopilot can be switched here: an AI app that runs by itself is found and connected, or autopilot is on already. */
+    const canAuto = !!runner || !!ap?.on;
+    const runsWith = (ap?.on ? ap.ais.find((x) => x.id === ap.ai)?.name : runner?.name) ?? 'your AI app';
+    const runsADay = `${runTimes.length} run${runTimes.length === 1 ? '' : 's'} a day`;
+    const timesText = runTimes.length > 1 ? `${runTimes.slice(0, -1).join(', ')} and ${runTimes[runTimes.length - 1]}` : runTimes.join('');
+    const needsRunner = 'This switch needs Claude Code, Codex or OpenCode installed as a command-line program and connected to Marketo (the "Your AI" step).';
+    const stillMissing = (setup?.lines ?? []).some((l) => (SETUP_KEYS as readonly string[]).includes(l.key) && !l.done);
+    /** A missing line's button goes to its screen of the wizard. */
+    const fixHere = (l: SetupLine): void => {
+      const k = l.fix?.kind;
+      if (k === 'get-chrome') return void window.marketo.app.openExternal(CHROME_DOWNLOAD_URL);
+      if (k === 'open-chrome')
+        return void window.marketo.chrome.open(l.fix?.dir ?? '').then((r) => {
+          if (!r.ok) toast('error', r.message ?? 'Could not open Chrome.');
+        });
+      setStep(k === 'sign-in' ? 'signin' : k === 'connect-ai' ? 'ai' : 'where');
+    };
+    const autopilotCard = (
+      <Card className="mt-4 space-y-2">
+        <Toggle
+          on={auto && canAuto}
+          onChange={(v) => (canAuto ? setAutoPick(v) : toast('warn', `${needsRunner} You can also turn autopilot on later, from the Autopilot page.`))}
+          label={ap?.on ? `Autopilot is on: ${runsADay} with ${runsWith}` : runner ? `Let it run by itself: autopilot, ${runsADay} with ${runsWith}` : 'Or let it run by itself: autopilot'}
+        />
+        <p className="text-[11px] text-krypt-muted">
+          {canAuto
+            ? `Your computer starts ${runsWith} at about ${timesText} every day to do the daily work. Each run begins up to 30 minutes after its time. ${ap?.on ? '' : `That is the ${USAGE_TIERS[tier].label} usage tier from the "Your AI" step. `}Keep the computer on and signed in. Change or stop it on the Autopilot page. Later, Create > Campaigns can get your posts paid per view (Content Rewards).`
+            : ap && !ap.supported
+              ? 'Scheduled runs work on Windows and macOS only. Here, say the line above to your AI yourself.'
+              : `${needsRunner} Or turn it on later from the Autopilot page.`}
+        </p>
+        {runner?.note && !ap?.on && <p className="text-[11px] text-amber-200/80">{`${runner.name}: ${runner.note}`}</p>}
+        {auto &&
+          firstRunAtFinish &&
+          (firstRunBlock ? (
+            <p className="flex items-start gap-1.5 text-xs leading-relaxed text-amber-300">
+              <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>The first run will not start at Finish: {firstRunBlock}. Home shows what is missing. Once that is done, press Run now there.</span>
+            </p>
+          ) : (
+            <p className="flex items-start gap-1.5 text-xs leading-relaxed text-emerald-300">
+              <Play className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>
+                A first run starts as soon as you press Finish, so you do not wait for the clock. It works in the background and should take about {USAGE_TIERS[tier].runMin} minutes. Home shows it.
+              </span>
+            </p>
+          ))}
+      </Card>
+    );
     body = (
       <>
         <h1 className="text-2xl font-bold text-white">{mode === 'longform' ? 'The channel plan' : 'Daily rules'}</h1>
@@ -851,8 +1003,9 @@ export default function Wizard() {
             <Toggle on={!!db.settings.askApproval} onChange={(v) => void window.marketo.db.updateSettings({ askApproval: v })} label="Ask me before the AI posts, comments or messages" />
             <p className="mt-1 text-[11px] text-krypt-muted">{db.settings.askApproval ? 'Each one waits at the top of Marketo for your Approve.' : 'Off: they go out right away, inside the daily limits.'} Deletes, blocks and account settings always ask.</p>
           </div>        </Card>
+        {canAuto && autopilotCard}
         <Card className="mt-4 space-y-2">
-          <div className="text-sm font-semibold text-white">Then say this to your AI</div>
+          <div className="text-sm font-semibold text-white">{canAuto ? 'Or say this to your AI yourself' : 'Then say this to your AI'}</div>
           <div className="flex items-center gap-2">
             <div className="input flex-1 text-sm text-white/90">{firstPrompt}</div>
             <GhostButton small onClick={() => void window.marketo.app.copyText(firstPrompt).then(() => toast('ok', 'Copied.'))}>
@@ -865,12 +1018,20 @@ export default function Wizard() {
               : 'It checks what is due on each platform, makes and posts the videos, warms up, and answers comments and messages. Run it once or a few times a day.'}
           </p>
         </Card>
-        <Card className="mt-4 space-y-1">
-          <Toggle on={auto} onChange={(v) => (claudeReady ? setAuto(v) : toast('warn', 'This switch needs Claude Code installed and connected (the "Your AI" step). With Codex, turn autopilot on from the Autopilot page after setup.'))} label="Or let it run by itself: autopilot, 3 times a day with Claude Code" />
-          <p className="text-[11px] text-krypt-muted">
-            {claudeReady ? 'Your computer starts Claude Code at about 9:00, 15:00 and 21:00 to do the daily work. Keep the computer on. Change or stop it on the Autopilot page. Later, Create > Campaigns can get your posts paid per view (Content Rewards).' :'This switch needs Claude Code installed and connected to Marketo. With Codex (its command-line program), or later, turn it on from the Autopilot page.'}
-          </p>
-        </Card>
+        {!canAuto && autopilotCard}
+        {setup && (
+          <Card className="mt-4">
+            <div className="text-sm font-semibold text-white">{stillMissing ? 'Before you finish: still missing' : 'Before you finish: all three are in place'}</div>
+            <p className="mt-1 text-xs text-krypt-muted">
+              {stillMissing
+                ? 'You can finish now and do these later: Home keeps this list, with a button on each line. Nothing can run on your accounts until they are done.'
+                : 'Chrome, your account and your AI are ready.'}
+            </p>
+            <div className="mt-2">
+              <SetupLines state={setup} only={[...SETUP_KEYS]} onFix={fixHere} />
+            </div>
+          </Card>
+        )}
       </>
     );
   }
@@ -922,7 +1083,7 @@ export default function Wizard() {
           )}
           {(!db.brand.setupDone || firstOpen) && (
             <GhostButton onClick={() => void skipAll()} disabled={busy}>
-              {firstOpen && db.brand.setupDone ? 'Skip, already set up' : 'Skip setup'}
+              {firstOpen && db.brand.setupDone ? 'Skip, already set up' : 'Look around first'}
             </GhostButton>
           )}
           {skippable && (
@@ -932,7 +1093,7 @@ export default function Wizard() {
           )}
           {isLast ? (
             <PrimaryButton onClick={() => void finish()} disabled={busy}>
-              <Check className="h-4 w-4" /> Finish
+              <Check className="h-4 w-4" /> {finishing || (busy ? 'Saving…' : auto && firstRunAtFinish && !firstRunBlock ? 'Finish and start the first run' : 'Finish')}
             </PrimaryButton>
           ) : (
             <PrimaryButton onClick={() => void doNext()} disabled={!canNext || busy}>

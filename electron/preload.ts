@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { Approval, BrowserStatus, ChatState, ChromeStatus, Db, KipState, MarketoApi, McpStatus, McpToolCall, UiFocus, VoiceStatus, WhisperStatus } from '../shared/types';
+import type { Approval, AutoClipStatus, BrowserStatus, HubNotice, ChatState, ChromeStatus, Db, KipState, MarketoApi, McpStatus, McpToolCall, UiFocus, VoiceStatus, WhisperStatus } from '../shared/types';
 
 // The only seam between renderer and main. Every invoke here has a matching
 // ipcMain.handle in electron/main.ts or electron/mcp/host.ts.
@@ -125,6 +125,7 @@ const api: MarketoApi = {
     setExtraRuns: (n) => ipcRenderer.invoke('autopilot:setExtraRuns', n),
     setTier: (tier) => ipcRenderer.invoke('autopilot:setTier', tier),
     runNow: (ai) => ipcRenderer.invoke('autopilot:runNow', ai),
+    stop: () => ipcRenderer.invoke('autopilot:stop'),
     openFolder: () => ipcRenderer.invoke('autopilot:openFolder'),
   },
   proxy: {
@@ -145,6 +146,7 @@ const api: MarketoApi = {
     status: () => ipcRenderer.invoke('chrome:status'),
     onStatus: (cb) => sub<ChromeStatus>('chrome:status', cb),
     open: (dir) => ipcRenderer.invoke('chrome:open', dir),
+    openExtensions: (dir) => ipcRenderer.invoke('chrome:openExtensions', dir),
     scan: (dir) => ipcRenderer.invoke('chrome:scan', dir),
     locals: () => ipcRenderer.invoke('chrome:locals'),
     make: (names) => ipcRenderer.invoke('chrome:make', names),
@@ -176,10 +178,19 @@ const api: MarketoApi = {
     stop: () => ipcRenderer.invoke('agent:stop'),
     reset: () => ipcRenderer.invoke('agent:reset'),
   },
+  notices: {
+    list: () => ipcRenderer.invoke('notices:list'),
+    dismiss: (id) => ipcRenderer.invoke('notices:dismiss', id),
+    onChanged: (cb) => sub<HubNotice[]>('notices:changed', cb),
+  },
   clips: {
     fetch: (url, span) => ipcRenderer.invoke('clips:fetch', url, span),
     save: (bytes, name) => ipcRenderer.invoke('clips:save', bytes, name),
     check: (url, seconds, said) => ipcRenderer.invoke('clips:check', url, seconds, said),
+    autoState: () => ipcRenderer.invoke('clips:autoState'),
+    autoMake: (handle) => ipcRenderer.invoke('clips:autoMake', handle),
+    autoPost: () => ipcRenderer.invoke('clips:autoPost'),
+    onAutoStatus: (cb) => sub<AutoClipStatus>('clips:autoStatus', cb),
   },
   screen: {
     toolClips: () => ipcRenderer.invoke('app:toolClips'),

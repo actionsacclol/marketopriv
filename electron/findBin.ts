@@ -20,6 +20,8 @@ export const UNIX_BIN_DIRS = [
   path.join(home, '.npm-global', 'bin'),
   path.join(home, '.bun', 'bin'),
   path.join(home, '.volta', 'bin'),
+  // opencode's own installer.
+  path.join(home, '.opencode', 'bin'),
   path.join(home, 'bin'),
 ];
 
@@ -95,6 +97,8 @@ function winBinDirs(): string[] {
     path.join(local, 'OpenAI', 'Codex', 'bin'),
     // Cursor's command-line agent (its installer's folder).
     path.join(local, 'cursor-agent'),
+    // opencode's own installer.
+    path.join(home, '.opencode', 'bin'),
     path.join(e.ProgramData ?? 'C:\\ProgramData', 'chocolatey', 'bin'),
   ];
 }

@@ -12,7 +12,9 @@ const RAW = String.raw`
   if (window.__mk && window.__mk.v === '__MK_VERSION__') return;
   const INTER = 'a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=textbox],[role=searchbox],[role=combobox],[role=menuitem],[role=menuitemradio],[role=tab],[role=checkbox],[role=radio],[role=switch],[role=option],[contenteditable=""],[contenteditable=true]';
   const FIELDS = 'textarea,input[type=text],input[type=search],input:not([type]),[contenteditable=""],[contenteditable=true],[role=textbox]';
-  const M = { n: 0, els: new Map() };
+  const M = { n: 0, els: new Map(), ids: new WeakMap(), path: '' };
+  /** An element's number: the one it already has on this page, else the next free one. */
+  const numOf = (el) => { let id = M.ids.get(el); if (!id) { id = ++M.n; M.ids.set(el, id); } M.els.set(id, el); return id; };
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const cut = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
   const hidden = (el) => { const s = getComputedStyle(el); return s.display === 'none' || s.visibility === 'hidden' || s.visibility === 'collapse'; };
@@ -138,11 +140,57 @@ const RAW = String.raw`
     return m ? m[1] : null;
   }
 
+  // X: the post a Reply button was pressed on. Its reply box opens as a dialog at /compose/post, where the post
+  // being answered is shown without its link, so the box alone cannot say which conversation the reply goes into.
+  // (Every reply sent from it used to be counted as one thread, "https://x.com/compose/post", and the per-thread
+  // cap then refused them all.)
+  const X_STATUS = /^(https:\/\/[^/]+\/[^/]+\/status\/\d+).*$/;
+  function xStatusOf(art) {
+    const t = art && art.querySelector('a[href*="/status/"] time');
+    const link = t ? t.closest('a') : null;
+    return link ? link.href.replace(X_STATUS, '$1') : '';
+  }
+  function xByOf(art) {
+    const w = art && art.querySelector('[data-testid=User-Name] a[href^="/"]');
+    const m = w && /^\/([A-Za-z0-9_]{1,15})$/.exec(w.getAttribute('href') || '');
+    return m ? m[1] : '';
+  }
+  if (onX() && !window.__mkReplyWatch) {
+    window.__mkReplyWatch = true;
+    document.addEventListener('click', (e) => {
+      const b = e.target && e.target.closest ? e.target.closest('[data-testid=reply]') : null;
+      const art = b ? b.closest('article') : null;
+      const url = xStatusOf(art);
+      if (!url) return;
+      // On a post's own page the conversation is the post at the top; in a feed it is the post answered.
+      let top = null;
+      if (/^\/[A-Za-z0-9_]{1,15}\/status\/\d+/.test(location.pathname)) {
+        const col = document.querySelector('[data-testid=primaryColumn]') || document;
+        top = [...col.querySelectorAll('article')].find((a) => xStatusOf(a)) || null;
+      }
+      window.__mkReply = { url, who: xByOf(art), root: (top && xStatusOf(top)) || url, rootBy: top ? xByOf(top) : xByOf(art), at: Date.now() };
+    }, true);
+  }
+  /** The post the open reply box answers (null when it is not a reply box, or the post is not known). */
+  function xReplyTarget(el) {
+    const r = window.__mkReply;
+    const dlg = el.closest('[role=dialog]');
+    if (!r || !dlg || Date.now() - r.at > 20 * 60000) return null;
+    // The box names who it answers ("Replying to @name"): it has to be the post remembered.
+    const said = clean(dlg.innerText || '').toLowerCase();
+    if (!r.who || said.indexOf('@' + r.who.toLowerCase()) < 0) return null;
+    return r;
+  }
+
   /** X: the post an element belongs to, and who wrote it. */
   function postOfX(el) {
     const art = el.closest('article');
     let url = '';
     let creator = '';
+    if (/^\/compose\/post/.test(location.pathname) || (el.closest('[role=dialog]') && !xStatusOf(art))) {
+      const r = xReplyTarget(el);
+      if (r) return { url: r.url, creator: '@' + r.who };
+    }
     if (/^\/[A-Za-z0-9_]{1,15}\/status\/\d+/.test(location.pathname) && (!art || !art.closest('[role=dialog]'))) url = location.origin + location.pathname.replace(/^(\/[^/]+\/status\/\d+).*$/, '$1');
     if (art) {
       const t = art.querySelector('a[href*="/status/"] time');
@@ -306,7 +354,10 @@ const RAW = String.raw`
           return mine(root, by(arts[0]), who, whoamiX());
         }
       }
-      return post.url;
+      const r = xReplyTarget(el);
+      if (r) return mine(r.root, r.rootBy, r.who, whoamiX());
+      // A reply box whose post is not known is no thread at all: better uncounted than every reply in one bucket.
+      return /\/compose\/post/.test(post.url) ? '' : post.url;
     }
     if (onTh() && /^\/@[^/]+\/post\//.test(p)) {
       for (const a of document.querySelectorAll('[data-pressable-container] a[href*="/post/"]')) {
@@ -346,8 +397,11 @@ const RAW = String.raw`
   }
 
   function snap(full) {
+    // A number keeps meaning the same element for as long as this page stays open (it used to restart at 1 on
+    // every listing, so every listing was all new text and a number from the listing before could point at
+    // something else). A new page, or a very long scroll, starts the numbers again.
     M.els = new Map();
-    M.n = 0;
+    if (location.pathname !== M.path || M.n > 1200) { M.path = location.pathname; M.n = 0; M.ids = new WeakMap(); }
     const lines = [];
     let chars = 0, more = 0;
     const maxLines = full ? 420 : 260, maxChars = full ? 26000 : 14000;
@@ -370,8 +424,7 @@ const RAW = String.raw`
       const tag = el.tagName.toLowerCase();
       const field = role === 'textbox' || role === 'searchbox' || role === 'combobox';
       if (!name && !field && role !== 'checkbox' && role !== 'radio' && role !== 'switch') return;
-      const id = ++M.n;
-      M.els.set(id, el);
+      const id = numOf(el);
       let s = '[' + id + '] ' + role + ' "' + cut(name, 90) + '"';
       if (field) {
         const v = clean(valueOf(el));
@@ -497,6 +550,9 @@ const RAW = String.raw`
       me: /(^|\.)instagram\.com$/i.test(location.hostname) ? whoami() : onX() ? whoamiX() : onTt() ? whoamiTt() : onTh() ? whoamiTh() : onPin() ? whoamiPin() : null,
       captcha: onTt() ? captcha() : false,
       channel: channel(),
+      // X: whether the posts on screen still carry the hidden button names the hub counts by.
+      xPosts: onX() ? document.querySelectorAll('article').length : 0,
+      xNamed: onX() ? document.querySelectorAll('article [data-testid=like], article [data-testid=unlike]').length : 0,
       lines,
       more,
     };
@@ -583,9 +639,7 @@ const RAW = String.raw`
       if (el.disabled || el.getAttribute('aria-disabled') === 'true' || hidden(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.width < 2 || r.height < 2 || !re.test(nameOf(el))) continue;
-      const id = ++M.n;
-      M.els.set(id, el);
-      return id;
+      return numOf(el);
     }
     return 0;
   }

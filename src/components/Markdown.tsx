@@ -119,8 +119,10 @@ export function Markdown({ source }: { source: string }) {
         </Tag>,
       );
     } else {
-      const body: string[] = [];
-      while (i < lines.length && lines[i].trim() && !/^(#|>|\||```|\s*([-*]|\d+\.)\s)/.test(lines[i])) body.push(lines[i++]);
+      // This line is taken whatever it looks like, so the loop always moves on: a line that starts with # and is not a
+      // heading (a hashtag, "#1", a heading still being typed) used to be left where it was, forever.
+      const body: string[] = [lines[i++]];
+      while (i < lines.length && lines[i].trim() && !/^(#{1,4}\s|>|```|\s*\||\s*([-*]|\d+\.)\s)/.test(lines[i])) body.push(lines[i++]);
       blocks.push(<p key={k} className="my-2 leading-relaxed text-white/80">{inline(body.join(' '), k)}</p>);
     }
   }

@@ -6,7 +6,7 @@
 // Apps with only a window (Claude Desktop, ChatGPT desktop, Windsurf, VS Code's
 // own chat) are not here: another program cannot hand them a message and read the answer.
 
-export type KipEngineId = 'claude' | 'codex' | 'gemini' | 'cursor' | 'copilot';
+export type KipEngineId = 'claude' | 'codex' | 'gemini' | 'cursor' | 'copilot' | 'opencode';
 
 export interface KipServer {
   command: string;
@@ -394,7 +394,86 @@ const copilot: KipEngine = {
   },
 };
 
+// ── opencode ────────────────────────────────────────────────────────────────
+// From the program's own code (opencode-ai 1.19 and @opencode/cli 2.4, read 2026-11-29); not yet seen running with Marketo.
+// Both versions take `run --format json`, read the message from stdin, and print the same kinds of lines.
+
+/** How long opencode waits for one tool (ms): its own default in 1.x is 5 s, and the long tools run for minutes. */
+export const OPENCODE_TOOL_MS = 1_800_000;
+
+/**
+ * A tool server as opencode's settings hold it, in the form its 1.x versions use: 2.x reads that form too, and 1.x
+ * versions before 1.19 do not know the newer one ("mcp.servers").
+ */
+export const opencodeServer = (s: KipServer): Record<string, unknown> => ({ type: 'local', command: [s.command, ...s.args], environment: s.env ?? {}, enabled: true, timeout: OPENCODE_TOOL_MS });
+
+/**
+ * No shell commands and no file edits: opencode allows both without asking unless its settings say otherwise. Anything
+ * that would ask a person is refused by `run` itself (no --auto here).
+ */
+export const OPENCODE_TOOLS_ONLY = { edit: 'deny', bash: 'deny' } as const;
+
+const opencode: KipEngine = {
+  id: 'opencode',
+  name: 'OpenCode',
+  bins: ['opencode'],
+  signIn: 'Open a terminal, run "opencode" once and connect a provider there (type /connect), then ask again.',
+  launch(i) {
+    // Its settings for this folder (it reads opencode.json from the folder it is started in, on top of the user's own).
+    const settings = { $schema: 'https://opencode.ai/config.json', mcp: Object.fromEntries(Object.entries(i.servers).map(([n, s]) => [n, opencodeServer(s)])), permission: OPENCODE_TOOLS_ONLY };
+    return {
+      args: ['run', '--format', 'json', ...(i.session ? ['--session', i.session] : [])],
+      files: [
+        { file: 'opencode.json', text: json(settings) },
+        { file: 'AGENTS.md', text: i.system },
+      ],
+      lead: true,
+    };
+  },
+  parse(j, mem) {
+    const out: KipEvent[] = [];
+    const type = str(j.type);
+    const part = obj(j.part);
+    // Every line carries the conversation's id.
+    const sid = str(j.sessionID);
+    if (sid && mem.session !== sid) {
+      mem.session = sid;
+      out.push({ t: 'session', id: sid });
+    }
+    if (type === 'text') {
+      const text = str(part.text);
+      if (text.trim()) out.push({ t: 'text', text, key: `${str(part.id)}|${text}` });
+    } else if (type === 'tool_use') {
+      // One line per tool call, printed when it has ended. 1.x: callID; 2.x: id.
+      const id = str(part.callID) || str(part.id) || str(part.partID);
+      if (!id) return out;
+      const st = obj(part.state);
+      // A tool server's tools are named <server>_<tool>; a server's own name can hold an underscore, so the known ones are tried first.
+      const full = str(part.tool);
+      const known = /^(marketo|krypt-editor)_(.+)$/.exec(full);
+      out.push({ t: 'tool', id, name: known ? toolName(known[1], known[2]) : full || 'tool', input: st.input });
+      const failed = st.status === 'error';
+      // Pictures a tool returned come as files with a data: address (1.x).
+      const images: Array<{ data: string; mimeType: string }> = [];
+      for (const raw of Array.isArray(st.attachments) ? st.attachments : []) {
+        const m = /^data:(image\/[\w.+-]+);base64,(.+)$/.exec(str(obj(raw).url));
+        if (m && images.length < 4) images.push({ data: m[2], mimeType: m[1] });
+      }
+      out.push({ t: 'toolEnd', id, ok: !failed, text: failed ? str(st.error) || str(obj(st.error).message) || 'The tool was refused or failed.' : str(st.output), ...(images.length ? { images } : {}) });
+    } else if (type === 'step_finish') {
+      const tk = obj(part.tokens);
+      const cache = obj(tk.cache);
+      if (num(tk.input) || num(tk.output)) out.push({ t: 'usage', model: 'OpenCode', input: num(tk.input) + num(cache.write), output: num(tk.output) + num(tk.reasoning), cached: num(cache.read) });
+    } else if (type === 'error') {
+      // 1.x: { name, data: { message } }. 2.x: { type, message }.
+      const e = obj(j.error);
+      out.push({ t: 'error', text: str(obj(e.data).message) || str(e.message) || str(e.name) || 'OpenCode stopped with an error.' });
+    }
+    return out;
+  },
+};
+
 /** In the order Kip tries them when the user has not picked one. */
-export const KIP_ENGINES: KipEngine[] = [claude, codex, gemini, cursor, copilot];
+export const KIP_ENGINES: KipEngine[] = [claude, codex, gemini, cursor, copilot, opencode];
 
 export const kipEngine = (id: string): KipEngine | undefined => KIP_ENGINES.find((e) => e.id === id);

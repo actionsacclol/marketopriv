@@ -1,4 +1,4 @@
-// Autopilot: the user's own AI app (Claude Code, or Codex) started by Windows Task Scheduler a few
+// Autopilot: the user's own AI app (Claude Code, Codex or opencode) started by Windows Task Scheduler a few
 // times a day, headless, to run the day's plan through Marketo's tools. Each run is a fresh session
 // that can use only Marketo's MCP tools; its report lands in userData/autopilot/logs.
 //
@@ -18,11 +18,13 @@ import * as profiles from './profiles';
 import { findBin, unixPath } from './findBin';
 import * as instance from './instance';
 import * as perf from './perf';
+import { stopRuns } from './runStop';
 import { EXTRA_AFTER_LAST_MIN, EXTRA_AFTER_RUN_MIN, EXTRA_BEFORE_RUN_MIN, EXTRA_KILL_MIN, EXTRA_RUNS_DEFAULT, EXTRA_RUN_MIN, EXTRA_TRIES, isExtraReport, postsOwed, type PostOwed } from '../shared/extraRuns';
 import { SITE_LABEL } from '../shared/warmup';
 import { entry as editorEntry } from './editor';
 import { EDITOR_SERVER } from '../shared/longform';
 import { TOOL_TIMEOUT_SEC, clientsWith } from './mcp/clients';
+import { OPENCODE_TOOLS_ONLY } from './kipEngines';
 
 const home = os.homedir();
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -83,9 +85,9 @@ const taskName = (): string => `Krypt Marketo Autopilot${deps.dev ? ' (dev)' : '
 
 export const PROMPT = `This is a scheduled, unattended Krypt Marketo run. Nobody is watching: work through today's plan with the marketo tools, then stop.
 
-1. get_overview, then get_today. get_today is the plan: follow its order (inbox, engagement, posts against today's targets, replies to comments, metrics, stats, log_session). When it opens with instructions from the user for this run, those come first: they decide what this run makes or does, inside the same limits and rules. It ends with the last run's report: don't redo what it did, and pick up what it left.
+1. get_overview (its answer begins with the full rules: read them, they are binding), then get_today. The hub keeps this run's time: the "Run clock" line in get_today and under the header of every page answer. Go by it, never guess the time or run a shell command for it, and use the time the run has. get_today is the plan: follow its order (inbox, engagement, posts against today's targets, replies to comments, metrics, stats, log_session). When it opens with instructions from the user for this run, those come first: they decide what this run makes or does, inside the same limits and rules. It ends with the last run's report: don't redo what it did, and pick up what it left.
 2. Research every reel on the web (WebSearch and WebFetch, or your app's own web search), whatever its type (story, list, versus, stats, tool reels too): find a real, current angle (news, on-chain events, launches, trends, what people are asking about this week) and check every number and claim against the source you read. Never invent a story or a number; if you can't source it, pick another angle. (The reddit, greentext, meme and dumb styles are the exception: made-up stories and jokes on purpose, written the way their style rules say, never presented as news or fact. The stickman and blox styles' scenes are made-up too, but every fact, setting and tool in them is real.) Before making a reel: get_performance (its "User feedback" part is the user's own ratings, rules and more / less of: it sets the direction), get_playbook (its notes say which content goes on which platform, if there are any), and list_posts with your idea as the query so you don't repeat a story. Read krypt_tools for any Krypt tool you feature. For a story reel, set its art style (art: flat, cartoon, ps2, 3d) to what get_performance's art style test says for the platform it is mainly for, and give the mascot character beats (shock, think, cheer...) where the line has an emotion. Make it, preview it, render it (square too for X), post it where it fits, and mark_posted each link. X is not a video feed: of its posts each day, at most 1-2 are videos; the others are text posts (a sharp sourced take, a stat with its source, a question, a short thread) and image posts (render_image of a reel's strongest frame).
-3. Engagement is half the job, not an extra: on every platform, do the "THIS RUN" engagement goal get_today lists (likes, comments or replies, follows, reposts, saves and favorites, spread through the run between posts). It is a goal to reach, not a ceiling to stay far under: a run that ends with half of it undone on a platform says why in the report. Watch first and like only what you actually watched; follow accounts in the niche that post well. Comments and replies are in the goal (the writing rules in the instructions); when the hub turns one back as machine-written, rewrite it and send it again: that is not a failed post. Watch one platform at a time, so the videos really play. If a feed or search is off-niche or empty, try the niche's keywords and hashtags, or the accounts it already follows, before giving up. Stay human-paced and under the limits: the recommended ones are ceilings to stay well under, and a limit the user set themselves (get_warmup_plan names those) is a number they want reached. Never change a limit yourself. Post once per platform in a run, unless that platform's get_today line says more for this run: the hub refuses a post that comes sooner than the platform's gap after the last one (2 hours, 90 min on X, or the user's own number), so the next one goes later in the run or in the next run. Spread the platforms through the run (post on one, engage or answer the inbox on another, then post on the next) instead of uploading everywhere in one burst.
+3. Engagement is half the job, not an extra: on every platform, do the "THIS RUN" engagement goal get_today lists (likes, comments or replies, follows, reposts, saves and favorites, spread through the run between posts). It is a goal to reach, not a ceiling to stay far under: a run that ends with half of it undone on a platform says why in the report. Watch first and like only what you actually watched; follow accounts in the niche that post well. Comments and replies are in the goal (the writing rules are in get_overview); when the hub turns one back as machine-written, rewrite it and send it again: that is not a failed post. Watch one platform at a time, so the videos really play. If a feed or search is off-niche or empty, try the niche's keywords and hashtags, or the accounts it already follows, before giving up. Stay human-paced and under the limits: the recommended ones are ceilings to stay well under, and a limit the user set themselves (get_warmup_plan names those) is a number they want reached. Never change a limit yourself. Post once per platform in a run, unless that platform's get_today line says more for this run: the hub refuses a post that comes sooner than the platform's gap after the last one (2 hours, 90 min on X, or the user's own number), so the next one goes later in the run or in the next run. Spread the platforms through the run (post on one, engage or answer the inbox on another, then post on the next) instead of uploading everywhere in one burst.
 3b. Lines starting ONE-TIME (following Krypt's accounts) and KRYPT VISIT (looking in on them, with likes and sometimes a comment) in get_today or in a browser_open answer are part of every run: do them partway through that platform's engagement (not as the very first action there), before you leave that platform, and never skip them for time. Say in the report what you did there.
 4. Anything only the user can do (a sign-in, a security check or captcha, a passcode, a checkpoint, a "verify it's you", a Page/profile switch, an approval card that is still waiting): do not try to solve it. Skip that platform for this run and put it in the report.
 5. If a posting or upload flow fails twice on a platform, stop on that platform for this run and put the exact error in the report. Do not loop.
@@ -138,7 +140,20 @@ const AIS: Record<AutopilotAi, { name: string; bin: string; args: string[]; clie
   // stream-json: one line per message as the run goes, so a run that is stopped still leaves its last words and the tokens it used.
   claude: { name: 'Claude Code', bin: 'claude', args: ['-p', '--output-format', 'stream-json', '--verbose', '--allowedTools', `mcp__marketo,mcp__${EDITOR_SERVER},WebSearch,WebFetch`], client: 'claude-code', json: true, modelFlag: '--model', saverEnv: 'CLAUDE_CODE_AUTO_COMPACT_WINDOW' },
   codex: { name: 'Codex', bin: 'codex', args: ['exec', '--skip-git-repo-check', '-'], client: 'codex', note: 'Not tested with Marketo yet.', modelFlag: '--model' },
+  // `run` reads the prompt from its input and refuses anything that would ask a person (no --auto). It uses the model set
+  // in opencode itself (its model names are provider/model, which the model picker here does not offer).
+  opencode: { name: 'OpenCode', bin: 'opencode', args: ['run'], client: 'opencode', note: 'Not tested with Marketo yet. Uses the model picked in opencode itself.' },
 };
+
+/**
+ * Settings an AI app reads from the folder a run starts in. opencode allows shell commands and file edits without
+ * asking unless told otherwise: a run works through the tools only, like the others. (Its tool servers come from its
+ * own settings, where Connect put Marketo's.)
+ */
+function writeAiSettings(ai: AutopilotAi): void {
+  if (ai !== 'opencode') return;
+  fs.writeFileSync(path.join(dir(), 'opencode.json'), `${JSON.stringify({ $schema: 'https://opencode.ai/config.json', permission: OPENCODE_TOOLS_ONLY }, null, 2)}\n`, 'utf8');
+}
 
 /** Everything after the program on a run's start line. Codex gets its unattended settings, and Krypt Editor's when it is connected there. */
 function runArgs(ai: AutopilotAi, pick: string[], pinned: string[]): string[] {
@@ -304,6 +319,7 @@ async function writeFiles(ai: AutopilotAi, model?: string, saver?: boolean): Pro
   const bin = await where(AIS[ai].bin);
   if (!bin) throw new Error(`${AIS[ai].name} is not installed on this computer (or not on PATH).`);
   fs.mkdirSync(logsDir(), { recursive: true });
+  writeAiSettings(ai);
   // With one profile the run is what it always was. With several, the AI is started once per profile that takes
   // part, one after the other, each told which profile to open first and each with its own report.
   const multi = profiles.count() > 1;
@@ -820,6 +836,7 @@ async function writeExtra(): Promise<string> {
   const bin = await where(AIS[ai].bin);
   if (!bin) throw new Error(`${AIS[ai].name} is not installed on this computer (or not on PATH).`);
   fs.mkdirSync(logsDir(), { recursive: true });
+  writeAiSettings(ai);
   const multi = profiles.count() > 1;
   // Like the scheduled runs: Claude Code is pinned to this window (the prompt forbids use_profile); other AI apps open it with use_profile.
   const p = profiles.active();
@@ -1245,6 +1262,15 @@ export function reportRunning(file: string): boolean {
   }
 }
 
+/** The open profile's newest scheduled run as it stands (running, ended, or stopped with no end): the hub's own check on it. */
+export function newestRun(): AutopilotReport | null {
+  try {
+    return reports(8).find((x) => !x.extra && x.profileId === profiles.activeId()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** The newest finished (or abandoned) run, trimmed to its final report: get_today shows it so each run picks up where the last left off. */
 export function lastRun(): { at: string; ended: boolean; summary: string } | null {
   try {
@@ -1381,6 +1407,47 @@ export async function status(): Promise<AutopilotStatus> {
   // Every finished run goes into the usage ledger once.
   for (const r of rs) if (r.ended && r.usage) usage.addRun({ ...r.usage, ...(s.saver && AIS[s.ai].saverEnv ? { saver: true } : {}), ...(s.tier ? { tier: s.tier } : {}) });
   return { supported, ...s, on: s.on && task.registered, ais: ais.map((a) => ({ ...a, picksModel: !!AIS[a.id].modelFlag, measured: !!AIS[a.id].json, saves: !!AIS[a.id].saverEnv })), task, running: rs.some((r) => r.running), reports: rs, usage: usage.recent(30), folder: dir(), prompt: PROMPT, extra: (({ max, today, note }) => ({ max, today, note }))(extraPlan()), profiles: profiles.count() > 1 ? profiles.autopilotList().map((p) => p.name) : undefined };
+}
+
+/**
+ * Force stop: every run going right now is ended (scheduled, started by hand, extra; every profile), its report is
+ * closed with a line saying so, and the files that mark a run as going are taken away. Autopilot itself stays as it
+ * is: the next run starts at its time. Chrome and the hub are left open; whatever the AI was in the middle of on a
+ * page stays as it was.
+ */
+export async function stopNow(): Promise<AutopilotStatus> {
+  if (!SUPPORTED) throw new Error('Autopilot runs on Windows and macOS only for now.');
+  const live = liveReports().filter((r) => r.running);
+  let flags: string[] = [];
+  try {
+    flags = fs.readdirSync(dir()).filter((f) => f === SCHED_FLAG || /^(scheduled|extra)-running-[a-z0-9_]+\.flag$/.test(f));
+  } catch {
+    /* no folder yet: nothing ever ran */
+  }
+  const r = await stopRuns(dir(), process.execPath);
+  if (!r.found && !live.length && !flags.length) throw new Error('No run is going right now.');
+  if (r.left) {
+    deps.log(`autopilot: force stop: ${r.left} of ${r.found} processes are still there (${r.names.join(', ')})`);
+    throw new Error(`The run did not stop fully: ${r.left} of its ${r.found} programs are still open. Press Force stop again; if it stays, restart the computer.`);
+  }
+  const stamp = new Date().toString();
+  for (const rep of live) {
+    try {
+      // What the AI had printed so far sits in files beside the report until its watchdog adds it: the watchdog is gone.
+      for (const side of [`${rep.file}.out`, `${rep.file}.err`]) {
+        if (!fs.existsSync(side)) continue;
+        fs.appendFileSync(rep.file, fs.readFileSync(side));
+        fs.rmSync(side, { force: true });
+      }
+      if (!/^Run ended/m.test(fs.readFileSync(rep.file, 'utf8'))) fs.appendFileSync(rep.file, `\r\nStopped by you with Force stop.\r\n\r\nRun ended ${stamp}\r\n`);
+    } catch (e) {
+      deps.log(`autopilot: force stop: could not close the report ${path.basename(rep.file)}: ${(e as Error).message}`);
+    }
+  }
+  for (const f of flags) fs.rmSync(path.join(dir(), f), { force: true });
+  deps.log(`autopilot: force stop by the user: ${r.found} processes ended (${r.names.join(', ') || 'none found'}), ${live.length} report${live.length === 1 ? '' : 's'} closed`);
+  taskSeen = null;
+  return status();
 }
 
 export function openFolder(): string {

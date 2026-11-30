@@ -2,7 +2,7 @@
 // (tools.ts) and the renderer that previews/renders reels
 // (src/render/agentTools.ts via window.marketo.mcp.serve).
 
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, ipcMain, powerSaveBlocker } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { McpStatus, McpToolResult, UiFocus } from '../../shared/types';
@@ -10,6 +10,8 @@ import { startMcp, type McpHandle, type ToolOutcome } from './index';
 import { MAIN_HANDLERS, TOOLS, checkRendererArgs } from './tools';
 import { connectClient, disconnectClient, genericConfig, installCommand, listClients } from './clients';
 import * as instance from '../instance';
+import * as store from '../store';
+import * as disk from '../disk';
 
 interface HostDeps {
   getMainWindow: () => BrowserWindow | null;
@@ -25,6 +27,11 @@ interface HostDeps {
 }
 
 const READY_TIMEOUT_MS = 30_000;
+/** A page that has not put its tools up after this long is loaded again (at most once per REPAIR_GAP_MS). */
+const REPAIR_AFTER_MS = 12_000;
+const REPAIR_GAP_MS = 120_000;
+/** What the hub is called when it runs a tool itself (the window does not change page for it, like for Kip). */
+export const HUB_CLIENT = 'Kip';
 
 /** What belongs to an autopilot run while it works: Kip is refused these until it ends (his instructions say the same). */
 const RUN_ONLY = (name: string): boolean => name.startsWith('browser_') || name === 'get_today' || name === 'mark_posted' || name === 'render_reel';
@@ -41,6 +48,14 @@ function shimPath(): string | null {
   const p = app.isPackaged ? path.join(process.resourcesPath, 'resources', 'mcp', 'marketo-mcp.cjs') : path.join(app.getAppPath(), 'resources', 'mcp', 'marketo-mcp.cjs');
   return fs.existsSync(p) ? p : null;
 }
+
+/** Tools the hub runs for itself in its window; no AI is offered these (auto_clip: electron/autoClips.ts). */
+const HUB_ONLY = new Set(['auto_clip']);
+
+type HubRun = (name: string, args: unknown, onProgress?: (fraction: number, message: string) => void) => Promise<ToolOutcome>;
+let hubRun: HubRun | null = null;
+/** Run a tool as the hub itself (the same code an AI's call runs), also while agent access is switched off. */
+export const runHubTool: HubRun = (name, args, onProgress) => (hubRun ? hubRun(name, args, onProgress) : Promise.resolve({ ok: false, text: 'The hub is still starting.' }));
 
 export async function startAgentHost(deps: HostDeps): Promise<McpHandle | null> {
   let readyFor: number | null = null;
@@ -82,17 +97,87 @@ export async function startAgentHost(deps: HostDeps): Promise<McpHandle | null> 
     pending.get(rid)?.progress(Number(fraction), String(message ?? ''));
   });
 
+  /** Wait for the page to say its tools are up; false when it did not within the time. */
+  const waitReady = (ms: number): Promise<boolean> =>
+    new Promise<boolean>((resolve) => {
+      const done = (): void => {
+        clearTimeout(t);
+        resolve(true);
+      };
+      const t = setTimeout(() => {
+        const i = readyWaiters.indexOf(done);
+        if (i >= 0) readyWaiters.splice(i, 1);
+        resolve(false);
+      }, ms);
+      readyWaiters.push(done);
+    });
+  let lastRepair = 0;
   const executor = async (): Promise<BrowserWindow> => {
     const win = deps.getMainWindow() ?? deps.showMainWindow();
-    if (readyFor !== null && readyFor === win.webContents.id) return win;
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('The hub window didn\'t become ready in time. Retry in a moment.')), READY_TIMEOUT_MS);
-      readyWaiters.push(() => {
-        clearTimeout(t);
-        resolve();
-      });
+    const ready = (): boolean => readyFor !== null && readyFor === win.webContents.id;
+    if (ready()) return win;
+    if ((await waitReady(REPAIR_AFTER_MS)) || ready()) return win;
+    // The page is up but its tools are not (an error tore the app's screen down): every video tool then failed after
+    // 30 seconds, again and again, until the user restarted the app. Load the page again, once, and wait for it.
+    if (!win.isDestroyed() && !win.webContents.isLoading() && process.uptime() > 40 && Date.now() - lastRepair > REPAIR_GAP_MS) {
+      lastRepair = Date.now();
+      deps.log('warn', "the hub window's page was not answering tools: loading it again");
+      win.webContents.reload();
+    }
+    if ((await waitReady(READY_TIMEOUT_MS)) || ready()) return win;
+    throw new Error('The hub window didn\'t become ready in time. Retry in a moment.');
+  };
+
+  // While tools run, the window works at full speed even when it is minimized or covered by Chrome: Chromium slows a
+  // background page's timers to once a second (later once a minute), and a still picture that waits in 20 ms steps
+  // then takes over a minute. On a Mac the app is also kept out of App Nap, which slows the paced clicks and keys.
+  // Both go back to normal a little after the last tool, so the idle hub stays as quiet as before.
+  let lastWork = 0;
+  let fullSpeed: BrowserWindow | null = null;
+  let awake: number | null = null;
+  const working = (win: BrowserWindow | null): void => {
+    lastWork = Date.now();
+    if (process.platform === 'darwin' && awake === null) awake = powerSaveBlocker.start('prevent-app-suspension');
+    if (win && !win.isDestroyed() && fullSpeed !== win) {
+      win.webContents.setBackgroundThrottling(false);
+      fullSpeed = win;
+    }
+  };
+  setInterval(() => {
+    if (pending.size || Date.now() - lastWork < 90_000) return;
+    if (awake !== null) {
+      powerSaveBlocker.stop(awake);
+      awake = null;
+    }
+    if (fullSpeed && !fullSpeed.isDestroyed()) fullSpeed.webContents.setBackgroundThrottling(true);
+    fullSpeed = null;
+  }, 30_000);
+
+  /** Send a tool to the window and wait for its answer. */
+  const inWindow = async (name: string, args: unknown, client: string, onProgress: (fraction: number, message: string) => void, signal?: AbortSignal): Promise<ToolOutcome> => {
+    // Almost no room on the disk: a video written now would be cut off half-way.
+    const full = await disk.stopFor(name, store.get().settings.outputDir).catch(() => null);
+    if (full) return { ok: false, text: full };
+    working(deps.getMainWindow());
+    const win = await executor();
+    working(win);
+    const rid = nextRid++;
+    return new Promise<ToolOutcome>((resolve) => {
+      pending.set(rid, { resolve, progress: onProgress, wc: win.webContents.id });
+      signal?.addEventListener('abort', () => !win.isDestroyed() && win.webContents.send('mcp:cancel', rid), { once: true });
+      win.webContents.send('mcp:call', { rid, tool: name, args, client });
     });
-    return win;
+  };
+  hubRun = async (name, args, onProgress = () => {}) => {
+    const def = TOOLS.find((t) => t.name === name);
+    if (!def && !HUB_ONLY.has(name)) return { ok: false, text: `Unknown tool ${name}` };
+    try {
+      if (def?.where === 'main') return await MAIN_HANDLERS[name](args as never, { focus: () => undefined, client: HUB_CLIENT });
+      if (def) checkRendererArgs(name, args);
+      return await inWindow(name, args, HUB_CLIENT, onProgress);
+    } catch (e) {
+      return { ok: false, text: (e as Error).message };
+    }
   };
 
   const exe = process.execPath;
@@ -126,10 +211,13 @@ export async function startAgentHost(deps: HostDeps): Promise<McpHandle | null> 
       runTool: async (name, args, client, onProgress, signal) => {
         const def = TOOLS.find((t) => t.name === name);
         if (!def) return { ok: false, text: `Unknown tool ${name}` };
+        working(deps.getMainWindow());
         if (client === 'Kip' && RUN_ONLY(name) && deps.runGoing?.())
           return { ok: false, text: `An autopilot run is working in this hub right now and ${name} belongs to it (the browser tabs, today's plan, posting, rendering). Do not call browser_*, get_today, mark_posted or render_reel until the run ends; tell the user this part has to wait for the run to end. Reading numbers, the queue, ideas, styles and settings is fine.` };
         try {
           if (def.where === 'main') {
+            const full = await disk.stopFor(name, store.get().settings.outputDir).catch(() => null);
+            if (full) return { ok: false, text: full };
             const r = await MAIN_HANDLERS[name](args as never, { focus: client === 'Kip' && name !== 'show' ? () => undefined : deps.focus, client });
             return def.kind === 'read' ? capRead(r) : r;
           }
@@ -137,13 +225,7 @@ export async function startAgentHost(deps: HostDeps): Promise<McpHandle | null> 
         } catch (e) {
           return { ok: false, text: (e as Error).message };
         }
-        const win = await executor();
-        const rid = nextRid++;
-        return new Promise<ToolOutcome>((resolve) => {
-          pending.set(rid, { resolve, progress: onProgress, wc: win.webContents.id });
-          signal.addEventListener('abort', () => !win.isDestroyed() && win.webContents.send('mcp:cancel', rid), { once: true });
-          win.webContents.send('mcp:call', { rid, tool: name, args, client });
-        });
+        return inWindow(name, args, client, onProgress, signal);
       },
     });
   } catch (e) {

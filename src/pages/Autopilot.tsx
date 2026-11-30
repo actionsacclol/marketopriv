@@ -224,6 +224,8 @@ export default function Autopilot() {
                         {!x.found
                           ? x.id === 'codex'
                             ? 'Its command-line program was not found. The ChatGPT app or an editor extension is not enough for scheduled runs: install the Codex CLI (in a terminal: npm install -g @openai/codex), run codex once to sign in, then press Refresh.'
+                            : x.id === 'opencode'
+                              ? 'Its command-line program was not found. The OpenCode desktop app alone is not enough for scheduled runs: install the command-line one (in a terminal: npm install -g opencode-ai), run opencode once and connect a provider there, then press Refresh.'
                             : 'Not found on this computer. Install Claude Code (claude.com/claude-code), open it once to sign in, then press Refresh.'
                           : c?.connected
                             ? 'Installed and connected to Marketo.'

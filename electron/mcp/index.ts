@@ -280,6 +280,7 @@ const CLIENT_LABELS: Record<string, string> = {
   'visual-studio-code': 'VS Code',
   windsurf: 'Windsurf',
   'gemini-cli': 'Gemini CLI',
+  opencode: 'OpenCode',
 };
 export function clientLabel(raw: string): string {
   const k = raw.toLowerCase();

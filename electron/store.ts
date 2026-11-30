@@ -16,6 +16,7 @@ import { BRIEF_MAX_CHARS, topicKeyOf, trainingOf } from '../shared/training';
 import { cleanLimits, forgetDayIndex, linkPatch, localDate, normalizeHandle, sameHandle } from '../shared/warmup';
 import { cleanTune, isEleven, tuneToFields, voiceId, type SavedVoice, type VoiceTune } from '../shared/voice';
 import { cleanSayAs, setSayAs } from '../shared/pronounce';
+import { cleanAutoClips } from '../shared/autoClips';
 import { EMPTY_BRAND, KRYPT_BRAND, cleanInvite, creatorProblem } from '../shared/brand';
 import { cleanClipping } from '../shared/clipping';
 import { cleanLongform } from '../shared/longform';
@@ -1570,6 +1571,7 @@ export function updateSettings(patch: Partial<Settings>): Settings {
       else delete next.voice;
     }
     if ('sayAs' in patch) next.sayAs = cleanSayAs(patch.sayAs ?? []);
+    if ('autoClips' in patch) next.autoClips = cleanAutoClips(patch.autoClips ?? undefined);
     if ('longform' in patch) {
       if (patch.longform) next.longform = cleanLongform(patch.longform);
       else delete next.longform;

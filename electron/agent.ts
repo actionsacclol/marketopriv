@@ -14,7 +14,7 @@ import { z } from 'zod';
 import type { ActionResult, AgentConfig, ChatState, ChatStep } from '../shared/types';
 import { providerById } from '../shared/providers';
 import type { McpHandle, ToolOutcome } from './mcp/index';
-import { TOOLS, serverInstructions } from './mcp/tools';
+import { TOOLS, fullRules } from './mcp/tools';
 import * as store from './store';
 import * as usage from './usage';
 import * as instance from './instance';
@@ -128,7 +128,7 @@ const toolSpecs = (): unknown[] =>
   });
 
 function systemPrompt(): string {
-  return `${serverInstructions()}
+  return `${fullRules()}
 
 You are the assistant built into Krypt Marketo's Chat page. Use the tools to do what the user asks instead of describing what you would do. Keep chat replies short and plain. When a tool says something is waiting for the user's approval, tell them it is waiting in the bar at the top of the hub, then call the same tool again to continue. If a tool refuses because of a limit or a rule, say so and stop; do not try another route.`;
 }

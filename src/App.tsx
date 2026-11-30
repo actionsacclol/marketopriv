@@ -288,6 +288,10 @@ class PageBoundary extends Component<{ page: PageId; children: ReactNode }, { er
   static getDerivedStateFromError(e: Error): { error: string } {
     return { error: e?.message || String(e) };
   }
+  // Written to the hub's log (the main process keeps the page's console errors), so a broken page leaves a reason.
+  componentDidCatch(e: Error, info: { componentStack?: string | null }): void {
+    console.error(`[page error] ${this.props.page}: ${e?.message || String(e)} ${(info?.componentStack ?? '').split('\n').slice(0, 6).join(' ').replace(/\s+/g, ' ')}`);
+  }
   static getDerivedStateFromProps(props: { page: PageId }, state: { error: string | null; page: PageId }): { error: string | null; page: PageId } | null {
     // Going to another page clears the error.
     return props.page !== state.page ? { error: null, page: props.page } : null;

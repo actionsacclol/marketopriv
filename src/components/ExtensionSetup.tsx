@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { CircleAlert, CircleCheck, CircleDashed, Copy, ExternalLink, FolderOpen } from 'lucide-react';
 import type { ChromeStatus } from '@shared/types';
 import { GhostButton } from './ui';
@@ -12,6 +12,12 @@ import { cls } from '../lib/format';
 // few seconds, so each line turns green by itself as the user goes.
 
 type Local = ChromeStatus['local'][number];
+
+/** Where Google Chrome is downloaded from. */
+export const CHROME_DOWNLOAD_URL = 'https://www.google.com/chrome/';
+
+/** This window runs on a Mac (folder windows, key names and button labels differ there). */
+const onMac = (): boolean => /Mac/i.test(navigator.userAgent);
 
 /** A Chrome profile in a picker: its name and the partly hidden email (the hub never hands the window the full one). */
 export const chromeLabel = (p: Local): string => (p.email ? `${p.name} · ${p.email}` : p.name);
@@ -95,15 +101,52 @@ export function ExtensionSetup({ many, dir }: { many?: boolean; dir?: string }) 
     void window.marketo.chrome.open(d).then((r) => {
       if (!r.ok) toast('error', r.message ?? 'Could not open Chrome.');
     });
+  const mac = onMac();
+  // Chrome was not found in any place it installs to, and none is talking to the hub: the steps cannot work yet.
+  const [anyway, setAnyway] = useState(false);
+  const noChrome = chrome?.chromeInstalled === false && chrome.profiles.length === 0;
+  /** The folder's own name, as the folder window shows it ("extension", or "Chrome extension" on a Mac). */
+  const folderName = chrome?.extensionDir?.split(/[\\/]/).filter(Boolean).pop() ?? 'extension';
+  const openExtensions = (): void =>
+    void window.marketo.chrome.openExtensions(picked?.dir).then((r) => {
+      if (!r.ok) toast('error', r.message ?? 'Could not open Chrome.');
+      else toast('ok', 'Chrome is opening its extensions page. If another page shows, paste chrome://extensions into the address bar.');
+    });
+
+  if (noChrome && !anyway)
+    return (
+      <div className="space-y-3">
+        <Line state="bad">
+          <div className="space-y-1.5">
+            <div className="text-sm font-semibold text-amber-200">Google Chrome was not found on this computer.</div>
+            <div>
+              Your accounts run in your own Chrome, so Marketo needs it. {mac ? 'A Mac comes with Safari only. ' : ''}Get Chrome, open it once, and sign in to your accounts there. This card then shows the steps for the extension by itself.
+            </div>
+          </div>
+        </Line>
+        <div className="flex flex-wrap gap-2">
+          <GhostButton small onClick={() => void window.marketo.app.openExternal(CHROME_DOWNLOAD_URL)}>
+            <ExternalLink className="h-3.5 w-3.5" /> Get Google Chrome
+          </GhostButton>
+          <GhostButton small onClick={() => setAnyway(true)}>
+            I have Chrome: show the steps
+          </GhostButton>
+        </div>
+        <p className="text-xs text-krypt-muted">Other browsers (Safari, Firefox) do not work here. Marketo checks again every few seconds.</p>
+      </div>
+    );
 
   return (
     <div className="space-y-4">
       <div className="space-y-3 text-sm text-white/80">
         <Step n={1}>
           <p>
-            Open <B>Chrome</B>, in {picked ? 'the profile you picked above' : 'the profile where your accounts are signed in'}. Click the address bar, paste <span className="font-mono text-xs text-white">chrome://extensions</span> and press Enter.
+            Open <B>Chrome</B>, in {picked ? 'the profile you picked above' : 'the profile where your accounts are signed in'}. Click the address bar, paste <span className="font-mono text-xs text-white">chrome://extensions</span> and press Enter. The first button below tries to do this for you.
           </p>
           <div className="flex flex-wrap gap-2">
+            <GhostButton small onClick={openExtensions}>
+              <ExternalLink className="h-3.5 w-3.5" /> Open the extensions page
+            </GhostButton>
             {picked && (
               <GhostButton small onClick={() => open(picked.dir)}>
                 <ExternalLink className="h-3.5 w-3.5" /> Open that Chrome profile
@@ -120,18 +163,29 @@ export function ExtensionSetup({ many, dir }: { many?: boolean; dir?: string }) 
           </p>
         </Step>
         <Step n={3}>
-          <p>
-            Press <B>Load unpacked</B>. A folder window opens: click its address bar at the top, paste the folder path, press Enter, then press <B>Select Folder</B>.
-          </p>
+          {mac ? (
+            <p>
+              Press <B>Load unpacked</B>. A folder window opens: press <B>Cmd+Shift+G</B>, paste the folder path, press Enter, then press <B>Select</B> (on some versions it says Open).
+            </p>
+          ) : (
+            <p>
+              Press <B>Load unpacked</B>. A folder window opens: click its address bar at the top, paste the folder path, press Enter, then press <B>Select Folder</B>.
+            </p>
+          )}
           {chrome?.extensionDir ? (
-            <div className="flex flex-wrap gap-2">
-              <GhostButton small onClick={() => copy(chrome.extensionDir!, 'Folder path copied. Paste it into the address bar of the folder window.')}>
-                <Copy className="h-3.5 w-3.5" /> Copy the folder path
-              </GhostButton>
-              <GhostButton small onClick={() => void window.marketo.app.showItemInFolder(`${chrome.extensionDir}/manifest.json`)}>
-                <FolderOpen className="h-3.5 w-3.5" /> Show the folder
-              </GhostButton>
-            </div>
+            <>
+              <div className="flex flex-wrap gap-2">
+                <GhostButton small onClick={() => copy(chrome.extensionDir!, mac ? 'Folder path copied. In the folder window press Cmd+Shift+G and paste it.' : 'Folder path copied. Paste it into the address bar of the folder window.')}>
+                  <Copy className="h-3.5 w-3.5" /> Copy the folder path
+                </GhostButton>
+                <GhostButton small onClick={() => void window.marketo.app.showItemInFolder(chrome.extensionDir!)}>
+                  <FolderOpen className="h-3.5 w-3.5" /> Show the folder
+                </GhostButton>
+              </div>
+              <p className="text-xs text-krypt-muted">
+                Another way, with Developer mode on: press Show the folder, then drag the <span className="font-semibold text-white/80">{folderName}</span> folder from that window onto the Chrome extensions page and let go.
+              </p>
+            </>
           ) : (
             <p className="text-xs text-rose-300">The extension folder is missing from this install. Install Marketo again.</p>
           )}

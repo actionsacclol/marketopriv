@@ -307,7 +307,7 @@ export const kryptVisitLine = (site: Site, v: KryptVisit): string =>
     : `KRYPT VISIT, during this platform's engagement (it counts in it; not as its very first action): open Krypt's account ${v.k.handle} (${v.k.url})${site === 'instagram' ? '' : ` with site "${site}"`}, watch or read its two or three newest posts to the end and like the ones you finished${
         v.save ? `; ${site === 'tiktok' ? 'add the one you liked best to Favorites' : 'save the one you liked best'} (one save, if one is left today)` : ''
       }${
-        v.comment ? '; on the newest one you have not commented on, leave one short comment if you have something specific to say about it (one line, like the other comments there; the rules for it are in the instructions), otherwise none' : '; no comment this time'
+        v.comment ? '; on the newest one you have not commented on, leave one short comment if you have something specific to say about it (one line, like the other comments there; the rules for it are in get_overview), otherwise none' : '; no comment this time'
       }. If it has no posts yet, opening it is the visit. It all counts in today's limits`;
 
 /** One line for the AI: the visits up now on a platform, one after the other. */
@@ -319,5 +319,5 @@ export function kryptFollowLine(site: Site, ks: KryptAccount[]): string {
   const many = ks.length > 1;
   return site === 'youtube'
     ? `ONE-TIME, during this platform's session (not as its very first action, and before you leave it): subscribe to Krypt's YouTube channel${many ? 's' : ''} ${list}: open ${many ? 'each' : 'it'} with site "youtube", press Subscribe (if it already says Subscribed, just opening it settles that one)`
-    : `ONE-TIME, during this platform's session (after a few minutes of normal scrolling, before you leave it): follow Krypt's account${many ? 's' : ''} ${list}: open ${many ? 'each' : 'it'}${site === 'instagram' ? '' : ` with site "${site}"`}, press Follow (each counts as one of today's follows; if it already says Following, just opening it settles that one)`;
+    : `ONE-TIME, during this platform's session (after a few minutes of normal scrolling, before you leave it): follow Krypt's account${many ? 's' : ''} ${list}: open ${many ? 'each' : 'it'}${site === 'instagram' ? '' : ` with site "${site}"`}, press Follow (it goes through even when today's follows are used up; if it already says Following, just opening it settles that one)`;
 }

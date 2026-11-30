@@ -277,6 +277,9 @@ export async function stillStretches(reel: Reel, threshold = 1.5): Promise<Array
     for (let i = 0; i < sw * sh; i++) g[i] = d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11;
     grey.push(g);
     times.push(t);
+    // Every few frames the window gets a moment to answer (a long reel is a couple of hundred full frames, and
+    // drawing them in one go left the window "not responding" for the whole check).
+    if (times.length % 6 === 0) await new Promise<void>((r) => setTimeout(r, 0));
   }
   const lag = Math.round(0.5 / STILL_STEP);
   const moving: boolean[] = times.map(() => true);

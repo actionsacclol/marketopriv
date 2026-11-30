@@ -28,14 +28,22 @@ import * as longVideo from './longVideo';
 import * as editor from './editor';
 import type { VoiceTune } from '../shared/voice';
 import { SITES, linkOn } from '../shared/warmup';
-import { startAgentHost } from './mcp/host';
-import { TOOLS, profileSwitchBy, setKipShowsInstructions } from './mcp/tools';
+import { runHubTool, startAgentHost } from './mcp/host';
+import * as autoClips from './autoClips';
+import * as notices from './notices';
+import * as runClock from './runClock';
+import * as disk from './disk';
+import { tierOf } from '../shared/aiUsage';
+import { EXTRA_RUN_MIN, isExtraReport } from '../shared/extraRuns';
+import { TOOLS, profileSwitchBy } from './mcp/tools';
 import { isLongform } from '../shared/longform';
 import { shortVersion, startUpdateCheck, updateInfo } from './update';
 import * as profiles from './profiles';
 import * as proxy from './proxy';
 import * as proxyPool from './proxyPool';
 import * as chromeProfiles from './chromeProfiles';
+import { macExtensionDir } from './extensionCopy';
+import { offerMoveToApplications } from './macMove';
 import * as chromeImport from './chromeImport';
 import * as secret from './secret';
 import * as instance from './instance';
@@ -109,6 +117,9 @@ function send(channel: string, payload: unknown): void {
 // The whole db goes to the window on every change. Many changes in a row (a run liking and following) are sent at
 // most once per DB_PUSH_MS, always ending with the latest; anything that hands work to the window flushes first.
 const DB_PUSH_MS = 250;
+/** While the window is not the one in use (a run works in Chrome, the hub sits behind it) and has no work of its own. */
+const DB_PUSH_IDLE_MS = 2000;
+const dbPushMs = (): number => (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isFocused() && Date.now() - lastWork > 15_000 ? DB_PUSH_IDLE_MS : DB_PUSH_MS);
 let dbPending: unknown = null;
 let dbTimer: NodeJS.Timeout | null = null;
 let dbLastPush = 0;
@@ -131,13 +142,14 @@ function pushDb(d: unknown): void {
     return;
   }
   const since = Date.now() - dbLastPush;
-  if (!dbTimer && since >= DB_PUSH_MS) {
+  const every = dbPushMs();
+  if (!dbTimer && since >= every) {
     dbLastPush = Date.now();
     send('db:changed', d);
     return;
   }
   dbPending = d;
-  if (!dbTimer) dbTimer = setTimeout(flushDb, Math.max(0, DB_PUSH_MS - since));
+  if (!dbTimer) dbTimer = setTimeout(flushDb, Math.max(0, every - since));
 }
 
 /** In multi-instance mode every window says which profile it is. */
@@ -225,7 +237,66 @@ function showMainWindow(): BrowserWindow {
   win.webContents.on('will-navigate', (e, url) => {
     if (url !== win.webContents.getURL()) e.preventDefault();
   });
-  win.on('focus', () => win.flashFrame(false));
+  win.on('focus', () => {
+    win.flashFrame(false);
+    // The user is back: the latest numbers now, not in two seconds.
+    flushDb();
+  });
+  // A page that hangs or dies says so in the log (Export logs), and a dead one is loaded again instead of leaving an
+  // empty window that no tool can reach: at most three times in five minutes, so a page that dies on load is left alone.
+  // A page that stays hung is stopped, and the handler below loads it again (a hung page answers no tool and no click).
+  let hung: ReturnType<typeof setTimeout> | null = null;
+  win.on('unresponsive', () => {
+    log('warn', 'the hub window stopped responding');
+    if (hung) clearTimeout(hung);
+    hung = setTimeout(() => {
+      hung = null;
+      if (win.isDestroyed()) return;
+      log('error', 'the hub window was still not responding after a minute: stopping its page so it loads again');
+      win.webContents.forcefullyCrashRenderer();
+    }, 60_000);
+  });
+  win.on('responsive', () => {
+    log('info', 'the hub window is responding again');
+    if (hung) clearTimeout(hung);
+    hung = null;
+  });
+  // What the page itself complains about (errors only), so a broken page leaves a reason in the log. The same line is
+  // written once a minute at most, and no more than 30 lines a minute in all.
+  const pageSaid = new Map<string, number>();
+  let pageLines: number[] = [];
+  win.webContents.on('console-message', (...args: unknown[]) => {
+    const e = (args[0] ?? {}) as { level?: unknown; message?: unknown; lineNumber?: unknown; sourceId?: unknown };
+    const level = e.level ?? args[1];
+    if (level !== 'error' && level !== 3) return;
+    const message = String(e.message ?? args[2] ?? '').replace(/\s+/g, ' ').slice(0, 400);
+    if (!message) return;
+    const now = Date.now();
+    if (now - (pageSaid.get(message) ?? 0) < 60_000) return;
+    pageLines = pageLines.filter((t) => now - t < 60_000);
+    if (pageLines.length >= 30) return;
+    pageLines.push(now);
+    if (pageSaid.size > 200) pageSaid.clear();
+    pageSaid.set(message, now);
+    const src = String(e.sourceId ?? args[4] ?? '').split(/[\\/]/).pop() ?? '';
+    log('warn', `[page] ${message}${src ? ` (${src}:${String(e.lineNumber ?? args[3] ?? '')})` : ''}`);
+  });
+  let died: number[] = [];
+  win.webContents.on('render-process-gone', (_e, d) => {
+    if (quitting || d.reason === 'clean-exit') return;
+    log('error', `the hub window's page stopped (${d.reason}, code ${d.exitCode})`);
+    const now = Date.now();
+    died = died.filter((t) => now - t < 5 * 60_000);
+    if (died.length >= 3) {
+      log('error', 'the hub window keeps stopping: not loading it again (close and reopen Krypt Marketo)');
+      notices.add({ id: 'window-crash', level: 'error', text: "Krypt Marketo's window stopped three times in a few minutes.", fix: 'Close Krypt Marketo and open it again. If it keeps happening, send the logs: Setup, Help, Export logs.', page: 'setup' });
+      return;
+    }
+    died.push(now);
+    setTimeout(() => {
+      if (!win.isDestroyed()) win.webContents.reload();
+    }, 800);
+  });
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;
     // The hub is the app: its Instagram windows go with it.
@@ -608,8 +679,10 @@ function registerIpc(): void {
     }),
   );
 
-  ipcMain.handle('chrome:status', () => chromeBridge.status());
+  ipcMain.handle('chrome:status', () => ({ ...chromeBridge.status(), chromeInstalled: chromeProfiles.installed() }));
   ipcMain.handle('chrome:open', wrap((dir: string) => chromeBridge.openProfile(String(dir))));
+  // The extension step: Chrome on its extensions page, in the picked Chrome profile when there is one.
+  ipcMain.handle('chrome:openExtensions', wrap((dir?: string) => chromeProfiles.openExtensions(dir ? String(dir) : undefined)));
   ipcMain.handle('chrome:scan', wrapAsync((dir: string) => browser.scanChromeProfile(String(dir ?? ''))));
   // Multi run > Chrome profiles: Chrome's own profiles, what uses each here, making new ones, and a Marketo profile for each.
   /** How many accounts a profile that is not open has (read from its saved data, again only when that changed). */
@@ -715,14 +788,23 @@ function registerIpc(): void {
       }
     },
     onRunEnd: () => {
-      const n = browser.closeRunTabs();
-      log('info', `autopilot run ended: closed ${n} tab(s) it left open`);
       // The note the run was given on the Next run page is used now.
       store.settleNextRun(autopilot.reportRunning);
       // A run that opened another profile leaves the hub where the user had it.
       const back = returnTo;
       returnTo = null;
-      if (back && back !== profiles.activeId() && profiles.list().some((p) => p.id === back)) void switchProfile(back).catch((e) => log('warn', `could not go back to the profile that was open: ${(e as Error).message}`));
+      const goBack = !!back && back !== profiles.activeId() && profiles.list().some((p) => p.id === back);
+      const finish = (): void => {
+        // Another run started meanwhile: its tabs are in use.
+        if (autopilot.running()) return;
+        const n = browser.closeRunTabs();
+        log('info', `autopilot run ended: closed ${n} tab(s) it left open`);
+        if (goBack && back) void switchProfile(back).catch((e) => log('warn', `could not go back to the profile that was open: ${(e as Error).message}`));
+      };
+      // Before the tabs close: the hub follows Krypt's accounts itself wherever an account has not yet (the AI was only
+      // asked to, and often did not). Not when the hub has to go back to another profile: the idle pass does it later.
+      if (goBack) finish();
+      else void browser.kryptSweep('after the run', Infinity, () => autopilot.running()).then((n) => n && log('info', `after the run: the hub followed ${n} of Krypt's accounts itself`)).finally(finish);
     },
   });
   const apRun = async (f: () => Promise<unknown>): Promise<{ ok: boolean; data?: unknown; message?: string }> => {
@@ -750,13 +832,14 @@ function registerIpc(): void {
   ipcMain.handle('perf:renderTurn', () => perf.renderTurn(profiles.active().name));
   ipcMain.handle('perf:renderDone', () => perf.renderDone());
   ipcMain.handle('autopilot:status', () => autopilot.status());
-  ipcMain.handle('autopilot:enable', (_e, input: { ai: 'claude' | 'codex'; times: string[]; model?: string }) => apRun(() => autopilot.enable({ ai: input.ai, times: input.times, model: typeof input.model === 'string' ? input.model : undefined })));
+  ipcMain.handle('autopilot:enable', (_e, input: { ai: 'claude' | 'codex' | 'opencode'; times: string[]; model?: string }) => apRun(() => autopilot.enable({ ai: input.ai, times: input.times, model: typeof input.model === 'string' ? input.model : undefined })));
   ipcMain.handle('autopilot:setModel', (_e, model: string) => apRun(() => autopilot.setModel(String(model ?? ''))));
   ipcMain.handle('autopilot:setSaver', (_e, on: boolean) => apRun(() => autopilot.setSaver(on === true)));
   ipcMain.handle('autopilot:setExtraRuns', (_e, n: number) => apRun(() => autopilot.setExtraRuns(Number(n))));
   ipcMain.handle('autopilot:setTier', (_e, tier: string) => apRun(() => autopilot.setTier(String(tier) as UsageTier)));
   ipcMain.handle('autopilot:disable', () => apRun(() => autopilot.disable()));
-  ipcMain.handle('autopilot:runNow', (_e, ai?: string) => apRun(() => autopilot.runNow(ai === 'claude' || ai === 'codex' ? ai : undefined)));
+  ipcMain.handle('autopilot:stop', () => apRun(() => autopilot.stopNow()));
+  ipcMain.handle('autopilot:runNow', (_e, ai?: string) => apRun(() => autopilot.runNow(ai === 'claude' || ai === 'codex' || ai === 'opencode' ? ai : undefined)));
   ipcMain.handle('autopilot:openFolder', () => void shell.openPath(autopilot.openFolder()));
 
   ipcMain.handle('refs:add', wrapAsync((input: RefVideoInput) => refs.add(profiles.dir(), input)));
@@ -802,6 +885,46 @@ function registerIpc(): void {
     }),
   );
   ipcMain.handle('clips:save', wrap((bytes: Uint8Array, name: string) => clips.save(bytes, String(name ?? ''))));
+  // Stream clips made by the hub itself, no AI connected (Setup > No AI clips).
+  ipcMain.handle('clips:autoState', () => autoClips.state());
+  ipcMain.handle('clips:autoMake', wrapAsync((handle?: string) => autoClips.make(handle ? String(handle) : undefined)));
+  ipcMain.handle('clips:autoPost', wrapAsync(() => autoClips.postNext()));
+  // The run going on now, for the clock every page answer carries (electron/runClock.ts).
+  runClock.setSource(() => {
+    const f = autopilot.currentReport();
+    if (!f) return null;
+    const extra = isExtraReport(f);
+    return { startedAt: fs.statSync(f).birthtimeMs, budgetMin: extra ? EXTRA_RUN_MIN : tierOf(autopilot.settings().tier).runMin, extra };
+  });
+  // A scheduled run that stopped with no end, or ended with the AI app complaining: said on Home, not only in a log.
+  const checkLastRun = (): void => {
+    const r = autopilot.newestRun();
+    if (!r || r.running) return;
+    const started = Date.parse(r.at) || 0;
+    if (Date.now() - started > 36 * 3600_000) {
+      notices.clear('run-died');
+      notices.clear('run-warn');
+      return;
+    }
+    const when = new Date(started).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+    const why = r.warnings[0] ? `: ${r.warnings[0].replace(/\s+/g, ' ').slice(0, 180)}` : '';
+    if (!r.ended) {
+      notices.clear('run-warn');
+      notices.add({ id: 'run-died', level: 'error', text: `The scheduled run that started ${when} stopped before it finished${why}.`, fix: 'Its report is on the Autopilot page. "Run once now" there runs it again.', page: 'autopilot' });
+    } else {
+      notices.clear('run-died');
+      if (r.warnings.length) notices.add({ id: 'run-warn', text: `The run that started ${when} had a problem with the AI app${why}.`, fix: 'Open the AI app once, check it is signed in, then run again from the Autopilot page.', page: 'autopilot' });
+      else notices.clear('run-warn');
+    }
+  };
+  setTimeout(checkLastRun, 60_000);
+  setInterval(checkLastRun, 5 * 60_000);
+  // A nearly full disk is said on Home before a render fails on it.
+  const checkDisk = (): void => void disk.look(store.get().settings.outputDir).catch(() => {});
+  setTimeout(checkDisk, 90_000);
+  setInterval(checkDisk, 10 * 60_000);
+  ipcMain.handle('notices:list', () => notices.all());
+  ipcMain.handle('notices:dismiss', (_e, id: string) => notices.dismiss(String(id)));
   ipcMain.handle('clips:check', wrap((url: string, seconds: number, said: string) => clips.checkSaved(String(url ?? ''), Number(seconds) || 0, String(said ?? ''))));
   ipcMain.handle('eleven:tts', wrapAsync((req: Parameters<typeof eleven.tts>[0]) => eleven.tts(req)));
   ipcMain.handle('voice:saveVoice', wrap((v: VoiceTune & { name: string; id?: string }) => store.saveVoice(v)));
@@ -947,8 +1070,23 @@ function startBackgroundProfiles(): void {
 }
 
 async function bootstrap(): Promise<void> {
+  // A Mac, installed, not in the Applications folder: ask once whether to move it there (it then opens again from there).
+  if (await offerMoveToApplications(instance.ROOT, log)) return;
   lockWindows();
   profiles.init(instance.ROOT, instance.MULTI ? instance.OWN : null);
+  notices.init({
+    dir: app.getPath('userData'),
+    log,
+    onChange: (list) => send('notices:changed', list),
+    // A pop-up only when the hub is not the window in front: on Home the notice is already on screen.
+    popup: (title, body) => {
+      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) return;
+      if (!Notification.isSupported()) return;
+      const n = new Notification({ title, body });
+      n.on('click', () => showMainWindow());
+      n.show();
+    },
+  });
   profiles.setSwitcher(switchProfile);
   store.init(profiles.dir(), outputDirFor(profiles.active()));
   const loadNote = store.loadProblem();
@@ -975,6 +1113,12 @@ async function bootstrap(): Promise<void> {
   proxy.init(log);
   proxyPool.init(log);
   browser.init({ onStatus: (st) => send('browser:status', st), log });
+  // While nobody is working (no run, no AI on a tab for a quarter of an hour): the hub follows Krypt's accounts itself
+  // where an account has not yet, one platform every ten minutes, only in a Chrome profile that is connected already.
+  setInterval(() => {
+    if (autopilot.running() || browser.agentIdleMinutes() < 15) return;
+    void browser.kryptSweep('while idle', 1, () => autopilot.running()).then((n) => n && log('info', `while idle: the hub followed ${n} of Krypt's accounts itself`));
+  }, 10 * 60_000).unref();
   // Discord Rich Presence (krypt.cc), always on like the other Krypt apps; quietly waits when Discord isn't open.
   // One Discord status for the app: in multi-instance mode the base app (Main) shows it, not every window.
   if (!instance.INSTANCE) startDiscordPresence((l, m) => log(l, m));
@@ -983,7 +1127,9 @@ async function bootstrap(): Promise<void> {
   // The Chrome extension: accounts that live in the user's own Chrome.
   const resource = (...p: string[]): string => (app.isPackaged ? path.join(process.resourcesPath, 'resources', ...p) : path.join(app.getAppPath(), 'resources', ...p));
   const hostScript = resource('mcp', 'marketo-chrome-host.cjs');
-  const extensionDir = resource('extension');
+  // On a Mac the folder inside the app cannot be picked in Chrome's folder window: the steps use a copy in the home folder.
+  const shippedExtension = resource('extension');
+  const extensionDir = process.platform === 'darwin' && app.isPackaged ? macExtensionDir(shippedExtension, !instance.INSTANCE && !dataOverride, log) : shippedExtension;
   void chromeBridge
     .start({
       userData: app.getPath('userData'),
@@ -999,7 +1145,7 @@ async function bootstrap(): Promise<void> {
       extensionDir: fs.existsSync(path.join(extensionDir, 'manifest.json')) ? extensionDir : null,
       log,
       onEvent: browser.onChromeEvent,
-      onStatus: (st) => send('chrome:status', st),
+      onStatus: (st) => send('chrome:status', { ...st, chromeInstalled: chromeProfiles.installed() }),
     })
     .catch((e) => log('error', `Chrome bridge failed to start: ${(e as Error).message}`));
   approvals.onChange((list) => send('approvals:changed', list));
@@ -1024,7 +1170,6 @@ async function bootstrap(): Promise<void> {
     dir: () => path.join(app.getPath('userData'), 'kip'),
     find: (name, skip) => findBin(name, skip),
     runsWith: () => autopilot.runsWith(),
-    thinksWith: (id) => setKipShowsInstructions(id === 'claude'),
     bridge: () => {
       const st = mcpHandle?.status();
       // This hub's own connection file: a second copy on its own data (KRYPT_MARKETO_DATA) must not reach the real hub.
@@ -1060,6 +1205,7 @@ async function bootstrap(): Promise<void> {
   const shown = showMainWindow();
   // The saved data could not be read and a backup copy was loaded: the user hears it once, at start.
   if (loadNote) void dialog.showMessageBox(shown, { type: 'warning', title: 'Krypt Marketo', message: 'Your saved hub data could not be read.', detail: loadNote }).catch(() => undefined);
+  autoClips.init({ run: runHubTool, log, busy: () => autopilot.running(), onStatus: (s) => send('clips:autoStatus', s) });
   void startAgentHost({
     pipeSuffix: instance.pipeSuffix,
     getMainWindow: () => {

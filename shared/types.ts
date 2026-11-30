@@ -72,6 +72,10 @@ export interface Reel {
   links?: Partial<Record<LinkSite, { url: string; at: string }>>;
   /** Posted as a Trial Reel (shown to non-followers first). */
   trial?: boolean;
+  /** Made by the hub itself with no AI (Setup > No AI clips): the account it was made for. */
+  autoFor?: string;
+  /** The hub pressed Publish for it on YouTube itself (no AI): when. It is never pressed a second time by itself. */
+  autoPostTried?: string;
   /** Reel format it started from (shared/formats.ts). */
   format?: string;
   /** Hook test: reels sharing a group are versions of one idea with different openings. */
@@ -100,7 +104,7 @@ export interface Reel {
   updatedAt: string;
 }
 
-export type CoverLook = 'bold' | 'box' | 'bar' | 'frame';
+export type CoverLook = 'bold' | 'box' | 'bar' | 'frame' | 'face';
 export type CoverPlace = 'top' | 'middle' | 'bottom';
 /** A reel's cover (shared/covers.ts): its frame at t (or a picture, bg) with the words drawn over it. */
 export interface ReelCover {
@@ -114,6 +118,8 @@ export interface ReelCover {
   color: string;
   /** A picture to use instead of the reel's frame (absolute path). */
   bg?: string;
+  /** Look "face": where the person is, "x,y,w,h" in fractions of the clip's video (or of the picture). Empty = the clip's webcam area, else the whole frame; the face is found inside it. */
+  focus?: string;
   /** The saved 1080x1920 PNG. Cleared when the reel's content changes (the settings stay, save it again). */
   path?: string;
   at?: string;
@@ -359,6 +365,28 @@ export type ClipSite = 'twitch' | 'kick';
 /** Where a saved clip came from: a streamer's Twitch / Kick clip, or a part of a YouTube video (save_clip recorded it). */
 export type ClipOrigin = ClipSite | 'youtube';
 export type ClipRange = 'day' | 'week';
+/** A problem the hub noticed by itself and tells the user about on Home (electron/notices.ts). */
+export interface HubNotice {
+  /** Stable name of the problem: the same one seen again replaces the earlier line. */
+  id: string;
+  level: 'warn' | 'error';
+  /** What happened, in a plain sentence. */
+  text: string;
+  /** What to do about it. */
+  fix?: string;
+  /** The page of the hub where it is fixed. */
+  page?: PageId;
+  at: string;
+  /** How many times it was seen. */
+  times: number;
+}
+
+/** The hub's own clip maker (Setup > No AI clips): working now, and what it is doing or how the last try ended. */
+export interface AutoClipStatus {
+  working: boolean;
+  note: string;
+  at?: string;
+}
 export interface ClipSettings {
   sources: ClipSource[];
   /** Top clips of the last day or the last week. */
@@ -629,6 +657,8 @@ export interface Settings {
   promoting?: PromoteMode;
   /** Set on a profile made from Multi run / the profile menu: its first open lands on the setup wizard even when it came prefilled (with a Skip button then). Cleared once the wizard is finished, skipped or closed. */
   firstOpen?: boolean;
+  /** The setup wizard was left with "Look around first" before Finish: the screen it was on. Home then offers "Continue setup", which reopens it there. Empty or missing = not left early. Cleared by Finish. */
+  setupLeft?: string;
   /** Each mode's own copy, kept when switching away so switching back restores it: the brand form, and every account's styles. */
   brandModes?: Partial<Record<PromoteMode, PromoteModeSave>>;
   /** The long-form channel's plan (long-form mode). Not set = the defaults (shared/longform.ts). */
@@ -639,6 +669,8 @@ export interface Settings {
   eleven?: ElevenSettings;
   /** The user's "say it like this" list for the narrator (Voices page). */
   sayAs?: SayAs[];
+  /** Stream clips made by the hub itself, with no AI connected (Setup > No AI clips, shared/autoClips.ts). Missing = off. */
+  autoClips?: { on: boolean; perDay: number; shorts?: boolean };
   /** Custom covers on posts (Create > Thumbnails): the AI makes one per reel and sets it on Instagram, TikTok, Facebook and YouTube Shorts. Missing = on. */
   covers?: boolean;
   /** Ask the user before an AI posts, comments, messages, unfollows or reposts (Accounts page). Off by default: those go through at once, still inside the daily limits. Deletes, blocks, reports and account settings always ask. */
@@ -766,7 +798,7 @@ export interface ProxyInput {
   password?: string;
 }
 
-export type AutopilotAi = 'claude' | 'codex';
+export type AutopilotAi = 'claude' | 'codex' | 'opencode';
 export interface AutopilotSettings {
   on: boolean;
   ai: AutopilotAi;
@@ -1230,6 +1262,8 @@ export interface ChromeStatus {
   extensionDir: string | null;
   /** The version of the extension in that folder (what Chrome should be running). */
   extensionVersion?: string;
+  /** Google Chrome was found on this computer (false = not in any place it installs to; missing = not checked). */
+  chromeInstalled?: boolean;
   /** Chrome has been told where the hub's helper is. */
   registered: boolean;
   error?: string;
@@ -1291,7 +1325,7 @@ export interface ChatState {
   steps: ChatStep[];
 }
 
-/** Kip, the hub's manager (the Kip page): his chat, and whether he can think (he uses one of the user's AI apps: Claude Code, Codex, Gemini CLI, Cursor's or GitHub Copilot's command-line agent). */
+/** Kip, the hub's manager (the Kip page): his chat, and whether he can think (he uses one of the user's AI apps: Claude Code, Codex, Gemini CLI, Cursor's or GitHub Copilot's command-line agent, opencode). */
 export interface KipState {
   available: boolean;
   /** Why he cannot answer, when he cannot. */
@@ -1356,6 +1390,12 @@ export interface EditorStatus {
 }
 
 export interface MarketoApi {
+  /** Problems the hub noticed by itself (a run that died, a page it no longer recognises ...), shown on Home. */
+  notices: {
+    list(): Promise<HubNotice[]>;
+    dismiss(id: string): Promise<void>;
+    onChanged(cb: (list: HubNotice[]) => void): () => void;
+  };
   app: {
     version(): Promise<string>;
     editorStatus(): Promise<EditorStatus>;
@@ -1513,6 +1553,8 @@ export interface MarketoApi {
     disable(): Promise<ActionResult<AutopilotStatus>>;
     /** `ai`: the one picked on the Autopilot page (used while autopilot is off; a schedule that is on keeps its own). */
     runNow(ai?: AutopilotAi): Promise<ActionResult<AutopilotStatus>>;
+    /** Force stop: end every run going right now. Autopilot stays on. */
+    stop(): Promise<ActionResult<AutopilotStatus>>;
     openFolder(): Promise<void>;
   };
   proxy: {
@@ -1543,6 +1585,8 @@ export interface MarketoApi {
     onStatus(cb: (s: ChromeStatus) => void): () => void;
     /** Open a window of that Chrome profile (its folder, from the status list). */
     open(dir: string): Promise<ActionResult>;
+    /** Open Chrome on chrome://extensions, in that Chrome profile when one is given (the extension is added there by hand). */
+    openExtensions(dir?: string): Promise<ActionResult>;
     /** Who that Chrome profile ('' = the only one connected) is signed in as on each platform, and its YouTube channels. */
     scan(dir: string): Promise<ActionResult<ProfileScan>>;
     /** Every Chrome profile on this computer and what uses it. */
@@ -1582,6 +1626,12 @@ export interface MarketoApi {
   };
   /** Stream clips for the clipping style (electron/clips.ts). */
   clips: {
+    /** The hub's own clip maker (Setup > No AI clips): what it is doing, make one now, and its progress as it goes. */
+    autoState(): Promise<AutoClipStatus>;
+    autoMake(handle?: string): Promise<ActionResult<string>>;
+    /** Post the next finished clip as a YouTube Short now, by the hub itself. */
+    autoPost(): Promise<ActionResult<string>>;
+    onAutoStatus(cb: (s: AutoClipStatus) => void): () => void;
     /**
      * Download a Twitch / Kick clip the way its page plays it, or record a part of a YouTube video off its page
      * (start / seconds; kind 'rec' = a recording that still needs remuxing into a plain MP4).

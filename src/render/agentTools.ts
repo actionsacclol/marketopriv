@@ -1,6 +1,6 @@
 import { MAX_SLIDES, SHAPE_SIZE, type McpToolCall, type McpToolResult, type StillShape } from '@shared/types';
 import { recordScreen } from './recorder';
-import { elVoiceNote, hasSound, isVoiced, slideTimes, storyBeats, timingFor } from '@shared/presets';
+import { elVoiceNote, hasSound, isVoiced, slideTimes, storyBeats, str, timingFor } from '@shared/presets';
 
 const SILENT_NOTE = ' WARNING: this reel has no sound at all (no voice, no music). Silent videos do badly on TikTok, Shorts and Reels: make it a story reel (voiced, with sound effects and music) unless the user asked for a silent one.';
 import { reelById, renderReel, useApp } from '../state/store';
@@ -10,9 +10,10 @@ import { addReferenceVideo } from './refAnalyze';
 import { profileLine } from '@shared/refStyle';
 import { CLIP_ORIGIN_LABEL } from '@shared/clipping';
 import { saveClip } from './clipSave';
+import { findFaces, steadyFace, type Face } from './face';
 import { renderThumbnail } from './thumbnail';
-import { renderCover } from './cover';
-import { cleanCover, DEFAULT_COVER } from '@shared/covers';
+import { faceMoments, renderCover, type CoverInfo } from './cover';
+import { cleanCover, coverDefaults } from '@shared/covers';
 import type { ReelCover } from '@shared/types';
 import { renderKipClip, type KipArt } from './kip';
 
@@ -46,6 +47,23 @@ export async function runAgentTool(call: McpToolCall, progress: (fraction: numbe
       ].join('\n\n'),
       images: r.frames.map((x) => ({ data: x.data, mimeType: 'image/png' })),
     };
+  }
+
+  // The hub's own clip maker (Setup > No AI clips, electron/autoClips.ts): the clip saved and captioned as for an
+  // AI, and where an AI would look at the frames for the webcam, the face that stays in one place across them.
+  if (call.tool === 'auto_clip') {
+    const a = (call.args ?? {}) as { url: string };
+    const r = await saveClip(String(a.url ?? ''), (f, m) => progress(f * 0.95, m));
+    progress(0.96, 'Finding the streamer');
+    const moments: Face[][] = [];
+    for (const fr of r.frames) {
+      const img = new Image();
+      img.src = `data:image/png;base64,${fr.data}`;
+      const ok = await img.decode().then(() => true, () => false);
+      moments.push(ok ? await findFaces(img, undefined, true) : []);
+    }
+    const { frames: _frames, ...rest } = r;
+    return { ok: true, text: JSON.stringify({ ...rest, face: steadyFace(moments) }) };
   }
 
   if (call.tool === 'record_screen') {
@@ -121,18 +139,45 @@ export async function runAgentTool(call: McpToolCall, progress: (fraction: numbe
   if (call.tool === 'render_cover') {
     const a = (call.args ?? {}) as Partial<ReelCover>;
     const old = reel.cover;
-    // The opening has landed by about 1s; a cover made before keeps its own frame.
-    const want = cleanCover({ ...DEFAULT_COVER, ...old, ...Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined)), t: a.t ?? old?.t ?? Math.min(1.2, timing.body / 2), path: undefined, at: undefined }, timing.total);
+    // The opening has landed by about 1s; a cover made before keeps its own frame. A stream clip starts as a face cover.
+    let want = cleanCover({ ...coverDefaults(reel), ...old, ...Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined)), t: a.t ?? old?.t ?? Math.min(1.2, timing.body / 2), path: undefined, at: undefined }, timing.total);
     if (!want.text && want.look !== 'frame') return { ok: false, text: 'A cover needs its words: text with 2-5 words (one in *stars*), or look "frame" for the frame alone.' };
     progress(0.2, 'Drawing the cover');
-    const png = await renderCover(reel, want, 1);
+    // A face cover with no moment chosen: the clip's loudest moments are looked at and the first with a face is used.
+    // One with nowhere to look marked (no focus, no webcam area): the same moments say which face is the streamer.
+    const noTime = a.t === undefined && old?.t === undefined;
+    const noArea = !want.focus && !str(reel.fields, 'cam').trim();
+    const moments = want.look === 'face' && !want.bg && (noTime || noArea) ? await faceMoments(reel, want).catch(() => null) : null;
+    if (moments) want = cleanCover({ ...want, ...(noTime ? { t: moments.t } : {}), ...(moments.focus ? { focus: moments.focus } : {}) }, timing.total);
+    const info: CoverInfo = {};
+    const png = await renderCover(reel, want, 1, info);
     const saved = await window.marketo.render.saveCover(reel.id, png, want);
     if (!saved.ok || !saved.data) return { ok: false, text: saved.message ?? 'Saving the cover failed.' };
     const small = await renderCover(reel, want, 0.3);
+    const head = `Saved the cover of "${reel.title}" (1080x1920, frame at ${want.t}s, ${want.look}${want.text ? `, "${want.text}"` : ''}) → ${saved.data}`;
+    const again = 'browser_attach_reel says how to set it on each platform.';
+    if (want.look !== 'face')
+      return {
+        ok: true,
+        text: `${head}\nLook at it: the words read at grid-tile size, nothing important under them, and it makes people want the video without giving it away. Not right: render_cover again with other words, t, look or place. ${again}`,
+        images: [{ data: small, mimeType: 'image/png' }],
+      };
+    const noFace = info.face
+      ? ''
+      : `\nNo face was found in this frame, so it shows the middle of ${want.focus ? 'the focus area' : str(reel.fields, 'cam') ? 'the webcam area' : 'the frame'}. If there is a person: another t (they may be out of view at this second), or focus = "x,y,w,h" around them (fractions of the clip's video).`;
+    const shots = moments ? `Second picture: the same shot at ${moments.times.map((x, i) => `${x}s${moments.withFace[i] ? '' : ' (no face found)'}`).join(', ')}.` : '';
+    const who = moments?.focus
+      ? `\nThe reel marks no webcam area, so the face that stays in one place across the clip was taken as the streamer (focus "${moments.focus}", kept for this cover). Someone else, or part of the game in the picture: render_cover again with focus = "x,y,w,h" around the right person, and set cam on the reel.`
+      : '';
+    const picked = !moments
+      ? ''
+      : noTime
+        ? `${who}\nThe moment was picked for you: ${moments.loud ? 'the loudest moment of the clip with a face in view' : 'the clip has no sound to go by, so an evenly spaced moment with a face in view'}. ${shots} A stronger face in one of them (mouth open, eyes wide, laughing, hands on the head): render_cover again with that t.`
+        : `${who}\n${shots}`;
     return {
       ok: true,
-      text: `Saved the cover of "${reel.title}" (1080x1920, frame at ${want.t}s, ${want.look}${want.text ? `, "${want.text}"` : ''}) → ${saved.data}\nLook at it: the words read at grid-tile size, nothing important under them, and it makes people want the video without giving it away. Not right: render_cover again with other words, t, look or place. browser_attach_reel says how to set it on each platform.`,
-      images: [{ data: small, mimeType: 'image/png' }],
+      text: `${head}${noFace}${picked}\nLook at it the size of a grid tile: the face fills the cover and shows a reaction, the words read at a glance and are not on the face (place top or bottom moves both). A blank face or a blink: another t. ${again}`,
+      images: [{ data: small, mimeType: 'image/png' }, ...(moments ? [{ data: moments.strip, mimeType: 'image/png' }] : [])],
     };
   }
 

@@ -30,9 +30,11 @@ interface ClientDef {
   kind: 'claude-cli' | 'json' | 'toml';
   file: string;
   /** JSON clients: the object the server entries live under. */
-  key?: 'mcpServers' | 'servers';
+  key?: 'mcpServers' | 'servers' | 'mcp';
   /** Extra fields this client wants on a stdio entry. */
   extra?: Record<string, string | number>;
+  /** This client's own form of an entry, when it is not the usual command / args / env. */
+  shape?: (e: Entry) => Record<string, unknown>;
   /** A folder that exists when the app is installed. */
   sign?: string;
   /** More places the app can be installed to (any one existing counts). */
@@ -69,6 +71,14 @@ const chatgptDirs = (): string[] =>
       ? ['/Applications/ChatGPT.app', path.join(home, 'Applications', 'ChatGPT.app')]
       : [];
 
+/** opencode keeps its settings in ~/.config/opencode on every system (also Windows and macOS), or under XDG_CONFIG_HOME when that is set. */
+const opencodeDir = (): string => path.join(process.env.XDG_CONFIG_HOME?.trim() || path.join(home, '.config'), 'opencode');
+/** Its settings file: opencode.jsonc when that is the only one there, else opencode.json. */
+const opencodeFile = (): string => {
+  const d = opencodeDir();
+  return !fs.existsSync(path.join(d, 'opencode.json')) && fs.existsSync(path.join(d, 'opencode.jsonc')) ? path.join(d, 'opencode.jsonc') : path.join(d, 'opencode.json');
+};
+
 /** Claude Code's own settings file (its user-level MCP servers live under "mcpServers"). */
 const claudeCodeFile = (): string => path.join(process.env.CLAUDE_CONFIG_DIR?.trim() || home, '.claude.json');
 
@@ -90,6 +100,20 @@ const CLIENTS: ClientDef[] = [
   { id: 'windsurf', name: 'Windsurf', kind: 'json', key: 'mcpServers', file: path.join(home, '.codeium', 'windsurf', 'mcp_config.json'), sign: path.join(home, '.codeium', 'windsurf'), hint: 'In Windsurf: open the MCP panel and press Refresh.' },
   { id: 'gemini-cli', name: 'Gemini CLI', kind: 'json', key: 'mcpServers', extra: { timeout: TOOL_TIMEOUT_SEC * 1000 }, file: path.join(home, '.gemini', 'settings.json'), sign: path.join(home, '.gemini'), hint: 'Start a new Gemini CLI session (/mcp lists it).' },
   { id: 'vscode', name: 'VS Code (Copilot)', kind: 'json', key: 'servers', extra: { type: 'stdio' }, file: appConfig('Code', 'User', 'mcp.json'), sign: appConfig('Code', 'User'), hint: 'In VS Code: open Copilot Chat in Agent mode and enable "marketo" under tools.' },
+  // opencode: servers sit right under "mcp", each with the program and its arguments as one list. This is the form its
+  // 1.x versions use; 2.x reads it too (and 1.x before 1.19 does not know the newer "mcp.servers"). Its own wait for a
+  // tool is 5 s in 1.x, so the long one is written in.
+  {
+    id: 'opencode',
+    name: 'OpenCode',
+    kind: 'json',
+    key: 'mcp',
+    shape: (e) => ({ type: 'local', command: [e.command, ...e.args], environment: e.env, enabled: true, timeout: TOOL_TIMEOUT_SEC * 1000 }),
+    file: opencodeFile(),
+    sign: opencodeDir(),
+    signs: () => [path.join(home, '.opencode'), path.join(home, '.local', 'share', 'opencode')],
+    hint: 'Start a new opencode session (its MCP list should show "marketo").',
+  },
 ];
 
 const MISSING = 'The bridge script (resources/mcp/marketo-mcp.cjs) is missing from this build.';
@@ -190,13 +214,18 @@ function readJson(file: string): Record<string, unknown> | null {
   }
 }
 
-const jsonBlock = (c: ClientDef, e: Entry): string => JSON.stringify({ [c.key!]: { [SERVER_NAME]: { ...(c.extra ?? {}), ...e } } }, null, 2);
+/** The entry as this app's settings file holds it. */
+const shaped = (c: ClientDef, e: Entry): Record<string, unknown> => (c.shape ? c.shape(e) : { ...(c.extra ?? {}), ...e });
+
+const jsonBlock = (c: ClientDef, e: Entry): string => JSON.stringify({ [c.key!]: { [SERVER_NAME]: shaped(c, e) } }, null, 2);
 
 /**
  * The settings files to write for an app. Claude Desktop from the Store reads the copy inside its package folder, so
  * that one is written (and the usual one too when its folder is there: an older install may still read it).
  */
 function filesOf(c: ClientDef): string[] {
+  // (opencode's file is looked up each time: the user may have made the other one since.)
+  if (c.id === 'opencode') return [opencodeFile()];
   if (c.id !== 'claude-desktop') return [c.file];
   const store = claudeStoreDirs().map((d) => path.join(d, path.basename(c.file)));
   return store.length ? [...store, ...(fs.existsSync(path.dirname(c.file)) ? [c.file] : [])] : [c.file];
@@ -212,7 +241,7 @@ function connectJson(c: ClientDef, e: Entry): ActionResult {
       continue;
     }
     const servers = cfg[c.key!] && typeof cfg[c.key!] === 'object' ? (cfg[c.key!] as Record<string, unknown>) : {};
-    cfg[c.key!] = { ...servers, [SERVER_NAME]: { ...(c.extra ?? {}), ...e } };
+    cfg[c.key!] = { ...servers, [SERVER_NAME]: shaped(c, e) };
     writeWithBackup(file, `${JSON.stringify(cfg, null, 2)}\n`);
     wrote++;
   }
@@ -264,7 +293,10 @@ function connectToml(c: ClientDef, e: Entry): ActionResult {
  */
 function entryAlive(e: unknown): boolean {
   if (!e || typeof e !== 'object') return true;
-  const { command, args } = e as { command?: unknown; args?: unknown };
+  const raw = e as { command?: unknown; args?: unknown };
+  // (opencode keeps the program and its arguments in one list.)
+  const command = Array.isArray(raw.command) ? (raw.command[0] as unknown) : raw.command;
+  const args = Array.isArray(raw.command) ? (raw.command.slice(1) as unknown[]) : raw.args;
   if (typeof command === 'string' && path.isAbsolute(command) && !fs.existsSync(command)) return false;
   const shim = Array.isArray(args) ? args.find((a): a is string => typeof a === 'string' && /marketo-mcp\.c?js$/i.test(a)) : undefined;
   return !shim || !path.isAbsolute(shim) || fs.existsSync(shim);

@@ -12,7 +12,7 @@ import { EDITOR_SERVER } from '../shared/longform';
 // Kip: the hub's own manager, the small purple character from its videos. The
 // user chats with him on the Kip page; he works through the same Marketo tools
 // any connected AI gets. His brain is one of the user's own AI apps (Claude Code,
-// Codex, Gemini CLI, Cursor's or GitHub Copilot's command-line agent: kipEngines.ts), started
+// Codex, Gemini CLI, Cursor's or GitHub Copilot's command-line agent, opencode: kipEngines.ts), started
 // without a window for each message and resumed by session id, so he remembers
 // the conversation and runs on the user's plan: no API key. He is given
 // Marketo's tools (plus Krypt Editor's and the web).
@@ -24,8 +24,6 @@ export interface KipDeps {
   find(name: string, skip?: RegExp): Promise<string | null>;
   /** The AI app the scheduled runs use: he prefers the same one when the user has not picked. */
   runsWith(): string;
-  /** Told before each message which AI app he is about to think with. */
-  thinksWith(id: string): void;
   /** How to start Marketo's tool bridge (this app's own program and its bridge script), or null while that is not up. */
   bridge(): { exe: string; shim: string; config: string } | null;
   /** The model picked for scheduled runs, when the runs use Claude Code. Kip uses the same when he thinks with Claude Code. */
@@ -167,7 +165,24 @@ export function state(): KipState {
   return { available: !reason, ...(reason ? { reason } : {}), busy, steps, pick, ...(eng ? { engine: { id: eng.id, name: eng.name } } : {}), engines: KIP_ENGINES.map((e) => ({ id: e.id, name: e.name, installed: !!found.bins[e.id] })) };
 }
 
-const emit = (): void => deps.onState(state());
+// The whole chat goes to the window on every change. While Kip writes, that was once per word (megabytes a second in
+// a long chat with pictures): now at most about eight times a second, always ending with the latest.
+const EMIT_MS = 120;
+let emitAt = 0;
+let emitTimer: NodeJS.Timeout | null = null;
+const emit = (): void => {
+  const wait = EMIT_MS - (Date.now() - emitAt);
+  if (wait <= 0 && !emitTimer) {
+    emitAt = Date.now();
+    deps.onState(state());
+    return;
+  }
+  emitTimer ??= setTimeout(() => {
+    emitTimer = null;
+    emitAt = Date.now();
+    deps.onState(state());
+  }, Math.max(0, wait));
+};
 
 /** Look for the AI apps again (one may have been installed since), at most once a minute. */
 export async function refresh(force = false): Promise<KipState> {
@@ -262,7 +277,6 @@ export async function send(text: string): Promise<void> {
   // A conversation belongs to the program it was held in: another one starts its own.
   if (sessionEngine !== eng.id) session = null;
   sessionEngine = eng.id;
-  deps.thinksWith(eng.id);
   const tools = new Map<string, ChatStep>();
   const seenText = new Set<string>();
   const mem: Record<string, unknown> = {};
@@ -420,6 +434,8 @@ export async function send(text: string): Promise<void> {
       // A conversation the program no longer has: start a new one next time instead of failing again.
       const gone = /(session|thread|conversation|rollout|chat)\b.{0,40}(not found|does not exist|no longer|invalid)|no (saved |previous )?(session|conversation|rollout|thread|chat)s? found|invalid session/i.test(errText);
       if (gone) session = null;
+      // In the log too (Export logs): the chat is the only other place a failed message shows.
+      deps.log('warn', `kip: ${eng.name} did not answer: ${errText.replace(/\s+/g, ' ').slice(0, 300)}`);
       const signedOut = /not logged in|\/login|log ?in required|sign.?in|unauthori[sz]ed|not authenticated|authentication (is )?required|set an auth method|\b401\b/i.test(errText);
       steps.push({ id: id(), role: 'error', text: gone ? `${eng.name} no longer has this conversation, so Kip starts a new one: send that again.` : signedOut ? `${errText} ${eng.signIn}` : errText });
     }

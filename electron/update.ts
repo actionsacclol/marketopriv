@@ -54,7 +54,6 @@ async function check(log: (level: 'info' | 'warn' | 'error', msg: string) => voi
   }
 }
 
-export function startUpdateCheck(log: (level: 'info' | 'warn' | 'error', msg: string) => void): void {
-  setTimeout(() => void check(log), 15_000);
+export function startUpdateCheck(log: (level: 'info' | 'warn' | 'error', msg: string) => void): void {  setTimeout(() => void check(log), 15_000);
   setInterval(() => void check(log), EVERY_MS);
 }
