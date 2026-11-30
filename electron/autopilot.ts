@@ -1,4 +1,4 @@
-// Autopilot: the user's own AI app (Claude Code, Codex or opencode) started by Windows Task Scheduler a few
+// Autopilot: the user's own AI app (Claude Code, Codex, OpenCode, Gemini CLI, Cursor or Copilot) started by Windows Task Scheduler a few
 // times a day, headless, to run the day's plan through Marketo's tools. Each run is a fresh session
 // that can use only Marketo's MCP tools; its report lands in userData/autopilot/logs.
 //
@@ -15,7 +15,7 @@ import * as usage from './usage';
 import type { AutopilotAi, AutopilotReport, AutopilotSettings, AutopilotStatus } from '../shared/types';
 import * as store from './store';
 import * as profiles from './profiles';
-import { findBin, unixPath } from './findBin';
+import { findBin, launcher, unixPath } from './findBin';
 import * as instance from './instance';
 import * as perf from './perf';
 import { stopRuns } from './runStop';
@@ -24,7 +24,7 @@ import { SITE_LABEL } from '../shared/warmup';
 import { entry as editorEntry } from './editor';
 import { EDITOR_SERVER } from '../shared/longform';
 import { TOOL_TIMEOUT_SEC, clientsWith } from './mcp/clients';
-import { OPENCODE_TOOLS_ONLY } from './kipEngines';
+import { OPENCODE_TOOLS_ONLY, type KipServer } from './kipEngines';
 
 const home = os.homedir();
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -136,14 +136,120 @@ function pinnedArgs(ai: AutopilotAi, id: string): string[] {
 const codexServer = (name: string): string[] => ['-c', `mcp_servers.${name}.default_tools_approval_mode='approve'`, '-c', `mcp_servers.${name}.tool_timeout_sec=${TOOL_TIMEOUT_SEC}`];
 
 /** The AI apps that can run headless, and how. Claude Code is the one this is built and tested with. */
-const AIS: Record<AutopilotAi, { name: string; bin: string; args: string[]; client: string; note?: string; /** Its answer comes as JSON with the tokens used (kept beside the report). */ json?: boolean; /** The option that picks the model. */ modelFlag?: string; /** The setting that makes it summarise a long conversation earlier (the token saver). */ saverEnv?: string }> = {
+interface AiApp {
+  name: string;
+  bin: string;
+  /** Found files that are not the program (VS Code puts a stand-in for Copilot's on the PATH). */
+  skip?: RegExp;
+  args: string[];
+  client: string;
+  note?: string;
+  /** Its answer comes as JSON with the tokens used (kept beside the report). */
+  json?: boolean;
+  /** The option that picks the model. */
+  modelFlag?: string;
+  /** The setting that makes it summarise a long conversation earlier (the token saver). */
+  saverEnv?: string;
+  /**
+   * Marketo gives it its tools itself, in settings files in the run folder (the same way Kip starts it), so it needs no
+   * Connect: the servers it gets, the files, and the options that come after `args`.
+   */
+  own?: {
+    /** Krypt Editor's tools too (Cursor and Copilot take at most 128 tools a request: Marketo's alone fit). */
+    editor: boolean;
+    files(servers: Record<string, KipServer>): Array<{ file: string; text: string }>;
+    args(names: string[]): string[];
+  };
+  /** The run's instructions go in as the last argument (it does not read them from its input). */
+  argPrompt?: boolean;
+}
+
+const COPILOT_MCP = 'copilot.mcp.json';
+
+const AIS: Record<AutopilotAi, AiApp> = {
   // stream-json: one line per message as the run goes, so a run that is stopped still leaves its last words and the tokens it used.
   claude: { name: 'Claude Code', bin: 'claude', args: ['-p', '--output-format', 'stream-json', '--verbose', '--allowedTools', `mcp__marketo,mcp__${EDITOR_SERVER},WebSearch,WebFetch`], client: 'claude-code', json: true, modelFlag: '--model', saverEnv: 'CLAUDE_CODE_AUTO_COMPACT_WINDOW' },
   codex: { name: 'Codex', bin: 'codex', args: ['exec', '--skip-git-repo-check', '-'], client: 'codex', note: 'Not tested with Marketo yet.', modelFlag: '--model' },
   // `run` reads the prompt from its input and refuses anything that would ask a person (no --auto). It uses the model set
   // in opencode itself (its model names are provider/model, which the model picker here does not offer).
   opencode: { name: 'OpenCode', bin: 'opencode', args: ['run'], client: 'opencode', note: 'Not tested with Marketo yet. Uses the model picked in opencode itself.' },
+  // Read from its input like Claude Code's. Its tool servers are trusted in this folder's settings, so their tools run
+  // without a person saying yes; anything else that would ask (shell commands, writing files) is refused with no window.
+  gemini: {
+    name: 'Gemini CLI',
+    bin: 'gemini',
+    args: ['--skip-trust'],
+    client: 'gemini-cli',
+    note: 'Not tested with Marketo yet. Uses the model set in Gemini CLI itself.',
+    own: {
+      editor: true,
+      files: (servers) => [{ file: '.gemini/settings.json', text: JSON.stringify({ mcpServers: Object.fromEntries(Object.entries(servers).map(([n, s]) => [n, { ...s, trust: true, timeout: TOOL_TIMEOUT_SEC * 1000 }])), mcp: { allowed: Object.keys(servers) } }, null, 2) }],
+      args: (names) => ['--allowed-mcp-server-names', ...names],
+    },
+  },
+  // Cursor's command-line agent. No --force: commands and file edits stay refused; the tool servers are allowed by name.
+  cursor: {
+    name: 'Cursor',
+    bin: 'cursor-agent',
+    args: ['-p', '--trust', '--approve-mcps'],
+    client: 'cursor',
+    note: "Runs Cursor's command-line agent (cursor-agent) with the model set there. Not tested with Marketo yet.",
+    own: {
+      editor: false,
+      files: (servers) => [
+        { file: '.cursor/mcp.json', text: JSON.stringify({ mcpServers: servers }, null, 2) },
+        { file: '.cursor/cli.json', text: JSON.stringify({ permissions: { allow: Object.keys(servers).map((n) => `Mcp(${n}:*)`), deny: [] } }, null, 2) },
+      ],
+      args: () => [],
+    },
+    argPrompt: true,
+  },
+  // GitHub Copilot's command-line program (what a Copilot plan covers). -p takes the instructions; only the tool servers' tools are allowed.
+  copilot: {
+    name: 'GitHub Copilot',
+    bin: 'copilot',
+    skip: /copilot-shim/i,
+    args: ['--no-color', '--no-ask-user', '--no-auto-update'],
+    client: 'vscode',
+    note: "Runs GitHub Copilot's command-line program (copilot) with the model set there. Not tested with Marketo yet.",
+    own: {
+      editor: false,
+      files: (servers) => [{ file: COPILOT_MCP, text: JSON.stringify({ mcpServers: Object.fromEntries(Object.entries(servers).map(([n, s]) => [n, { type: 'local', ...s, tools: ['*'] }])) }, null, 2) }],
+      args: (names) => [`--additional-mcp-config=@${path.join(dir(), COPILOT_MCP)}`, ...names.map((n) => `--allow-tool=${n}`), '-p'],
+    },
+    argPrompt: true,
+  },
 };
+
+/** The tool servers Marketo hands an app that gets them from the run folder (its own bridge, and Krypt Editor's when wanted). */
+function ownServers(ai: AutopilotAi): Record<string, KipServer> {
+  const own = AIS[ai].own;
+  if (!own) return {};
+  const b = deps.bridge?.();
+  if (!b) throw new Error('The AI connection is still starting. Try again in a moment.');
+  const ed = own.editor ? editorEntry(AIS[ai].client) : null;
+  return {
+    marketo: { command: b.exe, args: [b.shim, '--client', AIS[ai].client, '--config', path.join(instance.ROOT, 'mcp.json')], env: { ELECTRON_RUN_AS_NODE: '1' } },
+    ...(ed ? { [EDITOR_SERVER]: ed } : {}),
+  };
+}
+
+/** Where an app's program is (null: not installed). */
+const whereAi = (ai: AutopilotAi): Promise<string | null> => findBin(AIS[ai].bin, AIS[ai].skip);
+
+/**
+ * How a run starts the program. One that takes its instructions as an argument is started directly, never through
+ * cmd.exe (the instructions have line breaks and quotes): npm's .cmd launcher is read for the script behind it.
+ */
+async function startOf(ai: AutopilotAi, bin: string): Promise<{ bin: string; pre: string[] }> {
+  if (!AIS[ai].argPrompt) return { bin, pre: [] };
+  const st = await launcher(bin);
+  if (st.viaCmd || st.env) throw new Error(`${AIS[ai].name} was found only as a .cmd launcher (${path.basename(bin)}), and a scheduled run cannot start it that way. Install ${AIS[ai].name} again with its own installer, or install Node.js.`);
+  return { bin: st.cmd, pre: st.pre };
+}
+
+/** On a Mac: the run's instructions on the program's input, or as its last argument. */
+const shInput = (ai: AutopilotAi, prompt: string): string => (AIS[ai].argPrompt ? `"$(cat ${shq(prompt)})" < /dev/null` : `< ${shq(prompt)}`);
 
 /**
  * Settings an AI app reads from the folder a run starts in. opencode allows shell commands and file edits without
@@ -151,6 +257,15 @@ const AIS: Record<AutopilotAi, { name: string; bin: string; args: string[]; clie
  * own settings, where Connect put Marketo's.)
  */
 function writeAiSettings(ai: AutopilotAi): void {
+  const own = AIS[ai].own;
+  if (own) {
+    for (const f of own.files(ownServers(ai))) {
+      const p = path.join(dir(), f.file);
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, `${f.text}\n`, 'utf8');
+    }
+    return;
+  }
   if (ai !== 'opencode') return;
   fs.writeFileSync(path.join(dir(), 'opencode.json'), `${JSON.stringify({ $schema: 'https://opencode.ai/config.json', permission: OPENCODE_TOOLS_ONLY }, null, 2)}\n`, 'utf8');
 }
@@ -158,7 +273,8 @@ function writeAiSettings(ai: AutopilotAi): void {
 /** Everything after the program on a run's start line. Codex gets its unattended settings, and Krypt Editor's when it is connected there. */
 function runArgs(ai: AutopilotAi, pick: string[], pinned: string[]): string[] {
   const codex = ai === 'codex' ? ['-c', "approval_policy='never'", '-c', "sandbox_mode='read-only'", '-c', "web_search='live'", ...codexServer('marketo'), ...(clientsWith(EDITOR_SERVER).includes('Codex') ? codexServer(EDITOR_SERVER) : [])] : [];
-  return [...AIS[ai].args, ...codex, ...pick, ...pinned];
+  const own = AIS[ai].own ? AIS[ai].own!.args(Object.keys(ownServers(ai))) : [];
+  return [...AIS[ai].args, ...codex, ...pick, ...pinned, ...own];
 }
 
 const where = (name: string): Promise<string | null> => findBin(name);
@@ -258,13 +374,18 @@ function winAiLine(ai: AutopilotAi, bin: string, args: string[], prompt: string,
   const file = viaCmd ? `"$env:SystemRoot\\System32\\cmd.exe"` : psQuote(bin);
   const line = viaCmd ? `/d /s /c ""${bin}" ${argv}"` : argv;
   const json = !!AIS[ai].json;
+  // As the last argument: read from the file when the run starts and quoted the way Windows splits a command line.
+  const argList = AIS[ai].argPrompt
+    ? String.raw`($ArgLine+' "'+(([IO.File]::ReadAllText(${psQuote(prompt)}) -replace '(\\*)"','$1$1\"') -replace '(\\+)$','$1$1')+'"')`
+    : '$ArgLine';
   const ps = [
     "$ErrorActionPreference='Stop'",
+    `$ArgLine=${psQuote(line)}`,
     `$log=$env:LOG.Trim('"');$err="$log.err";$out=${json ? `$env:OUT.Trim('"')` : '"$log.out"'};$stop='';$code=1`,
     // ES_CONTINUOUS | ES_SYSTEM_REQUIRED for as long as this waits (Windows drops it when this ends).
     `try{Add-Type -Name P -Namespace KryptAwake -MemberDefinition '[DllImport("kernel32.dll")]public static extern uint SetThreadExecutionState(uint f);';$null=[KryptAwake.P]::SetThreadExecutionState([uint32]2147483649)}catch{}`,
     'try{',
-    `$p=Start-Process -FilePath ${file} -ArgumentList ${psQuote(line)} -RedirectStandardInput ${psQuote(prompt)} -RedirectStandardOutput $out -RedirectStandardError $err -NoNewWindow -PassThru`,
+    `$p=Start-Process -FilePath ${file} -ArgumentList ${argList} -RedirectStandardInput ${psQuote(prompt)} -RedirectStandardOutput $out -RedirectStandardError $err -NoNewWindow -PassThru`,
     '$null=$p.Handle;$t0=$p.StartTime',
     `if($p.WaitForExit(${limitMin * 60_000})){$p.WaitForExit();$code=$p.ExitCode}else{`,
     // The AI's process tree, from the processes Windows lists now: started after it, minus Chrome and the hub (and what they started).
@@ -316,8 +437,9 @@ function scriptsInUse(): boolean {
 async function writeFiles(ai: AutopilotAi, model?: string, saver?: boolean): Promise<string> {
   // The model name goes into a script: only a plain name gets there.
   const pick = model && AIS[ai].modelFlag && MODEL_NAME.test(model) ? [AIS[ai].modelFlag!, model] : [];
-  const bin = await where(AIS[ai].bin);
-  if (!bin) throw new Error(`${AIS[ai].name} is not installed on this computer (or not on PATH).`);
+  const found = await whereAi(ai);
+  if (!found) throw new Error(`${AIS[ai].name} is not installed on this computer (or not on PATH).`);
+  const { bin, pre } = await startOf(ai, found);
   fs.mkdirSync(logsDir(), { recursive: true });
   writeAiSettings(ai);
   // With one profile the run is what it always was. With several, the AI is started once per profile that takes
@@ -337,7 +459,7 @@ async function writeFiles(ai: AutopilotAi, model?: string, saver?: boolean): Pro
   // Prompts written for profiles that no longer take part.
   for (const f of fs.readdirSync(dir())) if (/^run-(prompt|mcp|part)-[a-z0-9_]+\.(md|json|cmd)$/.test(f) && !(multi && targets.some((p) => f === `run-prompt-${p.id}.md` || (sideBySide(ai) && (f === `run-mcp-${p.id}.json` || f === `run-part-${p.id}.cmd`))))) fs.rmSync(path.join(dir(), f), { force: true });
   for (const p of targets) fs.writeFileSync(promptFile(multi, p.id), multi ? `${profileHeader(p.id, p.name, sideBySide(ai))}${PROMPT}` : PROMPT, 'utf8');
-  if (process.platform === 'darwin') return writeShScript(ai, bin, pick, saver, multi, targets, chrome);
+  if (process.platform === 'darwin') return writeShScript(ai, bin, pre, pick, saver, multi, targets, chrome);
   const q = (s: string): string => `"${s.replace(/%/g, '%%')}"`;
   const lines = [
     '@echo off',
@@ -367,7 +489,7 @@ async function writeFiles(ai: AutopilotAi, model?: string, saver?: boolean): Pro
       // Token saver: the app summarises its conversation at this size instead of letting it grow.
       ...(saver && AIS[ai].saverEnv ? [`set ${AIS[ai].saverEnv}=${SAVER_WINDOW}`] : []),
       winAiNote(ai),
-      winAiLine(ai, bin, runArgs(ai, pick, pinned), prompt, LIMIT_MIN),
+      winAiLine(ai, bin, [...pre, ...runArgs(ai, pick, pinned)], prompt, LIMIT_MIN),
       `echo ${AIS[ai].name} exited with code %ERRORLEVEL% >> %LOG%`,
       'echo. >> %LOG%',
       'echo Run ended %DATE% %TIME% >> %LOG%',
@@ -441,7 +563,7 @@ const promptFile = (multi: boolean, id: string): string => path.join(dir(), mult
 /** A shell word: single quotes, with any quote inside closed and reopened. */
 const shq = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 
-function writeShScript(ai: AutopilotAi, bin: string, pick: string[], saver: boolean | undefined, multi: boolean, targets: Array<{ id: string; name: string }>, chrome: boolean): string {
+function writeShScript(ai: AutopilotAi, bin: string, pre: string[], pick: string[], saver: boolean | undefined, multi: boolean, targets: Array<{ id: string; name: string }>, chrome: boolean): string {
   const lines = [
     '#!/bin/bash',
     '# Krypt Marketo autopilot: one unattended run. Written by Krypt Marketo (Autopilot page); turning autopilot on again rewrites it.',
@@ -468,7 +590,7 @@ function writeShScript(ai: AutopilotAi, bin: string, pick: string[], saver: bool
       ...(AIS[ai].json ? [`OUT=${shq(base)}"$STAMP"${shq(`${suffix}.json`)}`] : []),
       ...(saver && AIS[ai].saverEnv ? [`export ${AIS[ai].saverEnv}=${SAVER_WINDOW}`] : []),
       // In the background with a watchdog: a run is stopped after LIMIT_MIN, like the Windows task's time limit.
-      `${shq(bin)} ${runArgs(ai, pick, pinnedArgs(ai, p.id)).map(shq).join(' ')} < ${shq(promptFile(multi, p.id))} ${out} &`,
+      `${shq(bin)} ${[...pre, ...runArgs(ai, pick, pinnedArgs(ai, p.id))].map(shq).join(' ')} ${shInput(ai, promptFile(multi, p.id))} ${out} &`,
       'PID=$!',
       // The Mac stays awake while the AI works (an idle Mac would sleep mid-run).
       'caffeinate -i -w $PID >/dev/null 2>&1 &',
@@ -782,7 +904,7 @@ export async function runNow(want?: AutopilotAi): Promise<AutopilotStatus> {
   let s = settings();
   if (!s.on) {
     let ai = want && AIS[want] ? want : s.ai;
-    if (!want && !(await where(AIS[ai].bin))) for (const id of Object.keys(AIS) as AutopilotAi[]) if (id !== ai && (await where(AIS[id].bin))) ai = id;
+    if (!want && !(await whereAi(ai))) for (const id of Object.keys(AIS) as AutopilotAi[]) if (id !== ai && (await whereAi(id))) ai = id;
     if (ai !== s.ai) {
       // The other app's model name means nothing to this one.
       const { model: _model, ...rest } = s;
@@ -833,8 +955,9 @@ async function writeExtra(): Promise<string> {
   const s = settings();
   const ai = s.ai;
   const pick = s.model && AIS[ai].modelFlag && MODEL_NAME.test(s.model) ? [AIS[ai].modelFlag!, s.model] : [];
-  const bin = await where(AIS[ai].bin);
-  if (!bin) throw new Error(`${AIS[ai].name} is not installed on this computer (or not on PATH).`);
+  const found = await whereAi(ai);
+  if (!found) throw new Error(`${AIS[ai].name} is not installed on this computer (or not on PATH).`);
+  const { bin, pre } = await startOf(ai, found);
   fs.mkdirSync(logsDir(), { recursive: true });
   writeAiSettings(ai);
   const multi = profiles.count() > 1;
@@ -862,7 +985,7 @@ async function writeExtra(): Promise<string> {
       `LOG=${shq(base)}"$STAMP"${shq(`${suffix}.txt`)}`,
       `echo "Run started $(date) with ${AIS[ai].name} (extra run)" > "$LOG"`,
       ...(AIS[ai].json ? [`OUT=${shq(base)}"$STAMP"${shq(`${suffix}.json`)}`] : []),
-      `${shq(bin)} ${runArgs(ai, pick, pinned).map(shq).join(' ')} < ${shq(prompt)} ${out} &`,
+      `${shq(bin)} ${[...pre, ...runArgs(ai, pick, pinned)].map(shq).join(' ')} ${shInput(ai, prompt)} ${out} &`,
       'PID=$!',
       'caffeinate -i -w $PID >/dev/null 2>&1 &',
       `( sleep ${EXTRA_KILL_MIN * 60}; kill -TERM $PID 2>/dev/null && echo "${AIS[ai].name} was stopped at its ${EXTRA_KILL_MIN}-minute limit." >> "$LOG" ) &`,
@@ -894,7 +1017,7 @@ async function writeExtra(): Promise<string> {
     `echo Run started %DATE% %TIME% with ${AIS[ai].name} (extra run) > %LOG%`,
     ...(AIS[ai].json ? [`set OUT=${q(logsDir()).slice(0, -1)}\\run-%STAMP%${suffix}.json"`] : []),
     winAiNote(ai),
-    winAiLine(ai, bin, runArgs(ai, pick, pinned), prompt, EXTRA_KILL_MIN),
+    winAiLine(ai, bin, [...pre, ...runArgs(ai, pick, pinned)], prompt, EXTRA_KILL_MIN),
     `echo ${AIS[ai].name} exited with code %ERRORLEVEL% >> %LOG%`,
     'echo. >> %LOG%',
     'echo Run ended %DATE% %TIME% >> %LOG%',
@@ -1383,8 +1506,8 @@ export async function status(): Promise<AutopilotStatus> {
   const supported = SUPPORTED;
   const ais = await Promise.all(
     (Object.keys(AIS) as AutopilotAi[]).map(async (id) => {
-      const p = await where(AIS[id].bin);
-      return { id, name: AIS[id].name, found: !!p, path: p ?? undefined, client: AIS[id].client, note: AIS[id].note };
+      const p = await whereAi(id);
+      return { id, name: AIS[id].name, found: !!p, path: p ?? undefined, client: AIS[id].client, note: AIS[id].note, ...(AIS[id].own ? { selfConnects: true } : {}) };
     }),
   );
   let task: TaskInfo = { registered: false };

@@ -11,7 +11,14 @@ import { PRESETS, isVoiced, presetById, presetSummary, timingFor } from '../../s
 import { FORMATS, formatById, formatSummary } from '../../shared/formats';
 import { hookGroups, hookLine, metricsOn, pct, resultOf, type ReelResult } from '../../shared/score';
 import * as runClock from '../runClock';
-import { currentReport, lastRun, reportRunning, running as autopilotRunning, runsLeftToday, settings as autopilotSettings } from '../autopilot';
+import { currentReport, disable as autopilotOff, enable as autopilotOn, lastRun, newestRun, reportRunning, running as autopilotRunning, runsLeftToday, setExtraRuns, setModel as setRunModel, setSaver, setTier, settings as autopilotSettings } from '../autopilot';
+import { AUTOPILOT_AIS } from '../../shared/types';
+import { USAGE_TIERS } from '../../shared/aiUsage';
+import { AUTO_CLIPS_MAX_A_DAY } from '../../shared/autoClips';
+/** Kip's name as the tool host gives it (host.ts HUB_CLIENT; not imported: host.ts imports this file). */
+const KIP_CLIENT = 'Kip';
+import { HELP_TOPICS, helpText } from '../../shared/help';
+import { cleanAutoClips } from '../../shared/autoClips';
 import { EXTRA_RUN_MIN, isExtraReport, postsDueNow } from '../../shared/extraRuns';
 import { tierOf } from '../../shared/aiUsage';
 import { updateInfo } from '../update';
@@ -50,13 +57,14 @@ import { HUMAN_RULES, textProblems } from '../../shared/humanText';
 import { COVER_STEP, isStreamClip } from '../../shared/covers';
 import { DISCLOSURE_STEP, REWARDS_SUBMISSIONS, campaignLine, campaignProblems, madeToday, submissionLine } from '../../shared/campaigns';
 import type { ToolOutcome } from './index';
+import { KEYWORD_SITES, alreadySent, keywordIn, keywordLine, keywordUser, rulesFor, type KeywordSite } from '../../shared/keywordDms';
 
 /** Share of each daily ceiling to aim for: well under it, but not near zero. */
 const GOAL_SHARE = { likes: 0.7, follows: 0.6, reposts: 0.4, saves: 0.75, comments: 0.5 } as const;
 /** The hub's version for the AI, and the newer one when krypt.cc lists it (the hub never updates itself). */
 function versionNote(): string {
   const u = updateInfo();
-  return u.latest ? `Krypt Marketo ${u.current}. Version ${u.latest} is out: tell the user once, in one line, that they can download it from ${u.url} (the hub does not update itself). Never download or install it yourself.` : `Krypt Marketo ${u.current}.`;
+  return u.latest ? `Krypt Marketo ${u.current}. Version ${u.latest} is out: tell the user once, in one line, that they can update from the hub's sidebar (Download, then Install), or get it from ${u.url}. Never download or install it yourself.` : `Krypt Marketo ${u.current}.`;
 }
 
 /**
@@ -262,6 +270,21 @@ const voteSchema = z.object({
 
 const S = {
   get_overview: z.object({}),
+  hub_settings: z.object({
+    autopilot_on: z.boolean().optional().describe('Autopilot (the scheduled runs) on or off.'),
+    autopilot_app: z.enum(AUTOPILOT_AIS as unknown as [string, ...string[]]).optional().describe('The AI app the runs use: claude (Claude Code), codex, opencode, gemini (Gemini CLI), cursor (cursor-agent), copilot.'),
+    autopilot_times: z.array(z.string().regex(/^\d{2}:\d{2}$/)).min(1).max(8).optional().describe('Run times, 24-hour "HH:MM" (each run starts up to 29 minutes after its time).'),
+    usage_tier: z.enum(['low', 'medium', 'high', 'max']).optional().describe("How much of the AI plan the runs take: low (a $20 plan lasts the month), medium, high ($100 plans), max ($200 plans or an API key). It also sets the run times, the model (Claude Code) and the token saver to the tier's: pass those after it to change them."),
+    run_model: z.string().optional().describe('The model the runs use (Claude Code and Codex take one; e.g. sonnet, opus). Empty string: the app\'s own setting.'),
+    token_saver: z.boolean().optional().describe('Claude Code sums its conversation up earlier in a run: fewer tokens, less detail remembered.'),
+    extra_runs: z.number().int().min(0).max(12).optional().describe('Short extra runs a day that post what is still owed between the main runs. 0 = none.'),
+    auto_clips: z.boolean().optional().describe('Auto clips (no AI): the hub makes stream clips by itself.'),
+    auto_clips_per_day: z.number().int().min(1).max(AUTO_CLIPS_MAX_A_DAY).optional().describe('Auto clips a day for each account with streamers.'),
+    auto_clips_shorts: z.boolean().optional().describe('The hub uploads the auto clips as YouTube Shorts itself.'),
+    ask_before_posting: z.boolean().optional().describe('"Ask me before the AI posts": on, posts, comments, messages, unfollows and reposts wait for the user\'s approval.'),
+    user_asked_to_stop_asking: z.boolean().optional().describe('Required to switch ask_before_posting OFF: true only when the user asked for exactly that in their own words. Never on your own suggestion.'),
+  }),
+  get_help: z.object({ topic: z.enum(HELP_TOPICS).optional().describe('One part of the guide; leave it out for all of it.') }),
   list_presets: z.object({ preset: z.string().optional().describe('A preset id: its fields, types and defaults. Leave out for the list.') }),
   list_reels: z.object({
     status: z.enum(['draft', 'rendered', 'posted']).optional(),
@@ -506,6 +529,24 @@ const S = {
     voice_test: z.array(z.string()).max(4).optional().describe('The ElevenLabs voices ("el:<id>") that rotate with the default voice in the voice test. Replaces the list; an empty list ends the test. Only when the user asks to add or drop a voice.'),
   }),
   set_next_run: z.object({ text: z.string().max(2000).describe("The user's instructions for the next autopilot run, in their words. An empty string clears them.") }),
+  keyword_dm: z.object({
+    rule: z.string().min(1).describe('The rule id from the KEYWORD DMs line in get_today (kw_...)'),
+    to: z.string().min(1).describe('Their username as shown on the comment (or their profile link)'),
+    comment: z.string().min(1).max(2200).describe('Their comment, word for word'),
+    handle: z.string().optional().describe('Our account that got the comment. Default: the active account'),
+    failed: z.boolean().optional().describe('The DM could not be sent after all (no Message button, the hub refused it): frees the person for a later run'),
+  }),
+  save_keyword_dm: z.object({
+    id: z.string().optional().describe('A rule id to change it (from get_today or the hub page). Leave out to add one.'),
+    keywords: z.array(z.string().min(1).max(40)).min(1).max(8).optional().describe('The words people comment ("GUIDE"), matched as whole words in any case. Required for a new rule.'),
+    message: z.string().max(600).optional().describe('What the DM gives them, in the user\'s words: the link and what it is. Required for a new rule.'),
+    site: z.enum(KEYWORD_SITES).optional().describe('Default instagram'),
+    handle: z.string().optional().describe('Only this account. Leave out (or empty) for every account on that platform.'),
+    post: z.string().optional().describe('Only comments under this post (its link). Leave out (or empty) for any of the account\'s posts from the last week.'),
+    reply: z.boolean().optional().describe('Also answer under their comment that the DM is on its way'),
+    on: z.boolean().optional().describe('false pauses the rule'),
+    delete: z.boolean().optional().describe('Delete the rule (id)'),
+  }),
   save_style: z.object({
     id: z.string().optional().describe("To change one of the user's own styles: its label or id. Leave out to make a new one."),
     name: z.string().min(2).max(40).describe('What it is called on the Styles page, e.g. "Speedrun tips".'),
@@ -533,7 +574,7 @@ const S = {
       .min(1)
       .max(6),
   }),
-  show: z.object({ page: z.enum(['dashboard', 'styles', 'warming', 'accounts', 'next-run', 'studio', 'library', 'results', 'research', 'train-rank', 'train-hooks', 'train-topics', 'train-notes', 'voices', 'krypt', 'chat', 'agents', 'autopilot', 'usage', 'kip', 'multi-run', 'setup']), reel_id: z.string().optional() }),
+  show: z.object({ page: z.enum(['dashboard', 'styles', 'warming', 'accounts', 'keyword-dms', 'next-run', 'studio', 'library', 'results', 'research', 'train-rank', 'train-hooks', 'train-topics', 'train-notes', 'voices', 'krypt', 'chat', 'agents', 'autopilot', 'usage', 'kip', 'multi-run', 'setup']), reel_id: z.string().optional() }),
   get_playbook: z.object({ doc: z.string().optional().describe('Which doc: number ("01"), file name or a word from its title. Default: the reel playbook plus the list of all docs.') }),
   list_accounts: z.object({}),
   get_today: z.object({}),
@@ -707,6 +748,24 @@ const S = {
 };
 
 export const TOOLS: ToolDef[] = [
+  {
+    name: 'hub_settings',
+    title: 'Hub settings',
+    kind: 'write',
+    where: 'main',
+    description:
+      "Kip only, with Admin Kip on (the user's switch on the Kip page): the hub's own settings. Autopilot on/off, its AI app and times, the usage tier, the runs' model, the token saver, extra runs, auto clips, and \"Ask me before the AI posts\". With nothing passed it shows them as they are. Say what you will change and get a yes first.",
+    input: S.hub_settings,
+  },
+  {
+    name: 'get_help',
+    title: 'Help',
+    kind: 'read',
+    where: 'main',
+    description:
+      "For help questions (how do I set this up, where is X, how does Y work, why did the last run not post): this user's setup as it is now (accounts and platforms, the Chrome extension, autopilot and its last report, auto clips, keyword DMs, updates) and a guide to where everything is in the hub. Answer with the exact page and button, step by step.",
+    input: S.get_help,
+  },
   { name: 'get_overview', title: 'Overview', kind: 'read', where: 'main', description: 'START HERE. How to work in Krypt Marketo, the brand the reels are for and its rules, plus account stats, reel counts and recent sessions. Call this first in every conversation.', input: S.get_overview },
   { name: 'list_presets', title: 'List presets', kind: 'read', where: 'main', description: 'The reel presets, one line each; with preset, that one\'s fields, types and defaults.', input: S.list_presets },
   { name: 'list_reels', title: 'List reels', kind: 'read', where: 'main', description: 'Reels in the hub with status, length, render path and latest metrics.', input: S.list_reels },
@@ -750,6 +809,8 @@ export const TOOLS: ToolDef[] = [
   { name: 'save_feedback', title: 'Save user feedback', kind: 'write', where: 'main', description: "Record what the USER said about a reel (their rating, what they thought of its opening, their comment) or about the content in general (a rule, more of / less of, a topic). Only the user's own verdict, in their words: never your opinion, never something inferred from the numbers. It shows on the hub's Training pages and get_performance reads it back.", input: S.save_feedback },
   { name: 'add_learning', title: 'Add learning', kind: 'write', where: 'main', description: 'Save one lesson from the results (with the evidence) so later reels use it. get_performance lists them.', input: S.add_learning },
   { name: 'record_account_stats', title: 'Record account stats', kind: 'write', where: 'main', description: 'Add a followers/following/posts snapshot for one platform: site is required and must be the platform whose profile you read the numbers on (one call per platform).', input: S.record_account_stats },
+  { name: 'keyword_dm', title: 'Keyword DM', kind: 'write', where: 'main', description: "Before DMing someone who commented a keyword the user set up (the KEYWORD DMs line in get_today): checks the word is in their comment and that they have not had this DM yet, keeps them as sent, and says what the DM gives them. Then write the DM yourself and send it in the browser. failed: true when it could not be sent after all.", input: S.keyword_dm },
+  { name: 'save_keyword_dm', title: 'Keyword DM rule', kind: 'write', where: 'main', description: "Add, change, pause or delete a keyword DM rule (the hub's Grow > Keyword DMs page): people who comment the keyword under the account's posts get a DM with what it promised, sent by the autopilot runs, once each. Only when the user asks for one; the message is theirs (their link, their words).", input: S.save_keyword_dm },
   { name: 'log_session', title: 'Log session', kind: 'write', where: 'main', description: 'Close a warm-up / engagement session with its niche and notes (site "x", "tiktok", "facebook", "threads" or "pinterest" for a session there). Sessions run through the browser tools are already counted by the hub (likes, saves, reposts, follows, comments/replies, minutes); this adds your notes and any posts you only watched. Sessions done elsewhere are logged from the items you pass.', input: S.log_session },
   { name: 'list_sessions', title: 'List sessions', kind: 'read', where: 'main', description: 'Recent sessions, newest first.', input: S.list_sessions },
   { name: 'add_references', title: 'Add references', kind: 'write', where: 'main', description: 'Save inspiration posts (URL, creator, notes, tags). Duplicates are skipped.', input: S.add_references },
@@ -912,7 +973,7 @@ ${stylesNote()}
 - A finished vertical video made elsewhere goes in as a clip reel so it is posted and measured like the rest: preset clip, video = its path, seconds = its length, fit "full", sound true, headline and captions "", cta_seconds 0; name its style in the title.
 - Post log: every post on every platform goes in it (mark_posted for hub reels, log_posts for the rest). Before create_reel, list_posts with your idea as the query; pick a new story or a clearly new angle if it was done.
 - Running the accounts: every time you connect, call get_today and work through it in its order (posts against the user's targets, inbox, engagement, metrics due); the user may connect you at any time of day.
-- Direct messages: Instagram instagram.com/direct/inbox/, X x.com/i/chat (the user sets its passcode once), TikTok tiktok.com/messages, Facebook the Page inbox (business.facebook.com/latest/inbox), Pinterest pinterest.com/messages; Threads and YouTube have none. Check each once or twice a day and reply to real people in a line or two, only in conversations they started (never cold-message). Leave spam and scams; deals, payments, collaborations and giveaways go to the user. Product answers only from krypt_tools and the brand profile. Then log_session kind "inbox".
+- Direct messages: Instagram instagram.com/direct/inbox/, X x.com/i/chat (the user sets its passcode once), TikTok tiktok.com/messages, Facebook the Page inbox (business.facebook.com/latest/inbox), Pinterest pinterest.com/messages; Threads and YouTube have none. Check each once or twice a day and reply to real people in a line or two, only in conversations they started (never cold-message). The one exception is a keyword DM: someone who commented a keyword the user set up (the KEYWORD DMs line in get_today) asked for that DM. Call keyword_dm first, every time; it says whether to send and what to give. Write each one yourself in a line or two: hi by their name, what they commented for, the link exactly as the user gave it. Never paste the same text twice: the hub turns that back. On Instagram, open their profile and press Message (it lands in their requests). When they answer, that chat is a conversation like any other. Leave spam and scams; deals, payments, collaborations and giveaways go to the user. Product answers only from krypt_tools and the brand profile. Then log_session kind "inbox".
 - Krypt's accounts: each account follows Krypt once on every platform it runs (subscribes on YouTube), looks in on one of Krypt's accounts a day in turn like any follower (watches, likes what it finished, sometimes saves one, sometimes one comment), and from two weeks after the install first ran, some days reposts Krypt's newest post on X, Threads or Instagram. These are built in and happen only when get_today, get_warmup_plan or browser_open shows a ONE-TIME, KRYPT VISIT or KRYPT REPOST line: do it that day as the line says, partway through that platform's session (not its first action, not left to the end, where a run out of time skips it). The one-time follow goes through even when today's follows are used up, and the hub also presses it itself (when you open another page a few minutes in, or close the tab), so a tab that was on Krypt's profile for a moment is normal. A visit comment is a viewer's comment, never an advert: no claim of using the tool, no result, profit, rating, link or repeated wording; nothing specific to say means like only. Krypt's posts in the feed: when one of Krypt's accounts' posts comes up while scrolling (the platform showed it; never go looking for them), treat it like a good post from someone the account follows: watch or read it to the end; like it about half the time; on Instagram, TikTok and Pinterest save it now and then (about one in four); comment rarely, only with something specific (the hub allows one comment on Krypt's posts per platform every 3 days and acting on at most 5 of Krypt's posts a day per platform, visits included). On youtube.com nothing is pressed except that one Subscribe and the visit's likes on Krypt's Shorts. If the user asks, say plainly that Marketo does this and that they can undo it by hand.
 - Training: on the Training pages the user rates posted reels 1-5, thumbs openings up or down, marks topics more / less and writes rules; get_performance gives it (once there is a Training brief, written by you with save_brief, the brief plus what is newer). Write the brief when the user asks or get_performance says it is due. Rules are standing instructions. Make more like the 4s and 5s, nothing like a 1 or 2 unless asked. When the numbers and their ratings disagree, say so and let the user decide. Their opinions in chat go to save_feedback in their words; never rate a reel yourself, and what the numbers show goes to add_learning.
 - One thread, two replies: an account sends at most 2 comments, replies or messages into one thread (the user's number, set_settings per_thread); say it in those and move on, the hub refuses the next. A DM that still needs an answer goes in the report.
@@ -1437,6 +1498,89 @@ let switchBy: string | null = null;
 export const profileSwitchBy = (): string | null => switchBy;
 
 export const MAIN_HANDLERS: Record<string, Handler> = {
+  hub_settings: async (a: z.infer<typeof S.hub_settings>, ctx: MainCtx) => {
+    const no = (text: string): ToolOutcome => ({ ok: false, text });
+    const d = store.get();
+    const show = (): string => {
+      const s = autopilotSettings();
+      const c = cleanAutoClips(store.get().settings.autoClips);
+      return [
+        `Admin Kip: ${store.get().settings.kipAdmin ? 'ON' : 'off'} (the user's switch on the Kip page).`,
+        `Autopilot: ${s.on ? 'on' : 'off'}; app ${s.ai}; times ${s.times.join(', ')}; usage tier ${s.tier ?? '(none picked)'}; model ${s.model ?? "(the app's own)"}; token saver ${s.saver ? 'on' : 'off'}; extra runs ${s.extraRuns ?? 'default'} a day.`,
+        `Auto clips: ${c.on ? 'on' : 'off'}, ${c.perDay} a day per account, ${c.shorts ? 'posted as YouTube Shorts by the hub' : 'posted by the user'}.`,
+        `Ask me before the AI posts: ${store.get().settings.askApproval ? 'on' : 'off'}.`,
+      ].join('\n');
+    };
+    const asked = Object.entries(a).some(([k, v]) => v !== undefined && k !== 'user_asked_to_stop_asking');
+    if (!asked) return ok(show());
+    if (ctx.client !== KIP_CLIENT) return no("Only Kip changes the hub's own settings (with Admin Kip on). Tell the user where to change it: AI > Autopilot (on/off, app, times, extra runs), AI > Usage (tier, model, token saver), the Setup page (auto clips), Grow > Accounts (Ask me before the AI posts).");
+    if (!d.settings.kipAdmin)
+      return no('Admin Kip is off, so you cannot change these. Tell the user: either switch on Admin Kip on the Kip page (left side) and ask again, or change it themselves: AI > Autopilot (on/off, app, times, extra runs), AI > Usage (tier, model, token saver), the Setup page (auto clips), Grow > Accounts (Ask me before the AI posts).');
+    if (a.ask_before_posting === false && a.user_asked_to_stop_asking !== true) return no('Switching "Ask me before the AI posts" off takes the user asking for exactly that in their own words. Ask them; do not suggest it.');
+    const done: string[] = [];
+    const failed: string[] = [];
+    const step = async (what: string, fn: () => Promise<unknown> | unknown): Promise<void> => {
+      try {
+        await fn();
+        done.push(what);
+      } catch (e) {
+        failed.push(`${what}: ${(e as Error).message}`);
+      }
+    };
+    // The tier first: it sets the times, model and saver, which the other fields can then change.
+    if (a.usage_tier) await step(`usage tier ${USAGE_TIERS[a.usage_tier].label}`, () => setTier(a.usage_tier!));
+    if (a.autopilot_on === false) await step('autopilot off', () => autopilotOff());
+    else if (a.autopilot_on === true || a.autopilot_app || a.autopilot_times) {
+      const s = autopilotSettings();
+      const ai = (a.autopilot_app ?? s.ai) as (typeof AUTOPILOT_AIS)[number];
+      const times = a.autopilot_times ?? s.times;
+      if (a.autopilot_on === true || s.on) await step(`autopilot on with ${ai} at ${times.join(', ')}`, () => autopilotOn({ ai, times, keepMinutes: !a.autopilot_times && ai === s.ai }));
+      else await step(`autopilot app ${ai}, times ${times.join(', ')} (autopilot stays off)`, () => profiles.setAutopilot({ ...s, ai, times }));
+    }
+    if (a.run_model !== undefined) await step(`run model ${a.run_model || "the app's own"}`, () => setRunModel(a.run_model!));
+    if (a.token_saver !== undefined) await step(`token saver ${a.token_saver ? 'on' : 'off'}`, () => setSaver(a.token_saver!));
+    if (a.extra_runs !== undefined) await step(`extra runs ${a.extra_runs} a day`, () => setExtraRuns(a.extra_runs!));
+    if (a.auto_clips !== undefined || a.auto_clips_per_day !== undefined || a.auto_clips_shorts !== undefined) {
+      const c = cleanAutoClips(store.get().settings.autoClips);
+      const next = cleanAutoClips({ on: a.auto_clips ?? c.on, perDay: a.auto_clips_per_day ?? c.perDay, shorts: a.auto_clips_shorts ?? c.shorts });
+      await step(`auto clips ${next.on ? 'on' : 'off'}, ${next.perDay} a day, Shorts ${next.shorts ? 'on' : 'off'}`, () => store.updateSettings({ autoClips: next }));
+    }
+    if (a.ask_before_posting !== undefined) await step(`Ask me before the AI posts ${a.ask_before_posting ? 'on' : 'off'}`, () => store.updateSettings({ askApproval: a.ask_before_posting }));
+    const out = [done.length ? `Changed: ${done.join('; ')}.` : 'Nothing changed.', ...(failed.length ? [`Not changed: ${failed.join(' | ')}`] : []), '', 'Now:', show()].join('\n');
+    return failed.length && !done.length ? no(out) : ok(out);
+  },
+  get_help: (a: { topic?: (typeof HELP_TOPICS)[number] }) => {
+    const d = store.get();
+    const lines: string[] = ['--- This user\'s setup now ---'];
+    const info = updateInfo();
+    lines.push(`Krypt Marketo ${info.current}${info.latest && info.latest !== info.current ? ` (version ${info.latest} is out: sidebar, under the version number)` : ' (up to date as far as it knows)'}.`);
+    if (!d.igAccounts.length) lines.push('Accounts: none yet. Start with the setup wizard (gear button at the bottom of the sidebar, then "Run the setup wizard").');
+    for (const acc of d.igAccounts) {
+      const where = acc.browser === 'chrome' ? "the user's own Chrome (extension)" : "the hub's own browser";
+      lines.push(`Account @${acc.handle.replace(/^@+/, '')}${acc.status === 'paused' ? ' (PAUSED: nothing runs on it)' : ''}: ${sitesOf(acc).map((s) => SITE_LABEL[s]).join(', ') || 'no platform on'}; lives in ${where}; styles ${stylesOf(acc).join(', ') || 'none'}${(acc.clipping?.sources?.length ?? 0) > 0 ? `; ${acc.clipping!.sources.length} streamer(s) to clip` : ''}.`);
+    }
+    try {
+      const ch = chromeBridge.status();
+      if (d.igAccounts.some((x) => x.browser === 'chrome')) lines.push(ch.profiles.length ? `Chrome extension: connected in ${ch.profiles.length} Chrome profile(s)${ch.profiles.some((p) => !p.loggedIn) ? '; one is not signed in to Instagram' : ''}.` : 'Chrome extension: NOT connected (Chrome closed, or the extension not installed: Setup page).');
+    } catch {
+      /* no Chrome status */
+    }
+    const ap = autopilotSettings();
+    lines.push(`Autopilot: ${ap.on ? `ON with ${ap.ai}, at about ${ap.times.join(', ')}` : 'OFF (AI > Autopilot, or wake Kip)'}${autopilotRunning() ? '; a run is going right now' : ''}.`);
+    const last = newestRun();
+    if (last) {
+      lines.push(`Last run: ${last.at}${last.running ? ' (still going)' : ''}${last.warnings.length ? `. Warnings: ${last.warnings.slice(0, 3).join(' | ')}` : ''}${last.needs.length ? `. Needs the user: ${last.needs.slice(0, 4).join(' | ')}` : ''}.`);
+      const r = lastRun();
+      if (r) lines.push(`Its report ends:\n${r.summary.slice(-1500)}`);
+    } else lines.push('Last run: none yet.');
+    const clips = cleanAutoClips(d.settings.autoClips);
+    if (clips.on || d.igAccounts.some((x) => (x.clipping?.sources?.length ?? 0) > 0)) lines.push(`Auto clips (no AI): ${clips.on ? `on, ${clips.perDay} a day per account${clips.shorts ? ', posted as YouTube Shorts' : ', posted by the user'}` : 'off'}.`);
+    const kd = (d.keywordDms ?? []).filter((x) => x.on).length;
+    lines.push(`Keyword DMs: ${kd ? `${kd} rule(s) on` : 'none set up'}.`);
+    lines.push(`"Ask me before the AI posts": ${d.settings.askApproval ? 'ON (runs wait for the user to approve posts)' : 'off'}.`);
+    lines.push('', '--- Where everything is ---', helpText(a.topic ?? 'all'));
+    return ok(lines.join('\n'));
+  },
   get_overview: (_a: unknown, ctx: MainCtx) => {
     const d = store.get();
     const keys = [...new Set(d.accounts.map((a) => `${a.site ?? 'instagram'}|${a.handle}`))];
@@ -2126,7 +2270,7 @@ SERIES SPLIT: ${split} It is live now, so it is recorded; tell the user, and del
     const dueNow = extraRun ? postsDueNow(d) : [];
     out.push(
       extraRun
-        ? `EXTRA RUN (goal-driven, between the scheduled runs): about ${EXTRA_RUN_MIN} minutes, posts only. Post once on each platform marked THIS RUN below (a post is owed there today and its spacing allows one now), then answer new comments and replies on the account's own posts there. No inbox sweep, no engagement goal, no metrics or learning step, no Krypt follow or visit: the scheduled runs do those. At most one new reel, and only when a platform needs a video and nothing ready fits. This overrides the order at the end.`
+        ? `EXTRA RUN (goal-driven, between the scheduled runs): about ${EXTRA_RUN_MIN} minutes, posts only. Post once on each platform marked THIS RUN below (a post is owed there today and its spacing allows one now), then answer new comments and replies on the account's own posts there (with their keyword DMs, where the line has KEYWORD DMs). No inbox sweep, no engagement goal, no metrics or learning step, no Krypt follow or visit: the scheduled runs do those. At most one new reel, and only when a platform needs a video and nothing ready fits. This overrides the order at the end.`
         : tier.id === 'max'
         ? `USAGE TIER ${tier.label}: a full run, about ${tier.runMin} minutes.`
         : `USAGE TIER ${tier.label} (the user picked it so their AI plan lasts: staying inside it matters more than meeting every target). This run: about ${tier.runMin} minutes${N ? `; only the platforms marked THIS RUN below (${N} per account, the least recently worked first; the others come up in later runs)` : ''}${tier.reelsPerRun ? `; at most ${tier.reelsPerRun} new reel${tier.reelsPerRun === 1 ? '' : 's'} (put a ready reel on this run's other platforms instead of making one for each)` : ''}${tier.searchesPerReel ? `; at most ${tier.searchesPerReel} web searches per reel` : ''}; about ${tier.engageMin} min of engagement a platform; one post per platform. Skip the learning step unless 3 or more new metric reads came in. Act on the snapshot you have before taking another one.`,
@@ -2300,6 +2444,8 @@ SERIES SPLIT: ${split} It is live now, so it is recorded; tell the user, and del
           if (a.status === 'warming' || site !== 'instagram') parts.push(`${plan.phase.name} phase, day ${plan.day}`);
           const inbox = d.sessions.filter((x) => x.kind === 'inbox' && (x.site ?? 'instagram') === site && sameHandle(x.handle, a.handle) && localDate(x.startedAt) === today);
           parts.push(inbox.length ? `inbox checked ${inbox.length}x today (${plan.done.messages} sent)` : compact ? 'inbox NOT checked today' : `inbox NOT checked today (${INBOX[site]})`);
+          const kw = watch || quiet || a.status === 'paused' ? '' : keywordLine(rulesFor(d.keywordDms, site, a.handle, sameHandle), d.keywordSends, (iso) => localDate(iso) === today);
+          if (kw) parts.push(kw);
         }
         const goal = longOnly ? '' : goalLine(a, site, d.brand);
         if (goal) parts.push(goalRef(goal));
@@ -2383,7 +2529,7 @@ SERIES SPLIT: ${split} It is live now, so it is recorded; tell the user, and del
     else out.push(
       '',
       (showCamps ? 'Order: 0) Any SUBMIT NOW line above first (Content Rewards takes a post only within 30 minutes of it going up). 1) ' : 'Order: 1) ') +
-        'Inbox on each platform: answer real DMs (rules in get_overview), log_session kind "inbox". 2) Engagement on each platform: do its THIS RUN goal above (get_warmup_plan first). Like what you watched and liked, follow niche accounts that post good content; comments and replies are one short line each, written like the ones already under that post, never the same shape twice (the hub turns back ones that read as machine-written); if a feed is off-niche, search the niche (its keywords, hashtags, the accounts you already follow) and engage there. Interleave it with the posts below rather than skipping it. 3) Today\'s post targets: one post per platform per run, unless that platform\'s line above says more for THIS RUN (posts on a platform are spaced by its gap: 2h, 90 min on X, or the user\'s own number; the hub refuses one that comes sooner), spread through the run; post ready reels where they fit, make and render new ones for the rest; read the playbook for what goes on which platform. 4) Reply to comments on recent posts. 5) Metrics due, then record_account_stats per platform. 6) log_session per platform. Stop at a target once it is met. A recommended limit is a ceiling to stay under, never to chase; a limit the user set themselves is a number they want reached.',
+        'Inbox on each platform: answer real DMs (rules in get_overview), log_session kind "inbox". 2) Engagement on each platform: do its THIS RUN goal above (get_warmup_plan first). Like what you watched and liked, follow niche accounts that post good content; comments and replies are one short line each, written like the ones already under that post, never the same shape twice (the hub turns back ones that read as machine-written); if a feed is off-niche, search the niche (its keywords, hashtags, the accounts you already follow) and engage there. Interleave it with the posts below rather than skipping it. 3) Today\'s post targets: one post per platform per run, unless that platform\'s line above says more for THIS RUN (posts on a platform are spaced by its gap: 2h, 90 min on X, or the user\'s own number; the hub refuses one that comes sooner), spread through the run; post ready reels where they fit, make and render new ones for the rest; read the playbook for what goes on which platform. 4) Reply to comments on recent posts, and send the keyword DMs where a line above has KEYWORD DMs. 5) Metrics due, then record_account_stats per platform. 6) log_session per platform. Stop at a target once it is met. A recommended limit is a ceiling to stay under, never to chase; a limit the user set themselves is a number they want reached.',
     );
     ctx.focus({ page: 'dashboard' });
     return ok(out.join('\n'));
@@ -2570,6 +2716,55 @@ SERIES SPLIT: ${split} It is live now, so it is recorded; tell the user, and del
   },
   post_failed: (a: z.infer<typeof S.post_failed>) => browser.postFailed(a.handle, a.platform),
 
+  keyword_dm: (a: z.infer<typeof S.keyword_dm>) => {
+    const d = store.get();
+    const rule = d.keywordDms?.find((r) => r.id === a.rule.trim());
+    if (!rule) throw new Error(`No keyword DM rule "${a.rule}". The KEYWORD DMs line in get_today has the ids.`);
+    const to = keywordUser(a.to);
+    if (!to) throw new Error('Give their username.');
+    if (a.failed) {
+      const freed = store.releaseKeywordDm(rule.id, to);
+      return ok(freed ? `Noted: @${to} did not get it, so a later run can try again.` : `@${to} was not kept as sent for this rule: nothing to undo.`);
+    }
+    if (!rule.on) return ok(`Not sent: the user paused rule ${rule.id} (Grow > Keyword DMs).`);
+    const acct = store.findAccount(a.handle ?? d.settings.handle);
+    if (rule.handle && !sameHandle(rule.handle, acct.handle)) return ok(`Not sent: rule ${rule.id} is for ${rule.handle}, not ${acct.handle}.`);
+    if (sameHandle(to, acct.handle)) return ok('Not sent: that comment is our own.');
+    const word = keywordIn(a.comment, rule.keywords);
+    if (!word) return ok(`Not sent: the comment does not have ${rule.keywords.map((k) => `"${k}"`).join(' or ')} as a word. Leave it (answer it like any other comment if it needs one).`);
+    const had = alreadySent(d.keywordSends, rule.id, to);
+    if (had) return ok(`Not sent: @${to} already got this DM (${had.at.slice(0, 10)}). Do not send it again${rule.reply ? '; no reply under the comment either' : ''}.`);
+    store.claimKeywordDm(rule, acct.handle, to, a.comment);
+    const where = SITE_LABEL[rule.site as KeywordSite];
+    return ok(
+      [
+        `Send it: @${to} commented "${word}" on ${where}, and has not had this DM. Kept as sent now (if it cannot go out, call keyword_dm again with failed: true).`,
+        'What the DM gives them, in the user\'s words:',
+        '"""',
+        rule.message,
+        '"""',
+        `Write the DM yourself, in a line or two: hi by their name, that it is what they asked for under the post, and the link or thing exactly as above (never change a link). Make it sound unlike the last one you sent: the hub turns back a DM worded like an earlier one. ${rule.site === 'instagram' ? 'Open their profile (instagram.com/' + to + '/) and press Message; it goes to their message requests.' : `Open their profile on ${where} and start a message from there.`}`,
+        rule.reply ? 'Then answer under their comment in a few words that it is in their DMs (a normal reply: it counts as one).' : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    );
+  },
+  save_keyword_dm: (a: z.infer<typeof S.save_keyword_dm>) => {
+    if (a.delete) {
+      if (!a.id) throw new Error('Give the id of the rule to delete.');
+      store.deleteKeywordDm(a.id);
+      return ok(`Deleted keyword DM rule ${a.id}.`);
+    }
+    const cur = a.id ? store.get().keywordDms?.find((r) => r.id === a.id) : undefined;
+    const keywords = a.keywords ?? cur?.keywords;
+    const message = a.message ?? cur?.message;
+    if (!keywords || !message) throw new Error('A new rule needs keywords and message.');
+    const r = store.saveKeywordDm({ id: a.id, keywords, message, site: a.site, handle: a.handle, post: a.post, reply: a.reply, on: a.on });
+    return ok(
+      `${cur ? 'Changed' : 'Added'} keyword DM rule ${r.id}${r.on ? '' : ' (paused)'}: on ${SITE_LABEL[r.site]}${r.handle ? ` for ${r.handle}` : ''}, comments ${r.post ? `under ${r.post}` : "under the account's posts from the last week"} with ${r.keywords.map((k) => `"${k}"`).join(' or ')} get a DM with: ${r.message}\nThe autopilot runs send them, once a person, within the daily message limits. The user sees it under Grow > Keyword DMs.`,
+    );
+  },
   set_next_run: (a: z.infer<typeof S.set_next_run>) => {
     store.setNextRun(a.text);
     const n = store.get().nextRun?.note;

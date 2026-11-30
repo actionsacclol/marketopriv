@@ -79,7 +79,8 @@ export const activeAccount = (db: Db): IgAccount | undefined => db.igAccounts.fi
  */
 export function autopilotRunner(ap: AutopilotStatus | null, clients: ClientInfo[] | null): AutopilotStatus['ais'][number] | undefined {
   if (!ap?.supported) return undefined;
-  const ok = ap.ais.filter((x) => x.found && !!clients?.some((c) => c.id === x.client && c.connected));
+  // An app Marketo hands its tools to for each run needs no Connect; the others must be connected.
+  const ok = ap.ais.filter((x) => x.found && (x.selfConnects || !!clients?.some((c) => c.id === x.client && c.connected)));
   return ok.find((x) => x.id === ap.ai) ?? ok[0];
 }
 
@@ -189,9 +190,9 @@ export function setupState(i: SetupInput): SetupState {
       title: linked.length ? `Connected to ${list(linked)}` : liveAi.length ? `An AI is talking to Marketo (${list(liveAi)})` : 'The built-in chat has a key and a model',
       detail: linked.length && !liveAi.length ? 'It shows as live once it makes its first call. If it never does, restart that app and check it is signed in.' : undefined,
     });
-  else if (noAiClips) lines.push({ key: 'ai', done: true, title: '"No AI clips" is on: Marketo makes stream clips by itself', detail: 'Other video styles, warm-up and comments still need an AI app.' });
+  else if (noAiClips) lines.push({ key: 'ai', done: true, title: 'Auto clips are on: Marketo makes stream clips by itself, no AI needed', detail: 'Other video styles, posting outside YouTube, warm-up and comments need an AI app.' });
   else if (clients === null) lines.push({ key: 'ai', done: false, title: 'An AI app', detail: 'Checking.' });
-  else lines.push({ key: 'ai', done: false, title: 'No AI app is connected', detail: 'Marketo is driven by an AI app you already use, like Claude Code. No AI app? "No AI clips" on the Setup page makes stream clips without one.', fix: { kind: 'connect-ai', label: 'Connect an AI' } });
+  else lines.push({ key: 'ai', done: false, title: 'No AI app is connected', detail: 'Marketo is driven by an AI app you already use, like Claude Code. No AI app? Auto clips (Setup page) make stream clips without one.', fix: { kind: 'connect-ai', label: 'Connect an AI' } });
 
   // 4 · Autopilot on, or a run started by hand
   const runner = autopilotRunner(ap, clients);
@@ -211,7 +212,7 @@ export function setupState(i: SetupInput): SetupState {
         ? 'Scheduled runs work on Windows and macOS. Here, say the first prompt to your AI yourself.'
         : runner
           ? `Turn it on and ${runner.name} runs the accounts by itself every day.`
-          : 'Scheduled runs need Claude Code, Codex or OpenCode installed as a command-line program and connected to Marketo. Or say the first prompt to your AI yourself.',
+          : 'Scheduled runs need an AI app installed as a command-line program (Claude Code, Codex, OpenCode, Gemini CLI, Cursor or Copilot). Or say the first prompt to your AI yourself.',
       fix: { kind: 'autopilot', label: 'Set it up' },
     });
 

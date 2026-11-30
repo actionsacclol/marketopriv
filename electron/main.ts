@@ -9,7 +9,7 @@ import * as browser from './browser';
 import { startDiscordPresence, stopDiscordPresence } from './discord';
 import * as chromeBridge from './chromeBridge';
 import * as autopilot from './autopilot';
-import { findBin } from './findBin';
+import { findBin, forgetBins } from './findBin';
 import { exportLogs } from './logExport';
 import * as approvals from './approvals';
 import * as agent from './agent';
@@ -37,7 +37,7 @@ import { tierOf } from '../shared/aiUsage';
 import { EXTRA_RUN_MIN, isExtraReport } from '../shared/extraRuns';
 import { TOOLS, profileSwitchBy } from './mcp/tools';
 import { isLongform } from '../shared/longform';
-import { shortVersion, startUpdateCheck, updateInfo } from './update';
+import { checkNow as checkUpdate, downloadUpdate, installUpdate, shortVersion, startUpdateCheck, updateInfo } from './update';
 import * as profiles from './profiles';
 import * as proxy from './proxy';
 import * as proxyPool from './proxyPool';
@@ -51,8 +51,9 @@ import * as perf from './perf';
 import { setBanner } from './campaignBanner';
 import { cleanPerf } from '../shared/perf';
 import type { ChromeLocalRow, ProfilesResult } from '../shared/types';
-import { MAX_SLIDES, STILL_SHAPES, type StillShape } from '../shared/types';
+import { AUTOPILOT_AIS, MAX_SLIDES, STILL_SHAPES, type AutopilotAi, type StillShape } from '../shared/types';
 import type { ReelCover } from '../shared/types';
+import type { KeywordDmInput } from '../shared/keywordDms';
 import { cleanCover } from '../shared/covers';
 import { timingFor } from '../shared/presets';
 import { locked, lockWindows, startedForDebugging } from './lock';
@@ -384,6 +385,9 @@ async function switchProfile(id: string): Promise<void> {
 function registerIpc(): void {
   ipcMain.handle('app:version', () => app.getVersion());
   ipcMain.handle('app:update', () => updateInfo());
+  ipcMain.handle('app:checkUpdate', () => checkUpdate());
+  ipcMain.handle('app:downloadUpdate', wrap(() => downloadUpdate()));
+  ipcMain.handle('app:installUpdate', wrapAsync(() => installUpdate()));
 
   // Profiles: complete, separate sets (electron/profiles.ts).
   const prof = async (f: () => unknown | Promise<unknown>): Promise<ProfilesResult> => {
@@ -599,6 +603,8 @@ function registerIpc(): void {
   ipcMain.handle('db:deleteReel', wrapAsync(async (id: string) => void (await reelFiles.removeReels([String(id)], false))));
   ipcMain.handle('db:deleteReels', wrapAsync((ids: string[], trashFiles: boolean) => reelFiles.removeReels(Array.isArray(ids) ? ids : [], trashFiles === true)));
   ipcMain.handle('db:setNextRun', wrap((text: string) => store.setNextRun(String(text ?? ''))));
+  ipcMain.handle('db:saveKeywordDm', wrap((rule: KeywordDmInput) => store.saveKeywordDm(rule)));
+  ipcMain.handle('db:deleteKeywordDm', wrap((id: string) => store.deleteKeywordDm(String(id ?? ''))));
   ipcMain.handle('db:saveStyle', wrap((input: StyleInput) => store.saveStyle(input ?? ({} as StyleInput))));
   ipcMain.handle('db:deleteStyle', wrap((id: string) => store.deleteStyle(String(id))));
   ipcMain.handle('db:queueRun', wrap((text: string) => store.queueRun(String(text ?? ''))));
@@ -832,14 +838,14 @@ function registerIpc(): void {
   ipcMain.handle('perf:renderTurn', () => perf.renderTurn(profiles.active().name));
   ipcMain.handle('perf:renderDone', () => perf.renderDone());
   ipcMain.handle('autopilot:status', () => autopilot.status());
-  ipcMain.handle('autopilot:enable', (_e, input: { ai: 'claude' | 'codex' | 'opencode'; times: string[]; model?: string }) => apRun(() => autopilot.enable({ ai: input.ai, times: input.times, model: typeof input.model === 'string' ? input.model : undefined })));
+  ipcMain.handle('autopilot:enable', (_e, input: { ai: AutopilotAi; times: string[]; model?: string }) => apRun(() => autopilot.enable({ ai: AUTOPILOT_AIS.includes(input.ai) ? input.ai : 'claude', times: input.times, model: typeof input.model === 'string' ? input.model : undefined })));
   ipcMain.handle('autopilot:setModel', (_e, model: string) => apRun(() => autopilot.setModel(String(model ?? ''))));
   ipcMain.handle('autopilot:setSaver', (_e, on: boolean) => apRun(() => autopilot.setSaver(on === true)));
   ipcMain.handle('autopilot:setExtraRuns', (_e, n: number) => apRun(() => autopilot.setExtraRuns(Number(n))));
   ipcMain.handle('autopilot:setTier', (_e, tier: string) => apRun(() => autopilot.setTier(String(tier) as UsageTier)));
   ipcMain.handle('autopilot:disable', () => apRun(() => autopilot.disable()));
   ipcMain.handle('autopilot:stop', () => apRun(() => autopilot.stopNow()));
-  ipcMain.handle('autopilot:runNow', (_e, ai?: string) => apRun(() => autopilot.runNow(ai === 'claude' || ai === 'codex' || ai === 'opencode' ? ai : undefined)));
+  ipcMain.handle('autopilot:runNow', (_e, ai?: string) => apRun(() => autopilot.runNow(AUTOPILOT_AIS.find((x) => x === ai))));
   ipcMain.handle('autopilot:openFolder', () => void shell.openPath(autopilot.openFolder()));
 
   ipcMain.handle('refs:add', wrapAsync((input: RefVideoInput) => refs.add(profiles.dir(), input)));
@@ -854,6 +860,10 @@ function registerIpc(): void {
   ipcMain.handle('kip:stop', () => kip.stop());
   ipcMain.handle('kip:reset', () => kip.reset());
   ipcMain.handle('kip:setEngine', (_e, id: string) => kip.setEngine(String(id ?? 'auto')));
+  ipcMain.handle('kip:recheck', () => {
+    forgetBins();
+    return kip.refresh(true);
+  });
   ipcMain.handle('agent:state', () => agent.state());
   ipcMain.handle('agent:saveConfig', (_e, patch: Partial<AgentConfig>, apiKey?: string) => agent.saveConfig(patch ?? {}, apiKey));
   ipcMain.handle('agent:models', () => agent.models());
@@ -1121,7 +1131,18 @@ async function bootstrap(): Promise<void> {
   }, 10 * 60_000).unref();
   // Discord Rich Presence (krypt.cc), always on like the other Krypt apps; quietly waits when Discord isn't open.
   // One Discord status for the app: in multi-instance mode the base app (Main) shows it, not every window.
-  if (!instance.INSTANCE) startDiscordPresence((l, m) => log(l, m));
+  if (!instance.INSTANCE)
+    startDiscordPresence(
+      (l, m) => log(l, m),
+      () => {
+        // What the hub is doing, in a few words; counts only, never a handle.
+        if (autopilot.running()) return 'Autopilot run going';
+        if (autoClips.state().working) return 'Making clips by itself';
+        const n = store.get().igAccounts.filter((a) => a.status !== 'paused').length;
+        if (!n) return 'Setting up';
+        return `Growing ${n} account${n === 1 ? '' : 's'}`;
+      },
+    );
   app.on('will-quit', stopDiscordPresence);
   eleven.init({ log: (l, m) => log(l, m) });
   // The Chrome extension: accounts that live in the user's own Chrome.
@@ -1234,7 +1255,7 @@ async function bootstrap(): Promise<void> {
   // AI connection starts its profile's window, and that window closes after its run.
   if (instance.MULTI && !instance.INSTANCE && !perf.values().bgOnDemand) setTimeout(startBackgroundProfiles, 3000);
   log('info', `Krypt Marketo ${shortVersion(app.getVersion())} ready (profile "${profiles.active().name}"${instance.MULTI ? ', in its own window' : ''}, db ${store.dbPath()})`);
-  startUpdateCheck(log);
+  startUpdateCheck(log, () => autopilot.running());
 }
 
 /** The Chrome profiles this profile's accounts are set to: the Chrome helper sends those to this window. */

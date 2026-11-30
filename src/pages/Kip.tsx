@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Moon, RotateCcw, Send, Square, Sun } from 'lucide-react';
+import { Copy, LifeBuoy, Moon, RefreshCw, RotateCcw, Send, ShieldCheck, Sparkles, Square, Sun } from 'lucide-react';
 import type { ChatStep } from '@shared/types';
-import { Card, GhostButton, Page, PrimaryButton } from '../components/ui';
+import { Card, GhostButton, Page, PrimaryButton, Toggle } from '../components/ui';
 import { Markdown } from '../components/Markdown';
 import { runWhen } from '../lib/autopilotWindow';
 import { cls } from '../lib/format';
@@ -11,11 +11,165 @@ import { refreshAutopilot, useApp } from '../state/store';
 
 // Kip: the hub's manager, and the purple character from its videos. One page
 // to talk to Marketo: numbers, ideas, the reel queue, styles, settings. He
-// thinks with one of the user's own AI apps (no API key); without one, the built-in
-// chat's model stands in when one is set up. Awake = the autopilot is on and he
-// works by himself on its schedule; asleep = nothing runs until he is woken.
+// thinks with one of the user's own AI apps, or the API key set up for the built-in
+// chat. Awake = the autopilot is on and he works by himself on its schedule;
+// asleep = nothing runs until he is woken. He is also the hub's help desk: the
+// "Get help" messages go to get_help, which knows this user's setup.
 
-const STARTERS = ['How are my reels doing, and what should we change?', 'Give me five reel ideas I can pick from.', 'Queue a reel about my best tool for the next run.', 'Make my reels more varied.', 'What needs me right now?'];
+const HELP_STARTERS = ['I need help setting up', 'What is left before my first post?', 'Why did my last autopilot run not post?', 'How do I raise my daily limits?', 'How do keyword DMs work?', 'Explain Kip, autopilot and auto clips'];
+const GROW_STARTERS = ['How are my reels doing, and what should we change?', 'Give me five reel ideas I can pick from.', 'Queue a reel about my best tool for the next run.', 'What needs me right now?'];
+
+/** A terminal command with a copy button. */
+function Cmd({ text }: { text: string }) {
+  const toast = useApp((s) => s.toast);
+  return (
+    <span className="mt-1 flex items-center gap-2 rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 font-mono text-[11px] text-white/85">
+      <span className="min-w-0 flex-1 select-all break-all">{text}</span>
+      <button
+        title="Copy"
+        className="shrink-0 text-krypt-muted hover:text-white"
+        onClick={() =>
+          void navigator.clipboard.writeText(text).then(
+            () => toast('ok', 'Copied.'),
+            () => toast('error', 'Could not copy: select it and press Ctrl+C.'),
+          )
+        }
+      >
+        <Copy className="h-3.5 w-3.5" />
+      </button>
+    </span>
+  );
+}
+
+/** What to do when Kip has nothing to think with: three ways, the free one first, then look again. */
+function SetUpKip({ reason, pick }: { reason?: string; pick?: string }) {
+  const go = useApp((s) => s.go);
+  const [checking, setChecking] = useState(false);
+  const recheck = async (): Promise<void> => {
+    setChecking(true);
+    const k = await window.marketo.kip.recheck().catch(() => null);
+    if (k) useApp.setState({ kip: k });
+    setChecking(false);
+  };
+  const way = 'rounded-xl border border-white/10 bg-white/[0.03] p-3 text-left';
+  return (
+    <div data-kip-setup className="mx-auto flex max-w-xl flex-col gap-3 py-2 text-sm">
+      <div className="text-center">
+        <div className="text-base font-semibold text-white">Kip needs an AI to think with</div>
+        <p className="mt-1 text-xs text-krypt-muted">{reason ?? 'None is set up on this computer yet.'} Pick one of these, then press Check again.</p>
+      </div>
+      <div className={way}>
+        <div className="font-semibold text-white">Free: Gemini CLI with a Google account</div>
+        <ol className="mt-1 list-decimal space-y-1 pl-4 text-xs text-white/75">
+          <li>
+            Install Node.js if you do not have it:{' '}
+            <button className="underline underline-offset-2 hover:text-white" onClick={() => void window.marketo.app.openExternal('https://nodejs.org')}>
+              nodejs.org
+            </button>{' '}
+            (the LTS version).
+          </li>
+          <li>
+            Open a terminal (Windows: PowerShell) and run:
+            <Cmd text="npm install -g @google/gemini-cli" />
+          </li>
+          <li>
+            Run <span className="font-mono">gemini</span> once in the terminal and sign in with Google. Then close it.
+          </li>
+        </ol>
+      </div>
+      <div className={way}>
+        <div className="font-semibold text-white">You pay for Claude or ChatGPT</div>
+        <p className="mt-1 text-xs text-white/75">Use the command-line app for your plan and sign in once in a terminal. It also runs autopilot.</p>
+        <div className="mt-1 text-xs text-white/75">
+          Claude:{' '}
+          <button className="underline underline-offset-2 hover:text-white" onClick={() => void window.marketo.app.openExternal('https://claude.com/claude-code')}>
+            install Claude Code
+          </button>
+          , then run <span className="font-mono">claude</span> once.
+        </div>
+        <div className="mt-1 text-xs text-white/75">
+          ChatGPT: <Cmd text="npm install -g @openai/codex" />
+          then run <span className="font-mono">codex</span> once.
+        </div>
+      </div>
+      <div className={way}>
+        <div className="font-semibold text-white">You have an API key</div>
+        <p className="mt-1 text-xs text-white/75">xAI, OpenAI, OpenRouter, or a local model in Ollama. Billed by the provider per message; it cannot run autopilot.</p>
+        <GhostButton small className="mt-2" onClick={() => go('chat')}>
+          Paste it under AI &gt; Chat
+        </GhostButton>
+      </div>
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        <PrimaryButton className="px-4 py-2 text-sm" disabled={checking} onClick={() => void recheck()}>
+          <RefreshCw className={cls('h-4 w-4', checking && 'animate-spin')} /> {checking ? 'Checking…' : 'Check again'}
+        </PrimaryButton>
+        {pick && pick !== 'auto' && (
+          <GhostButton
+            small
+            onClick={() =>
+              void window.marketo.kip.setEngine('auto').then((k) => {
+                useApp.setState({ kip: k });
+              })
+            }
+          >
+            Use Automatic (any app that is set up)
+          </GhostButton>
+        )}
+        <GhostButton small onClick={() => go('agents')}>
+          All AI apps
+        </GhostButton>
+      </div>
+      <p className="text-center text-[11px] text-krypt-muted">Clipping streamers with no AI at all? Auto clips make them by themselves: Setup page.</p>
+    </div>
+  );
+}
+
+/**
+ * Admin Kip: the user's switch for letting Kip change the hub's own settings (hub_settings). Only this switch turns it
+ * on: no tool can. He still says what he will change and waits for a yes.
+ */
+function AdminKip() {
+  const on = useApp((s) => !!s.db?.settings.kipAdmin);
+  const toast = useApp((s) => s.toast);
+  const flip = (v: boolean): void =>
+    void window.marketo.db.updateSettings({ kipAdmin: v }).then((r) => {
+      if (!r.ok) toast('error', r.message ?? 'Could not save that.');
+      else toast('ok', v ? 'Admin Kip is on: he can change your settings when you ask.' : 'Admin Kip is off.');
+    });
+  return (
+    <Card className={cls('space-y-1.5', on && 'border-krypt-purple/40')}>
+      <div data-admin-kip className="flex items-center gap-2">
+        <ShieldCheck className={cls('h-4 w-4 shrink-0', on ? 'text-krypt-purple' : 'text-krypt-muted')} />
+        <div className="min-w-0 flex-1 text-sm font-semibold text-white">Admin Kip</div>
+        <Toggle on={on} onChange={flip} />
+      </div>
+      <p className="text-[11px] leading-relaxed text-krypt-muted">
+        {on
+          ? 'On: he can change every setting for you: autopilot (on/off, app, times, extra runs), usage tier, model and token saver, auto clips, and Ask me before the AI posts. He tells you what he will change and waits for your yes.'
+          : 'Off: he can answer anything and change your accounts, reels and styles, but for autopilot, usage, auto clips and Ask me before posting he tells you where to click. Turn on to let him change those too.'}
+      </p>
+    </Card>
+  );
+}
+
+/** A row of suggested messages under a small heading. */
+function Starters({ icon, title, list, onPick }: { icon: React.ReactNode; title: string; list: string[]; onPick: (s: string) => void }) {
+  return (
+    <div className="w-full max-w-2xl">
+      <div className="mb-2 flex items-center justify-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-krypt-muted">
+        {icon}
+        {title}
+      </div>
+      <div className="flex flex-wrap justify-center gap-2">
+        {list.map((s) => (
+          <button key={s} onClick={() => onPick(s)} className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-white/80 hover:border-krypt-purple/50">
+            {s}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 /** The mascot, drawn live by the same code that draws him in the reels. */
 function Figure({ mood }: { mood: 'asleep' | 'idle' | 'working' }) {
@@ -122,7 +276,6 @@ function Steps({ steps, busy }: { steps: ChatStep[]; busy: boolean }) {
 
 export default function Kip() {
   const kip = useApp((s) => s.kip);
-  const chat = useApp((s) => s.chat);
   const cfg = useApp((s) => s.db!.agent);
   const ap = useApp((s) => s.autopilot);
   const toast = useApp((s) => s.toast);
@@ -134,11 +287,15 @@ export default function Kip() {
     void window.marketo.kip.state().then((k) => useApp.setState({ kip: k }));
   }, []);
 
-  // His own brain is one of the user's AI apps (kip.engine). Without one, the built-in chat's model stands in when the user has set one up.
-  const keyReady = !!chat?.hasKey && !!cfg.model && /^https?:/i.test(cfg.baseUrl);
-  const engine: 'claude' | 'key' | 'none' = kip?.available ? 'claude' : keyReady ? 'key' : 'none';
-  const steps = engine === 'key' ? (chat?.steps ?? []) : (kip?.steps ?? []);
-  const busy = engine === 'key' ? !!chat?.busy : !!kip?.busy;
+  // His brain is one of the user's AI apps, or the API key set up for the built-in chat (kip.engine.id 'key'), in a conversation of his own.
+  const engine: 'claude' | 'key' | 'none' = !kip?.available ? 'none' : kip.engine?.id === 'key' ? 'key' : 'claude';
+  const steps = kip?.steps ?? [];
+  const busy = !!kip?.busy;
+  // Kip changed the hub's own settings (Admin Kip): the Wake up switch and times here follow.
+  const lastSettings = [...steps].reverse().find((s) => s.role === 'tool' && s.tool === 'hub_settings' && s.state === 'ok')?.id;
+  useEffect(() => {
+    if (lastSettings) void refreshAutopilot();
+  }, [lastSettings]);
   const awake = !!ap?.on;
   const onRun = !!ap?.running;
 
@@ -146,10 +303,10 @@ export default function Kip() {
     const say = t.trim();
     if (!say || busy || engine === 'none') return;
     setText('');
-    void (engine === 'key' ? window.marketo.agent.send(say) : window.marketo.kip.send(say));
+    void window.marketo.kip.send(say);
   };
-  const stop = (): void => void (engine === 'key' ? window.marketo.agent.stop() : window.marketo.kip.stop());
-  const fresh = (): void => void (engine === 'key' ? window.marketo.agent.reset() : window.marketo.kip.reset());
+  const stop = (): void => void window.marketo.kip.stop();
+  const fresh = (): void => void window.marketo.kip.reset();
 
   const pickEngine = async (want: string): Promise<void> => {
     const was = kip?.engine?.id;
@@ -210,14 +367,16 @@ export default function Kip() {
               </button>
             </p>
           </Card>
+          <AdminKip />
           <Card className="space-y-1.5 text-[11px] leading-relaxed text-krypt-muted">
             <div className="text-xs font-semibold text-white">What he can do</div>
             <p>Show how your reels and accounts are doing, and what to change.</p>
             <p>Make, change and queue reels; leave ideas for you to pick from.</p>
             <p>Make new styles from a description; change the style mix, variety, voices and your rules.</p>
             <p>He asks before anything that posts, deletes or spends voice credits.</p>
+            <p>Answers your questions about Marketo: setup, limits, why a run did not post.</p>
             <p className="pt-1">
-              {engine === 'claude' ? `Thinks with your ${kip?.engine?.name ?? 'AI app'}, on your plan.` : engine === 'key' ? `Thinks with the built-in chat's model (${cfg.model}).` : ''}{' '}
+              {engine === 'claude' ? `Thinks with your ${kip?.engine?.name ?? 'AI app'}, on your plan.` : engine === 'key' ? `Thinks with your API key (${cfg.model}), billed by your provider.` : ''}{' '}
               <button className="underline-offset-2 hover:text-white hover:underline" onClick={() => go('usage')}>
                 Usage
               </button>
@@ -235,11 +394,12 @@ export default function Kip() {
                 {kip.engines.map((e) => (
                   <option key={e.id} value={e.id} disabled={!e.installed && kip.pick !== e.id} className="bg-krypt-panel">
                     {e.name}
-                    {e.installed ? '' : ' (not installed)'}
+                    {e.installed ? '' : e.id === 'key' ? ' (set it up under AI > Chat)' : ' (not installed)'}
                   </option>
                 ))}
               </select>
-              <p>Any of these that is installed and signed in on this computer. Picking another one starts a new chat.</p>
+              <p>Any of these that is installed and signed in on this computer, or the API key you set up under AI &gt; Chat. Automatic picks an app first and the key when there is none. Picking another one starts a new chat.</p>
+              <p>With an API key Kip has the Marketo tools but not Krypt Editor's or web search; long videos need one of the apps.</p>
               <p>Claude Desktop, ChatGPT desktop, Windsurf and the chat inside VS Code only have a window, so Marketo cannot hand them a message. The same account works in the program next to each: Claude Code for Claude, Codex for ChatGPT, GitHub Copilot's command-line program for VS Code.</p>
             </Card>
           )}
@@ -248,29 +408,16 @@ export default function Kip() {
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="min-h-0 flex-1 overflow-auto rounded-2xl border border-white/10 bg-krypt-panel/60 p-4">
             {engine === 'none' ? (
-              <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
-                <div className="max-w-md text-sm leading-relaxed text-krypt-muted">{kip ? `${kip.reason ?? 'Kip is not ready.'} Install one of them and sign in, or give the built-in chat a model with an API key, and he can talk.` : 'Waking Kip…'}</div>
-                {kip && (
-                  <div className="flex gap-2">
-                    <GhostButton small onClick={() => go('agents')}>
-                      AI apps
-                    </GhostButton>
-                    <GhostButton small onClick={() => go('chat')}>
-                      Use an API key
-                    </GhostButton>
-                  </div>
-                )}
-              </div>
+              kip ? (
+                <SetUpKip reason={kip.reason} pick={kip.pick} />
+              ) : (
+                <div className="flex h-full items-center justify-center text-sm text-krypt-muted">Waking Kip…</div>
+              )
             ) : steps.length === 0 ? (
-              <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
-                <div className="text-sm text-krypt-muted">Ask Kip for anything the hub can do.</div>
-                <div className="flex max-w-xl flex-wrap justify-center gap-2">
-                  {STARTERS.map((s) => (
-                    <button key={s} onClick={() => send(s)} className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-white/80 hover:border-krypt-purple/50">
-                      {s}
-                    </button>
-                  ))}
-                </div>
+              <div className="flex h-full flex-col items-center justify-center gap-5 text-center">
+                <div className="text-sm text-krypt-muted">Ask Kip anything: how the hub works, or to do something in it.</div>
+                <Starters icon={<LifeBuoy className="h-3.5 w-3.5" />} title="Get help" list={HELP_STARTERS} onPick={send} />
+                <Starters icon={<Sparkles className="h-3.5 w-3.5" />} title="Grow" list={GROW_STARTERS} onPick={send} />
               </div>
             ) : (
               <Steps steps={steps} busy={busy} />

@@ -16,6 +16,7 @@ import { startPerf } from './lib/perf';
 import Dashboard from './pages/Dashboard';
 import Studio from './pages/Studio';
 import NextRun from './pages/NextRun';
+import KeywordDms from './pages/KeywordDms';
 import LongVideos from './pages/LongVideos';
 import Thumbnails from './pages/Thumbnails';
 import Resources from './pages/Resources';
@@ -74,7 +75,7 @@ const GROUPS: NavGroup[] = [
   { id: 'home', label: 'Home', icon: Gauge, pages: [{ id: 'dashboard', label: 'Home' }] },
   { id: 'styles', label: 'Styles', icon: Palette, pages: [{ id: 'styles', label: 'Styles' }] },
   { id: 'create', label: 'Create', icon: Clapperboard, first: 'studio', pages: [{ id: 'next-run', label: 'Next run' }, { id: 'studio', label: 'Studio' }, { id: 'long', label: 'Long videos' }, { id: 'thumbnails', label: 'Thumbnails' }, { id: 'examples', label: 'Examples' }, { id: 'library', label: 'Library' }, { id: 'campaigns', label: 'Campaigns' }, { id: 'voices', label: 'Voices' }] },
-  { id: 'grow', label: 'Grow', icon: TrendingUp, pages: [{ id: 'accounts', label: 'Accounts' }, { id: 'warming', label: 'Warm-up' }, { id: 'results', label: 'Results' }, { id: 'research', label: 'Research' }] },
+  { id: 'grow', label: 'Grow', icon: TrendingUp, pages: [{ id: 'accounts', label: 'Accounts' }, { id: 'keyword-dms', label: 'Keyword DMs' }, { id: 'warming', label: 'Warm-up' }, { id: 'results', label: 'Results' }, { id: 'research', label: 'Research' }] },
   { id: 'train', label: 'Training', icon: GraduationCap, pages: [{ id: 'train-rank', label: 'Rank' }, { id: 'train-hooks', label: 'Hooks' }, { id: 'train-topics', label: 'Topics' }, { id: 'train-notes', label: 'Notes' }] },
   { id: 'ai', label: 'AI', icon: Bot, pages: [{ id: 'autopilot', label: 'Autopilot' }, { id: 'agents', label: 'Connect' }, { id: 'chat', label: 'Chat' }, { id: 'usage', label: 'Usage' }] },
   { id: 'krypt', label: 'Krypt tools', icon: Boxes, pages: [{ id: 'krypt', label: 'Krypt tools' }] },
@@ -207,9 +208,16 @@ function Sidebar() {
   );
 }
 
-/** This install's version. When krypt.cc lists a newer one it becomes a link to the download page (the hub never updates itself). */
+/**
+ * This install's version. When krypt.cc has a newer one: Download (into Downloads, with progress), then Install and
+ * restart (Windows; on a Mac it opens the disk image). A toast says so once when the hub opens. Clicking the plain
+ * version checks again.
+ */
 function VersionLine() {
   const [info, setInfo] = useState<UpdateInfo | null>(null);
+  const toast = useApp((s) => s.toast);
+  const told = useRef<string | null>(null);
+  const downloading = info?.download?.state === 'downloading';
   useEffect(() => {
     let off = false;
     const read = (): void => {
@@ -221,32 +229,78 @@ function VersionLine() {
         .catch(() => {});
     };
     read();
-    // The first check runs a few seconds after the hub opens.
-    const soon = setTimeout(read, 30_000);
-    const timer = setInterval(read, 3_600_000);
+    // The first check runs a few seconds after the hub opens; while downloading, the progress is read every second.
+    const soon = setTimeout(read, 20_000);
+    const timer = setInterval(read, downloading ? 1000 : 600_000);
     return () => {
       off = true;
       clearTimeout(soon);
       clearInterval(timer);
     };
-  }, []);
+  }, [downloading]);
+  useEffect(() => {
+    if (info?.latest && told.current !== info.latest) {
+      told.current = info.latest;
+      toast('ok', `Krypt Marketo ${info.latest} is out (you have ${info.current}). Update from the bottom of the sidebar.`);
+    }
+  }, [info?.latest, info?.current, toast]);
   if (!info) return null;
   if (!info.latest || !info.url)
     return (
-      <div className="px-1 font-mono text-[10px] text-krypt-muted/70" title="Krypt Marketo version">
+      <button
+        data-update="none"
+        onClick={() => void window.marketo.app.checkUpdate().then((u) => (setInfo(u), toast('ok', u.latest ? `Version ${u.latest} is out.` : `You have the newest version (${u.current}).`)))}
+        className="px-1 text-left font-mono text-[10px] text-krypt-muted/70 hover:text-white"
+        title="Krypt Marketo version. Click to check for an update."
+      >
         v{info.current}
-      </div>
+      </button>
     );
   const url = info.url;
+  const d = info.download;
+  const pct = d?.total ? Math.min(100, Math.round((d.got / d.total) * 100)) : null;
+  const act = async (): Promise<void> => {
+    if (d?.state === 'ready') {
+      const r = await window.marketo.app.installUpdate();
+      if (!r.ok) toast('warn', r.message ?? 'Could not start the installer.');
+      return;
+    }
+    if (!info.canDownload) return void window.marketo.app.openExternal(url);
+    const r = await window.marketo.app.downloadUpdate();
+    if (!r.ok) toast('error', r.message ?? 'Could not download it.');
+    else if (r.data) setInfo(r.data);
+  };
+  const label =
+    d?.state === 'downloading'
+      ? `Downloading ${info.latest}${pct !== null ? ` ${pct}%` : '…'}`
+      : d?.state === 'ready'
+        ? navigator.userAgent.includes('Windows')
+          ? `Install ${info.latest}`
+          : `Open ${info.latest} installer`
+        : d?.state === 'failed'
+          ? 'Download failed, retry'
+          : info.canDownload
+            ? `Update to ${info.latest}`
+            : `Version ${info.latest} is out`;
   return (
-    <button
-      onClick={() => void window.marketo.app.openExternal(url)}
-      title={info.notes ? `${info.notes} (opens krypt.cc; the hub does not update itself)` : 'Opens the download page on krypt.cc. The hub does not update itself.'}
-      className="glass-chip flex w-full items-center justify-between gap-2 rounded-lg border-krypt-purple/50 bg-krypt-purple/15 px-2.5 py-1.5 text-left text-[11px] font-semibold text-white hover:border-krypt-purple"
-    >
-      <span>Version {info.latest} is out</span>
-      <span className="font-mono text-[10px] font-normal text-krypt-muted">you have {info.current}</span>
-    </button>
+    <div className="space-y-1">
+      <button
+        data-update={d?.state ?? 'available'}
+        disabled={downloading}
+        onClick={() => void act()}
+        title={d?.state === 'failed' ? d.error : d?.state === 'ready' ? `Saved in ${d.path}. ${navigator.userAgent.includes('Windows') ? 'Runs the installer and closes the hub.' : ''}` : info.canDownload ? 'Downloads the installer from krypt.cc into your Downloads folder.' : 'Opens the download page on krypt.cc.'}
+        className="glass-chip relative flex w-full items-center justify-between gap-2 overflow-hidden rounded-lg border-krypt-purple/50 bg-krypt-purple/15 px-2.5 py-1.5 text-left text-[11px] font-semibold text-white hover:border-krypt-purple disabled:cursor-default"
+      >
+        {downloading && pct !== null && <span className="absolute inset-y-0 left-0 bg-krypt-purple/30" style={{ width: `${pct}%` }} />}
+        <span className="relative truncate">{label}</span>
+        <span className="relative shrink-0 font-mono text-[10px] font-normal text-krypt-muted">v{info.current}</span>
+      </button>
+      {info.canDownload && (
+        <button onClick={() => void window.marketo.app.openExternal(url)} className="px-1 text-[10px] text-krypt-muted hover:text-white">
+          or get it from krypt.cc
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -353,7 +407,7 @@ export default function App() {
         <ApprovalBar />
         <div className="min-h-0 flex-1">
           <PageBoundary page={page}>
-          {!ready ? null : page === 'dashboard' ? <Dashboard /> : page === 'warming' ? <Warming /> : page === 'accounts' ? <Accounts /> : page === 'next-run' ? <NextRun /> : page === 'long' ? <LongVideos /> : page === 'thumbnails' ? <Thumbnails /> : page === 'resources' ? <Resources /> : page === 'campaigns' ? <Campaigns /> : page === 'kip' ? <Kip /> : page === 'multi-run' ? <MultiRun /> : page === 'studio' ? <Studio /> : page === 'examples' ? <Examples /> : page === 'styles' ? <Styles /> : page === 'library' ? <Library /> : page === 'results' ? <Results /> : page === 'train-rank' ? <Training tab="rank" /> : page === 'train-hooks' ? <Training tab="hooks" /> : page === 'train-topics' ? <Training tab="topics" /> : page === 'train-notes' ? <Training tab="notes" /> : page === 'research' ? <Research /> : page === 'voices' ? <Voices /> : page === 'krypt' ? <KryptTools /> : page === 'chat' ? <Chat /> : page === 'setup' ? <Setup /> : page === 'autopilot' ? <Autopilot /> : page === 'usage' ? <Usage /> : <Agents />}
+          {!ready ? null : page === 'dashboard' ? <Dashboard /> : page === 'warming' ? <Warming /> : page === 'accounts' ? <Accounts /> : page === 'next-run' ? <NextRun /> : page === 'keyword-dms' ? <KeywordDms /> : page === 'long' ? <LongVideos /> : page === 'thumbnails' ? <Thumbnails /> : page === 'resources' ? <Resources /> : page === 'campaigns' ? <Campaigns /> : page === 'kip' ? <Kip /> : page === 'multi-run' ? <MultiRun /> : page === 'studio' ? <Studio /> : page === 'examples' ? <Examples /> : page === 'styles' ? <Styles /> : page === 'library' ? <Library /> : page === 'results' ? <Results /> : page === 'train-rank' ? <Training tab="rank" /> : page === 'train-hooks' ? <Training tab="hooks" /> : page === 'train-topics' ? <Training tab="topics" /> : page === 'train-notes' ? <Training tab="notes" /> : page === 'research' ? <Research /> : page === 'voices' ? <Voices /> : page === 'krypt' ? <KryptTools /> : page === 'chat' ? <Chat /> : page === 'setup' ? <Setup /> : page === 'autopilot' ? <Autopilot /> : page === 'usage' ? <Usage /> : <Agents />}
           </PageBoundary>
         </div>
       </main>

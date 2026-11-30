@@ -12,6 +12,7 @@ import { PlatformTile } from '../components/Platforms';
 import { PlatformPanel } from '../components/PlatformPanel';
 import { HubNotices } from '../components/HubNotices';
 import { SetupChecklist } from '../components/SetupChecklist';
+import { AutoClipsHome } from '../components/NoAiClips';
 import { dueWord, firstPostDue } from '../lib/setupChecklist';
 import { accountSites, openSite, SITE_COLOR, SITE_ICON } from '../lib/platforms';
 import { refreshAutopilot, useApp } from '../state/store';
@@ -387,6 +388,12 @@ export default function Dashboard() {
   const approvals = useApp((s) => s.approvals);
   const ap = useApp((s) => s.autopilot);
   const go = useApp((s) => s.go);
+  const mcp = useApp((s) => s.mcp);
+  const chat = useApp((s) => s.chat);
+  // Is any AI set up (an app connected or talking, or the built-in chat's key): Home offers auto clips when none is.
+  const [linked, setLinked] = useState<boolean | null>(null);
+  useEffect(() => void window.marketo.mcp.clients().then((c) => setLinked(c.some((x) => x.connected))).catch(() => setLinked(null)), []);
+  const noAi = linked === false && !(mcp?.clients.length ?? 0) && !(chat?.hasKey && db.agent.model);
   const handle = db.settings.handle;
   const account = db.igAccounts.find((a) => sameHandle(a.handle, handle)) ?? db.igAccounts[0];
   const st = account ? browser.find((b) => b.accountId === account.id) : undefined;
@@ -417,7 +424,7 @@ export default function Dashboard() {
   const report = ap?.reports.find((r) => r.ended);
   for (const [i, w] of (report?.warnings ?? []).slice(0, 2).entries()) needs.push({ key: `w${i}`, tone: 'bad', text: w, act: () => go('autopilot') });
   for (const [i, n] of (report?.needs ?? []).slice(0, 4).entries()) needs.push({ key: `n${i}`, tone: 'warn', text: n.replace(/^NEEDS YOU:?\s*/i, ''), act: () => go('autopilot') });
-  if (ap && !ap.on) needs.push({ key: 'ap', tone: 'warn', text: 'Autopilot is off: the accounts only move while an AI is connected.', act: () => go('autopilot') });
+  if (ap && !ap.on && !(noAi && db.settings.autoClips?.on)) needs.push({ key: 'ap', tone: 'warn', text: 'Autopilot is off: the accounts only move while an AI is connected.', act: () => go('autopilot') });
 
   return (
     <div className="h-full overflow-auto px-8 pb-10 pt-7">
@@ -425,6 +432,9 @@ export default function Dashboard() {
       {/* Problems the hub noticed by itself, then what is left before the first post */}
       <HubNotices />
       <SetupChecklist />
+      <div className="mb-6 empty:hidden">
+        <AutoClipsHome noAi={noAi} />
+      </div>
       {/* Hero */}
       <GlassPanel preset="hero" tint={GLASS_TINTS.hero} className="relative mb-6 overflow-hidden rounded-3xl p-7">
         <div className="pointer-events-none absolute -right-20 -top-24 h-72 w-72 rounded-full bg-krypt-pink/25 blur-3xl" />

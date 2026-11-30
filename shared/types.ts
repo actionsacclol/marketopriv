@@ -1,5 +1,8 @@
 // Types shared by main (store + MCP) and the renderer (hub UI + reel engine).
 
+import type { KeywordDm, KeywordDmInput, KeywordSend } from './keywordDms';
+export type { KeywordDm, KeywordDmInput, KeywordSend } from './keywordDms';
+
 import type { SavedVoice, VoiceTune } from './voice';
 import type { SayAs } from './pronounce';
 import type { RunUsage, UsageTier } from './aiUsage';
@@ -675,6 +678,8 @@ export interface Settings {
   covers?: boolean;
   /** Ask the user before an AI posts, comments, messages, unfollows or reposts (Accounts page). Off by default: those go through at once, still inside the daily limits. Deletes, blocks, reports and account settings always ask. */
   askApproval?: boolean;
+  /** Admin Kip (Kip page): Kip may change the hub's own settings (autopilot, usage, auto clips, Ask me before posting) through hub_settings. Only the user sets it, in the window; no tool can. */
+  kipAdmin?: boolean;
   /** The most comments, replies and messages an account sends into one thread (a post's comments, an X or Threads conversation, a DM chat). The user's number (Accounts page); missing = 2, the recommended one. Keeps the AI out of long back-and-forths, which on X turn into AI accounts replying to each other. */
   perThread?: number;
   /** Autopilot (Autopilot page): the AI app Windows starts a few times a day to run Marketo. */
@@ -798,7 +803,9 @@ export interface ProxyInput {
   password?: string;
 }
 
-export type AutopilotAi = 'claude' | 'codex' | 'opencode';
+export type AutopilotAi = 'claude' | 'codex' | 'opencode' | 'gemini' | 'cursor' | 'copilot';
+/** Every AI app autopilot can run on, in the order it tries them. */
+export const AUTOPILOT_AIS: readonly AutopilotAi[] = ['claude', 'codex', 'opencode', 'gemini', 'cursor', 'copilot'];
 export interface AutopilotSettings {
   on: boolean;
   ai: AutopilotAi;
@@ -839,7 +846,7 @@ export interface AutopilotReport {
 export interface AutopilotStatus extends AutopilotSettings {
   /** Windows only for now. */
   supported: boolean;
-  ais: Array<{ id: AutopilotAi; name: string; found: boolean; path?: string; client: string; note?: string; /** Marketo can pick this app's model for the runs. */ picksModel?: boolean; /** It reports the tokens a run used. */ measured?: boolean; /** The token saver works with it. */ saves?: boolean }>;
+  ais: Array<{ id: AutopilotAi; name: string; found: boolean; path?: string; client: string; note?: string; /** Marketo can pick this app's model for the runs. */ picksModel?: boolean; /** It reports the tokens a run used. */ measured?: boolean; /** The token saver works with it. */ saves?: boolean; /** Marketo hands it its tools for each run itself: no Connect needed. */ selfConnects?: boolean }>;
   /** What runs and the built-in chat used over the last 30 days, oldest first. */
   usage: RunUsage[];
   task: { registered: boolean; nextRun?: string; lastRun?: string; lastResult?: number; state?: string };
@@ -1021,6 +1028,10 @@ export interface Db {
   agent: AgentConfig;
   /** What the user wants the next autopilot run to do (Create > Next run). Missing = nothing. */
   nextRun?: NextRun;
+  /** Comment-a-keyword, get-a-DM rules (Grow > Keyword DMs). Missing = none. */
+  keywordDms?: KeywordDm[];
+  /** The DMs runs sent for them, newest first (nobody gets the same one twice). */
+  keywordSends?: KeywordSend[];
   /** The user's own channel styles (Styles page). */
   customStyles?: CustomStyle[];
   /** Reels the AI suggested and the user has not queued or dropped yet, newest first. */
@@ -1203,7 +1214,7 @@ export interface UiFocus {
   reelId?: string;
 }
 
-export type PageId = 'dashboard' | 'styles' | 'warming' | 'accounts' | 'next-run' | 'long' | 'thumbnails' | 'studio' | 'examples' | 'library' | 'results' | 'research' | 'train-rank' | 'train-hooks' | 'train-topics' | 'train-notes' | 'voices' | 'krypt' | 'chat' | 'agents' | 'autopilot' | 'usage' | 'kip' | 'multi-run' | 'resources' | 'campaigns' | 'setup';
+export type PageId = 'dashboard' | 'styles' | 'warming' | 'accounts' | 'keyword-dms' | 'next-run' | 'long' | 'thumbnails' | 'studio' | 'examples' | 'library' | 'results' | 'research' | 'train-rank' | 'train-hooks' | 'train-topics' | 'train-notes' | 'voices' | 'krypt' | 'chat' | 'agents' | 'autopilot' | 'usage' | 'kip' | 'multi-run' | 'resources' | 'campaigns' | 'setup';
 
 // ── Instagram browser ───────────────────────────────────────────────────────
 /** One account's Instagram session, in the hub's browser or in the user's Chrome. */
@@ -1379,6 +1390,10 @@ export interface UpdateInfo {
   url?: string;
   notes?: string;
   checkedAt?: string;
+  /** krypt.cc has the installer for this computer, so the hub can download it. */
+  canDownload?: boolean;
+  /** The installer download the user started: in Downloads once ready. */
+  download?: { state: 'downloading' | 'ready' | 'failed'; got: number; total?: number; path?: string; error?: string };
 }
 
 /** Krypt Editor on this computer (long videos are made in it). */
@@ -1400,6 +1415,12 @@ export interface MarketoApi {
     version(): Promise<string>;
     editorStatus(): Promise<EditorStatus>;
     update(): Promise<UpdateInfo>;
+    /** Look at krypt.cc for a newer version now. */
+    checkUpdate(): Promise<UpdateInfo>;
+    /** Download the newer installer into Downloads. */
+    downloadUpdate(): Promise<ActionResult<UpdateInfo>>;
+    /** Run the downloaded installer (Windows: the hub closes so it can replace it). */
+    installUpdate(): Promise<ActionResult>;
     profiles(): Promise<ProfileInfo[]>;
     /** New profile, empty or with this one's settings and voices (never its accounts, brand or content). */
     /** A new profile; it can start with the open one's settings and/or its Training and knowledge (never its accounts). */
@@ -1468,6 +1489,9 @@ export interface MarketoApi {
     addYtChannel(fromAccountId: string, link: string): Promise<ActionResult<IgAccount>>;
     /** The user's instructions for the next autopilot run ('' clears them). */
     setNextRun(text: string): Promise<ActionResult>;
+    /** Keyword DMs (Grow > Keyword DMs): add or change a rule (id given = change), or delete one. */
+    saveKeywordDm(rule: KeywordDmInput): Promise<ActionResult<KeywordDm>>;
+    deleteKeywordDm(id: string): Promise<ActionResult>;
     /** The reel queue (Create > Next run). */
     /** The user's own channel styles (Styles page). */
     saveStyle(input: StyleInput): Promise<ActionResult>;
@@ -1614,6 +1638,8 @@ export interface MarketoApi {
     reset(): Promise<void>;
     /** Which AI app he thinks with: 'auto' or one id. Another one starts a new chat. */
     setEngine(id: string): Promise<KipState>;
+    /** Look for the AI apps again now (after installing one). */
+    recheck(): Promise<KipState>;
   };
   agent: {
     state(): Promise<ChatState>;

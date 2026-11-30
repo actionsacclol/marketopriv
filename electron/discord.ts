@@ -3,8 +3,11 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-// Discord Rich Presence, the same for every Krypt app: "Krypt Marketo" on the
-// user's Discord profile with the krypt.cc buttons. Always on, no setting.
+// Discord Rich Presence: "Krypt Marketo" on the user's Discord profile, what it
+// is doing now (an autopilot run, auto clips, how many accounts it grows; never
+// a handle), and two buttons: Marketo's download page and the Krypt Discord.
+// Always on, no setting. The "Playing ..." name above it is the Discord
+// application's own name (Discord Developer Portal, CLIENT_ID), not set here.
 // Talks to the Discord app's local IPC socket directly (no package): an 8-byte
 // header (opcode, length; little-endian uint32) then JSON. No Discord running
 // is normal: it looks again every 30 s, and again after Discord restarts.
@@ -24,19 +27,45 @@ let startedAt = 0;
 let wanted = false;
 let connected = false;
 let log: (level: 'info' | 'warn', msg: string) => void = () => {};
+/** The status line under the name (set by main: what the hub is doing now). */
+let statusOf: () => string = () => 'Growing social media on autopilot';
+let shown = '';
+let watch: ReturnType<typeof setInterval> | null = null;
+const WATCH_MS = 60_000;
 
 function activity(): Record<string, unknown> {
   return {
-    details: 'Running reels with AI',
-    state: 'krypt.cc/tools',
+    details: 'Krypt Marketo',
+    state: shown,
     timestamps: { start: startedAt },
-    assets: { large_image: 'krypt', large_text: 'Krypt Marketo' },
+    assets: { large_image: 'krypt', large_text: 'Krypt Marketo: auto grow social media' },
     instance: false,
     buttons: [
-      { label: 'Free Tools', url: 'https://krypt.cc/tools' },
-      { label: 'Krypt.cc', url: 'https://discord.gg/muzFKR657F' },
+      { label: 'Automate Socials', url: 'https://krypt.cc/tools/marketo' },
+      { label: 'Krypt Discord', url: 'https://discord.gg/muzFKR657F' },
     ],
   };
+}
+
+/** Discord wants 2 to 128 characters. */
+const fit = (t: string): string => (t.trim().length >= 2 ? t.trim().slice(0, 128) : 'Krypt Marketo');
+
+function send(): void {
+  if (!sock || !connected) return;
+  sock.write(encode(OP_FRAME, { cmd: 'SET_ACTIVITY', args: { pid: process.pid, activity: activity() }, nonce: crypto.randomUUID() }));
+}
+
+/** Sends the status again when what the hub is doing has changed (looked at once a minute). */
+function refresh(): void {
+  let next = shown;
+  try {
+    next = fit(statusOf());
+  } catch {
+    /* keep the last one */
+  }
+  if (next === shown) return;
+  shown = next;
+  send();
 }
 
 function pipePath(i: number): string {
@@ -121,7 +150,7 @@ async function connect(): Promise<void> {
       else if (op === OP_FRAME && msg.cmd === 'DISPATCH' && msg.evt === 'READY') {
         connected = true;
         log('info', '[discord] presence on');
-        s.write(encode(OP_FRAME, { cmd: 'SET_ACTIVITY', args: { pid: process.pid, activity: activity() }, nonce: crypto.randomUUID() }));
+        send();
       } else if (op === OP_FRAME && msg.evt === 'ERROR') log('warn', `[discord] ${msg.data?.message ?? 'error'}`);
     }
   });
@@ -131,11 +160,16 @@ async function connect(): Promise<void> {
 }
 
 /** Show Marketo on the user's Discord profile while it runs. Safe to call once at startup. */
-export function startDiscordPresence(logger?: (level: 'info' | 'warn', msg: string) => void): void {
+export function startDiscordPresence(logger?: (level: 'info' | 'warn', msg: string) => void, status?: () => string): void {
   if (wanted) return;
   if (logger) log = logger;
+  if (status) statusOf = status;
   wanted = true;
   startedAt = Date.now();
+  shown = '';
+  refresh();
+  watch = setInterval(refresh, WATCH_MS);
+  watch.unref?.();
   void connect();
 }
 
@@ -144,6 +178,8 @@ export function stopDiscordPresence(): void {
   wanted = false;
   if (retry) clearTimeout(retry);
   retry = null;
+  if (watch) clearInterval(watch);
+  watch = null;
   const s = sock;
   sock = null;
   connected = false;

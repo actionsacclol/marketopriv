@@ -1,9 +1,31 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Check, Copy, FolderOpen, MessageSquare, Plug, RefreshCw } from 'lucide-react';
 import type { ClientInfo } from '@shared/types';
+import { KEY_CAN, canOf, type AppCan } from '@shared/aiApps';
 import { Card, GhostButton, Page, PrimaryButton, Section, Toggle } from '../components/ui';
 import { useApp } from '../state/store';
 import { cls } from '../lib/format';
+
+/** What an AI app does with Marketo: three small marks (you chat with it, Kip, autopilot) and what to use instead. */
+export function AppCanLine({ can }: { can: AppCan | undefined }) {
+  if (!can) return null;
+  const mark = (on: boolean, label: string) => (
+    <span className={cls('inline-flex items-center gap-1', on ? 'text-emerald-300' : 'text-white/35 line-through decoration-white/25')}>
+      {on && <Check className="h-3 w-3" />}
+      {label}
+    </span>
+  );
+  return (
+    <div className="mt-1 space-y-0.5 text-[11px]">
+      <div className="flex flex-wrap gap-x-3 gap-y-0.5" data-app-can>
+        {mark(true, 'You chat with it')}
+        {mark(can.kip, 'Kip')}
+        {mark(can.autopilot, 'Autopilot')}
+      </div>
+      {can.note && <div className="text-krypt-muted">{can.note}</div>}
+    </div>
+  );
+}
 
 /** One AI app: connect it with a click (we edit its MCP config), or see where that config is. */
 export function ClientRow({ c, onChanged }: { c: ClientInfo; onChanged: () => void }) {
@@ -34,6 +56,7 @@ export function ClientRow({ c, onChanged }: { c: ClientInfo; onChanged: () => vo
         <div className="truncate font-mono text-[10px] text-white/35" title={c.configPath}>
           {c.configPath}
         </div>
+        <AppCanLine can={canOf(c.id)} />
         {c.connected && <div className="mt-0.5 text-[11px] text-krypt-muted">{c.hint}</div>}
       </div>
       {c.connected ? (
@@ -94,7 +117,10 @@ export default function Agents() {
 
           <Section title="No AI app? Use the built-in chat">
             <Card className="flex items-center gap-4">
-              <div className="flex-1 text-sm text-white/80">Paste an API key (Grok, GPT, OpenRouter, or a local model) and talk to it right here. Same tools, same limits.</div>
+              <div className="flex-1 text-sm text-white/80">
+                Paste an API key (Grok, GPT, OpenRouter, or a local model) and talk to it right here. Same tools, same limits. Kip can think with it too.
+                <AppCanLine can={KEY_CAN} />
+              </div>
               <GhostButton onClick={() => go('chat')}>
                 <MessageSquare className="h-4 w-4" /> Open Chat
               </GhostButton>

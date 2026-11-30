@@ -20,6 +20,7 @@ import { cleanAutoClips } from '../shared/autoClips';
 import { EMPTY_BRAND, KRYPT_BRAND, cleanInvite, creatorProblem } from '../shared/brand';
 import { cleanClipping } from '../shared/clipping';
 import { cleanLongform } from '../shared/longform';
+import { KEYWORD_MESSAGE_MAX, KEYWORD_SENDS_KEPT, KEYWORD_SITES, alreadySent, cleanKeywords, isKeywordSite, keywordUser, type KeywordDm, type KeywordDmInput, type KeywordSend, type KeywordSite } from '../shared/keywordDms';
 import { HELD_WAITS, errCode, isHeld, readText, retrySync, writeDurable } from './safeFile';
 
 let file = '';
@@ -1312,6 +1313,68 @@ export function settleNextRun(stillRunning: (report: string) => boolean): void {
     // The run after it gets the next one in the queue.
     promote(d);
   });
+}
+
+// ── Keyword DMs (Grow > Keyword DMs) ──────────────────────────────────────
+
+/** Add a rule, or change one (input.id). Checked here so the page and the AI get the same answers. */
+export function saveKeywordDm(input: KeywordDmInput): KeywordDm {
+  const keywords = cleanKeywords(input.keywords);
+  if (!keywords.length) throw new Error('Give at least one keyword (the word people comment).');
+  const message = String(input.message ?? '').replace(/\r\n/g, '\n').trim();
+  if (message.length < 3) throw new Error('Say what the DM gives them: the link and what it is.');
+  if (message.length > KEYWORD_MESSAGE_MAX) throw new Error(`Keep the message under ${KEYWORD_MESSAGE_MAX} characters: a DM is a line or two.`);
+  const cur = input.id ? db.keywordDms?.find((r) => r.id === input.id) : undefined;
+  if (input.id && !cur) throw new Error(`No keyword DM rule "${input.id}".`);
+  const site = (input.site ?? cur?.site ?? 'instagram') as KeywordSite;
+  if (!isKeywordSite(site)) throw new Error(`Keyword DMs run on ${KEYWORD_SITES.join(', ')} (Threads and YouTube have no DMs).`);
+  const handle = input.handle === undefined ? cur?.handle : String(input.handle).trim() ? normalizeHandle(String(input.handle)) : undefined;
+  if (handle && !db.igAccounts.some((a) => sameHandle(a.handle, handle))) throw new Error(`No account "${handle}" in this profile.`);
+  const post = input.post === undefined ? cur?.post : String(input.post).trim() || undefined;
+  if (post && !/^https?:\/\/\S+$/i.test(post)) throw new Error('The post is its link (https://...), or leave it empty for any recent post.');
+  const rule: KeywordDm = {
+    id: cur?.id ?? newId('kw'),
+    site,
+    ...(handle ? { handle } : {}),
+    ...(post ? { post } : {}),
+    keywords,
+    message,
+    ...((input.reply ?? cur?.reply) ? { reply: true } : {}),
+    on: input.on ?? cur?.on ?? true,
+    createdAt: cur?.createdAt ?? now(),
+  };
+  commit((d) => {
+    const list = d.keywordDms ?? [];
+    d.keywordDms = cur ? list.map((r) => (r.id === cur.id ? rule : r)) : [...list, rule];
+  });
+  return rule;
+}
+
+export function deleteKeywordDm(id: string): void {
+  if (!db.keywordDms?.some((r) => r.id === id)) throw new Error(`No keyword DM rule "${id}".`);
+  commit((d) => {
+    d.keywordDms = (d.keywordDms ?? []).filter((r) => r.id !== id);
+    if (!d.keywordDms.length) delete d.keywordDms;
+  });
+}
+
+/** A run is about to DM this person for this rule: kept now, so a second look at the same comment does not send it twice. */
+export function claimKeywordDm(rule: KeywordDm, handle: string, to: string, comment: string): KeywordSend {
+  const send: KeywordSend = { rule: rule.id, site: rule.site, handle: normalizeHandle(handle), to: keywordUser(to), comment: comment.slice(0, 300), at: now() };
+  commit((d) => {
+    d.keywordSends = [send, ...(d.keywordSends ?? [])].slice(0, KEYWORD_SENDS_KEPT);
+  });
+  return send;
+}
+
+/** The DM did not go out after all: the person can get it on a later run. */
+export function releaseKeywordDm(ruleId: string, to: string): boolean {
+  const s = alreadySent(db.keywordSends, ruleId, to);
+  if (!s) return false;
+  commit((d) => {
+    d.keywordSends = (d.keywordSends ?? []).filter((x) => x !== s);
+  });
+  return true;
 }
 
 /** Something the Training brief is written from changed: the brief is behind from now. */

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, Check, Copy, Film, Pencil, Plus, Trash2, Volume2, VolumeX } from 'lucide-react';
 import type { CustomStyle, IgAccount } from '@shared/types';
 import { ClipSources } from '../components/ClipSourcesEditor';
+import { NoAiClips } from '../components/NoAiClips';
 import { MemeStyleSettings } from '../components/MemeStyleSettings';
 import { STYLES, TONE_STYLES, allStyles, bestFirst, rankedStyles, styleName, styleNeeds, stylesOf, type ChannelStyle } from '@shared/styles';
 import { MixCard, VarietyCard } from '../components/ReelControls';
@@ -335,6 +336,11 @@ function StylePageView({ st, media, accounts, onBack }: { st: ChannelStyle; medi
             </div>
           </Card>
           {st.id === 'clipping' && accounts.some((a) => stylesOf(a).includes('clipping')) && <ClipSources accounts={accounts.filter((a) => stylesOf(a).includes('clipping'))} />}
+          {st.id === 'clipping' && accounts.some((a) => stylesOf(a).includes('clipping')) && (
+            <div className="mt-3">
+              <NoAiClips onStyles />
+            </div>
+          )}
           {TONE_STYLES.includes(st.id) && <MemeStyleSettings styleId={st.id} accounts={accounts} />}
           {page && (
             <div className="grid gap-4 xl:grid-cols-2">

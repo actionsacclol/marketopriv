@@ -14,6 +14,9 @@ const api: MarketoApi = {
   app: {
     version: () => ipcRenderer.invoke('app:version'),
     update: () => ipcRenderer.invoke('app:update'),
+    checkUpdate: () => ipcRenderer.invoke('app:checkUpdate'),
+    downloadUpdate: () => ipcRenderer.invoke('app:downloadUpdate'),
+    installUpdate: () => ipcRenderer.invoke('app:installUpdate'),
     profiles: () => ipcRenderer.invoke('profiles:list'),
     createProfile: (name, copySettings, copyKnowledge) => ipcRenderer.invoke('profiles:create', name, copySettings, copyKnowledge),
     renameProfile: (id, name) => ipcRenderer.invoke('profiles:rename', id, name),
@@ -61,6 +64,8 @@ const api: MarketoApi = {
     saveAccount: (a) => ipcRenderer.invoke('db:saveAccount', a),
     addYtChannel: (from, link) => ipcRenderer.invoke('db:addYtChannel', from, link),
     setNextRun: (text) => ipcRenderer.invoke('db:setNextRun', text),
+    saveKeywordDm: (rule) => ipcRenderer.invoke('db:saveKeywordDm', rule),
+    deleteKeywordDm: (id) => ipcRenderer.invoke('db:deleteKeywordDm', id),
     saveStyle: (input) => ipcRenderer.invoke('db:saveStyle', input),
     deleteStyle: (id) => ipcRenderer.invoke('db:deleteStyle', id),
     queueRun: (text) => ipcRenderer.invoke('db:queueRun', text),
@@ -168,6 +173,7 @@ const api: MarketoApi = {
     stop: () => ipcRenderer.invoke('kip:stop'),
     reset: () => ipcRenderer.invoke('kip:reset'),
     setEngine: (id) => ipcRenderer.invoke('kip:setEngine', id),
+    recheck: () => ipcRenderer.invoke('kip:recheck'),
   },
   agent: {
     state: () => ipcRenderer.invoke('agent:state'),

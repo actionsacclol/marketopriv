@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, ArrowRight, AtSign, RefreshCw, Boxes, Briefcase, Check, Chrome, Clapperboard, CircleAlert, CircleCheck, Copy, ExternalLink, Facebook, ImageIcon, Instagram, MessageCircle, Music2, Pin, Play, Scissors, X, Youtube } from 'lucide-react';
+import { ArrowLeft, ArrowRight, AtSign, Bot, RefreshCw, Boxes, Briefcase, Check, Chrome, Clapperboard, CircleAlert, CircleCheck, Copy, ExternalLink, Facebook, ImageIcon, Instagram, MessageCircle, Music2, Pin, Play, Scissors, X, Youtube } from 'lucide-react';
 import type { Brand, ClientInfo, ClipSettings, IgAccount, NetProfile, Network, ProfileScan, Site } from '@shared/types';
 import { DEFAULT_TARGETS, SITES, SITE_LABEL, YT_UPLOADS_PER_DAY, localDate, sameHandle, sitesOf } from '@shared/warmup';
 import { CLIPPING_GUIDE_THUMB, CLIPPING_GUIDE_URL, CREATOR_PITCH, EMPTY_BRAND, GUIDE_VIDEO_THUMB, GUIDE_VIDEO_URL, creatorProblem } from '@shared/brand';
@@ -12,6 +12,7 @@ import { CreatorCard } from '../components/CreatorCard';
 import { ElevenCard } from '../components/ElevenCard';
 import { ModelPicker, TierPicker } from '../components/AiUsage';
 import { USAGE_TIERS, type UsageTier } from '@shared/aiUsage';
+import { cleanAutoClips } from '@shared/autoClips';
 import { CHROME_DOWNLOAD_URL, ExtensionSetup, chromeLabel, extensionCheck } from '../components/ExtensionSetup';
 import { Card, GhostButton, PrimaryButton, Toggle } from '../components/ui';
 import { SetupLines, useSetupState } from '../components/SetupChecklist';
@@ -179,7 +180,7 @@ export default function Wizard() {
   const [accountId, setAccountId] = useState<string | null>(existing?.id ?? null);
   const [clients, setClients] = useState<ClientInfo[]>([]);
   const ap = useApp((s) => s.autopilot);
-  /** The AI app that can run by itself here: installed as a command-line program and connected (Claude Code, Codex or OpenCode). */
+  /** The AI app that can run by itself here: installed as a command-line program (and connected, for the apps that need Connect). */
   const runner = autopilotRunner(ap, clients);
   /** The autopilot switch as the user set it on the last screen (null = not touched). */
   const [autoPick, setAutoPick] = useState<boolean | null>(null);
@@ -482,7 +483,7 @@ export default function Wizard() {
             A shop, an app, a service, a creator page. You describe it next.
           </Choice>
           <Choice on={mode === 'clips'} onClick={() => pickMode('clips')} icon={<Scissors className="h-4 w-4" />} title="Clip streamers">
-            A clip channel. Pick Twitch or Kick streamers, and every day their most-viewed clips become captioned videos that name the streamer.
+            A clip channel. Pick Twitch or Kick streamers, and every day their most-viewed clips become captioned videos that name the streamer. Works without an AI app too.
           </Choice>
           <Choice on={mode === 'longform'} onClick={() => pickMode('longform')} icon={<Clapperboard className="h-4 w-4" />} title="A long-form YouTube channel">
             Full-length YouTube videos, made in Krypt Editor. Marketo picks what to make from your channel, writes the title, description and thumbnail, uploads it and answers the comments.
@@ -506,7 +507,16 @@ export default function Wizard() {
       </>
     );
   } else if (step === 'plan') {
-    const planSteps: Array<{ title: string; about: ReactNode }> = [
+    // The two ways to run a clip channel, picked here: the switch is settings.autoClips (on = without AI).
+    const noAi = !!db.settings.autoClips?.on;
+    const pickPath = (without: boolean): void => {
+      if (without === noAi) return;
+      const yt = sites.has('youtube');
+      void window.marketo.db.updateSettings({ autoClips: { ...cleanAutoClips(db.settings.autoClips), on: without, ...(without ? { shorts: yt } : {}) } }).then((r) => {
+        if (!r.ok) toast('error', r.message ?? 'Could not save that.');
+      });
+    };
+    const aiPlan: Array<{ title: string; about: ReactNode }> = [
       {
         title: 'Sign up for Content Rewards through Marketo',
         about: (
@@ -523,19 +533,36 @@ export default function Wizard() {
       },
       { title: 'Pick the streamers to clip', about: 'On the next page. Kick or Twitch, as many as you like; you can change them later on the Styles page.' },
       { title: 'Add the Marketo Chrome extension and sign in', about: 'Your accounts run in your own Chrome. New accounts warm up for about a week before they post.' },
-      { title: 'Connect your AI', about: 'Claude Code or another AI you already use. Kip, Marketo’s AI manager, runs on it.' },
+      { title: 'Connect your AI', about: 'Claude Code, Codex, Gemini CLI or OpenCode do everything: you chat with it, Kip (Marketo’s AI manager) thinks with it, and autopilot runs on it. The list shows what each app can do. Changed your mind? You can also pick auto clips on that step.' },
       {
         title: 'Join a campaign and let Kip clip',
         about: 'Join a campaign on Content Rewards, then add it in Create → Campaigns. Kip makes clips to its rules, posts them and submits each link within the 30-minute window.',
       },
     ];
+    const noAiPlan: Array<{ title: string; about: ReactNode }> = [
+      aiPlan[1],
+      { title: 'Add the Marketo Chrome extension and sign in', about: sites.has('youtube') ? 'Sign in to YouTube in your own Chrome: Marketo uploads each clip there as a Short.' : 'Only needed if Marketo should post for you. Without YouTube on, the clips wait in Library and you post them yourself.' },
+      { title: 'Keep Marketo open', about: 'It makes the clips by itself while it runs, 2 a day for each account to start (change it on the Setup page). You can connect an AI app any time later for more.' },
+    ];
+    const planSteps = noAi ? noAiPlan : aiPlan;
     body = (
       <>
         <h1 className="text-2xl font-bold text-white">Your clipping plan</h1>
-        <p className="mt-1 text-sm text-krypt-muted">Five steps from here to clips that post and submit themselves. The guide shows every one of them.</p>
-        <VideoCard url={CLIPPING_GUIDE_URL} thumb={CLIPPING_GUIDE_THUMB} title="Watch the clipping guide">
-          Signing up, picking a streamer, joining a campaign, and Kip posting and submitting a clip. Opens on YouTube in your browser.
-        </VideoCard>
+        <p className="mt-1 text-sm text-krypt-muted">{noAi ? 'Three steps from here to clips that Marketo makes every day by itself.' : 'Five steps from here to clips that post and submit themselves. The guide shows every one of them.'}</p>
+        {!noAi && (
+          <VideoCard url={CLIPPING_GUIDE_URL} thumb={CLIPPING_GUIDE_THUMB} title="Watch the clipping guide">
+            Signing up, picking a streamer, joining a campaign, and Kip posting and submitting a clip. Opens on YouTube in your browser.
+          </VideoCard>
+        )}
+        <h2 className="mt-6 text-sm font-semibold text-white">How do you want to clip?</h2>
+        <div data-clip-paths className="mt-2 grid gap-3 sm:grid-cols-2">
+          <Choice on={!noAi} onClick={() => pickPath(false)} icon={<Bot className="h-4 w-4" />} title="With my AI app">
+            Clips go up on every platform you pick, comments get answers, new accounts warm up, and Kip submits to campaigns. Needs an AI app like Claude Code, Codex or Gemini CLI.
+          </Choice>
+          <Choice on={noAi} onClick={() => pickPath(true)} icon={<Scissors className="h-4 w-4" />} title="Without AI (auto clips)">
+            Free, no AI app or plan. Marketo makes the clips by itself every day{sites.has('youtube') ? ' and posts them as YouTube Shorts' : ''}. Other platforms you post yourself.
+          </Choice>
+        </div>
         <ol className="mt-6 space-y-3">
           {planSteps.map((s, i) => (
             <li key={s.title} className="flex gap-3 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
@@ -842,6 +869,18 @@ export default function Wizard() {
       <>
         <h1 className="text-2xl font-bold text-white">Connect your AI</h1>
         <p className="mt-1 text-sm text-krypt-muted">Marketo is driven by the AI you already use. Connect adds Marketo to its settings; restart that app afterwards so it picks it up.</p>
+        <div className="mt-3 grid gap-2 text-xs sm:grid-cols-3" data-ai-uses>
+          {[
+            ['You chat with it', 'You ask your AI app, in its own window, and it works in Marketo. Every app below can.'],
+            ['Kip', 'Marketo’s manager on the Kip page. He thinks with Claude Code, Codex, Gemini CLI, OpenCode, Cursor’s or Copilot’s command-line program, or an API key.'],
+            ['Autopilot', 'Runs your accounts by itself a few times a day, on the same apps as Kip (not on an API key).'],
+          ].map(([t, d]) => (
+            <div key={t} className="rounded-xl border border-white/10 bg-white/[0.02] p-3">
+              <div className="font-semibold text-white">{t}</div>
+              <p className="mt-1 leading-relaxed text-krypt-muted">{d}</p>
+            </div>
+          ))}
+        </div>
         <Card padded={false} className="mt-5 divide-y divide-white/5">
           {[...clients]
             .sort((a, b) => Number(b.connected) - Number(a.connected) || Number(b.detected) - Number(a.detected))
@@ -870,9 +909,35 @@ export default function Wizard() {
           </Card>
         )}
         {mode === 'clips' && (
-          <p className="mt-4 text-xs text-krypt-muted">
-            No AI app or plan? Skip this step. A clip channel also runs without one: on the Setup page, switch on "No AI clips" and Marketo makes the clips itself. It can post them as YouTube Shorts too; other platforms you post yourself.
-          </p>
+          <Card className="mt-4 flex flex-wrap items-center gap-3 border-emerald-400/25">
+            <Scissors className="h-5 w-5 shrink-0 text-emerald-200" />
+            <div data-wizard-auto-clips className="min-w-0 flex-1">
+              <div className="text-sm font-semibold text-white">No AI app or plan? Let Marketo clip by itself</div>
+              <p className="text-xs text-krypt-muted">
+                Auto clips: your streamers' top clips become captioned videos every day{sites.has('youtube') ? ', posted as YouTube Shorts' : ''}. Other platforms you post yourself from Library. You can connect an AI later and keep this on.
+              </p>
+            </div>
+            {db.settings.autoClips?.on ? (
+              <span className="flex items-center gap-2">
+                <Status ok={true}>Auto clips are on</Status>
+                <GhostButton small onClick={() => void window.marketo.db.updateSettings({ autoClips: { ...cleanAutoClips(db.settings.autoClips), on: false } })}>
+                  Turn off
+                </GhostButton>
+              </span>
+            ) : (
+              <PrimaryButton
+                className="px-3 py-1.5 text-xs"
+                onClick={() =>
+                  void window.marketo.db.updateSettings({ autoClips: { ...cleanAutoClips(db.settings.autoClips), on: true, shorts: sites.has('youtube') } }).then((r) => {
+                    if (r.ok) toast('ok', sites.has('youtube') ? 'Auto clips are on, posted as YouTube Shorts. You can go on with no AI app.' : 'Auto clips are on. You can go on with no AI app.');
+                    else toast('error', r.message ?? 'Could not switch it on.');
+                  })
+                }
+              >
+                Use auto clips
+              </PrimaryButton>
+            )}
+          </Card>
         )}
         {mode === 'longform' && editor.status && (
           <div className="mt-3">
@@ -931,7 +996,7 @@ export default function Wizard() {
     const runsWith = (ap?.on ? ap.ais.find((x) => x.id === ap.ai)?.name : runner?.name) ?? 'your AI app';
     const runsADay = `${runTimes.length} run${runTimes.length === 1 ? '' : 's'} a day`;
     const timesText = runTimes.length > 1 ? `${runTimes.slice(0, -1).join(', ')} and ${runTimes[runTimes.length - 1]}` : runTimes.join('');
-    const needsRunner = 'This switch needs Claude Code, Codex or OpenCode installed as a command-line program and connected to Marketo (the "Your AI" step).';
+    const needsRunner = 'This switch needs an AI app installed as a command-line program (Claude Code, Codex, OpenCode, Gemini CLI, Cursor or Copilot). Claude Code, Codex and OpenCode also need Connect (the "Your AI" step).';
     const stillMissing = (setup?.lines ?? []).some((l) => (SETUP_KEYS as readonly string[]).includes(l.key) && !l.done);
     /** A missing line's button goes to its screen of the wizard. */
     const fixHere = (l: SetupLine): void => {

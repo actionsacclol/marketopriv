@@ -27,6 +27,7 @@ const PAGE_NAME: Partial<Record<PageId, string>> = {
   styles: 'Styles',
   long: 'Long videos',
   'next-run': 'Next run',
+  'keyword-dms': 'Keyword DMs',
 };
 
 export function HubNotices() {

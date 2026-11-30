@@ -226,14 +226,22 @@ export default function Autopilot() {
                             ? 'Its command-line program was not found. The ChatGPT app or an editor extension is not enough for scheduled runs: install the Codex CLI (in a terminal: npm install -g @openai/codex), run codex once to sign in, then press Refresh.'
                             : x.id === 'opencode'
                               ? 'Its command-line program was not found. The OpenCode desktop app alone is not enough for scheduled runs: install the command-line one (in a terminal: npm install -g opencode-ai), run opencode once and connect a provider there, then press Refresh.'
-                            : 'Not found on this computer. Install Claude Code (claude.com/claude-code), open it once to sign in, then press Refresh.'
-                          : c?.connected
-                            ? 'Installed and connected to Marketo.'
-                            : 'Installed, not connected to Marketo yet.'}
+                              : x.id === 'gemini'
+                                ? 'Not found on this computer. Install Gemini CLI (in a terminal: npm install -g @google/gemini-cli), run gemini once to sign in, then press Refresh.'
+                                : x.id === 'cursor'
+                                  ? 'Its command-line agent was not found. The Cursor editor alone is not enough for scheduled runs: install cursor-agent (cursor.com/cli), run cursor-agent login once, then press Refresh.'
+                                  : x.id === 'copilot'
+                                    ? 'Its command-line program was not found. Copilot in VS Code alone is not enough for scheduled runs: install it (in a terminal: npm install -g @github/copilot), run copilot once and /login, then press Refresh.'
+                                    : 'Not found on this computer. Install Claude Code (claude.com/claude-code), open it once to sign in, then press Refresh.'
+                          : x.selfConnects
+                            ? 'Installed. Marketo hands it its tools for each run, no Connect needed. Sign in to it once in a terminal if you have not.'
+                            : c?.connected
+                              ? 'Installed and connected to Marketo.'
+                              : 'Installed, not connected to Marketo yet.'}
                         {x.found && x.note ? ` ${x.note}` : ''}
                       </div>
                     </div>
-                    {x.found && c && !c.connected && (
+                    {x.found && !x.selfConnects && c && !c.connected && (
                       <PrimaryButton className="px-3 py-1.5 text-xs" onClick={() => void window.marketo.mcp.connect(c.id).then((r) => { toast(r.ok ? 'ok' : 'error', r.message ?? (r.ok ? 'Connected.' : 'Failed.')); void refresh(); })}>
                         <Plug className="h-3.5 w-3.5" /> Connect
                       </PrimaryButton>
