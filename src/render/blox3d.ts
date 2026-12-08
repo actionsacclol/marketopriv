@@ -94,14 +94,16 @@ export interface BloxOut {
 }
 
 // ── Moves ──────────────────────────────────────────────────────────────────
-const KEYS = ['x', 'y', 'z', 'yaw', 'pitch', 'roll', 'lean', 'twist', 'tilt', 'hp', 'hy', 'hr', 'la', 'lo', 'ra', 'ro', 'll', 'lso', 'rl', 'rso'] as const;
+export const KEYS = ['x', 'y', 'z', 'yaw', 'pitch', 'roll', 'lean', 'twist', 'tilt', 'hp', 'hy', 'hr', 'la', 'lo', 'ra', 'ro', 'll', 'lso', 'rl', 'rso'] as const;
 type Key = (typeof KEYS)[number];
 /** Degrees, except x / y / z (world units). la / ra = an arm swung forward, lo / ro = out to the side; ll / rl and lso / rso the same for the legs. */
-type Pose = Record<Key, number>;
-type Eyes = 'open' | 'happy' | 'wide' | 'angry' | 'sad' | 'shut';
-type Mouth = 'smile' | 'grin' | 'flat' | 'open' | 'wide' | 'o' | 'frown';
+export type Pose = Record<Key, number>;
+export type Eyes = 'open' | 'happy' | 'wide' | 'angry' | 'sad' | 'shut' | 'scared' | 'hollow' | 'side' | 'half';
+export type Mouth = 'smile' | 'grin' | 'flat' | 'open' | 'wide' | 'o' | 'frown' | 'wavy' | 'smirk' | 'tiny';
+/** Something extra on a face: tears, a sweat drop, a blush. */
+export type FaceExtra = '' | 'tears' | 'sweat' | 'blush';
 
-interface Act {
+export interface Act {
   p: Partial<Pose>;
   eyes: Eyes;
   mouth: Mouth;
@@ -114,7 +116,7 @@ const ZERO = Object.fromEntries(KEYS.map((k) => [k, 0])) as Pose;
 const REST: Pose = { ...ZERO, lo: 4, ro: 4 };
 const clamp01 = (x: number): number => (x < 0 ? 0 : x > 1 ? 1 : x);
 
-function act(move: BloxMove, u: number, talk: number, up: boolean): Act {
+export function act(move: BloxMove, u: number, talk: number, up: boolean): Act {
   switch (move) {
     case 'talk':
       return {
@@ -209,21 +211,21 @@ function act(move: BloxMove, u: number, talk: number, up: boolean): Act {
   }
 }
 
-const full = (p: Partial<Pose>): Pose => ({ ...REST, ...p });
+export const full = (p: Partial<Pose>): Pose => ({ ...REST, ...p });
 
 /** A snap with a little overshoot: the way these avatars change move. */
-const snap = (x: number): number => {
+export const snap = (x: number): number => {
   const k = clamp01(x);
   return 1 + 1.7 * Math.pow(k - 1, 3) + 0.7 * Math.pow(k - 1, 2);
 };
 
-function hash(n: number): number {
+export function hash(n: number): number {
   const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
   return x - Math.floor(x);
 }
 
 // ── Textures ───────────────────────────────────────────────────────────────
-function canvasTex(w: number, h: number, paint: (g: CanvasRenderingContext2D) => void): THREE.CanvasTexture {
+export function canvasTex(w: number, h: number, paint: (g: CanvasRenderingContext2D) => void): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
@@ -262,9 +264,18 @@ function studTexture(): THREE.CanvasTexture {
 }
 
 const faces = new Map<string, THREE.CanvasTexture>();
+function rr(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.arcTo(x + w, y, x + w, y + h, r);
+  g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r);
+  g.arcTo(x, y, x + w, y, r);
+  g.closePath();
+}
 /** Our own face: tall oval eyes with a glint, thick brows when angry or sad, a simple mouth. */
-function faceTexture(eyes: Eyes, mouth: Mouth): THREE.CanvasTexture {
-  const key = `${eyes}|${mouth}`;
+export function faceTexture(eyes: Eyes, mouth: Mouth, extra: FaceExtra = ''): THREE.CanvasTexture {
+  const key = `${eyes}|${mouth}|${extra}`;
   const hit = faces.get(key);
   if (hit) return hit;
   const INK = '#17141D';
@@ -288,6 +299,50 @@ function faceTexture(eyes: Eyes, mouth: Mouth): THREE.CanvasTexture {
         g.moveTo(ex - 16, ey + 4);
         g.lineTo(ex + 16, ey + 4);
         g.stroke();
+      } else if (eyes === 'scared') {
+        // Wide and white with a pin-point pupil, brows up in the middle.
+        g.beginPath();
+        g.arc(ex, ey, 27, 0, Math.PI * 2);
+        g.fillStyle = '#FFFFFF';
+        g.fill();
+        g.lineWidth = 5;
+        g.stroke();
+        g.beginPath();
+        g.arc(ex, ey + 2, 6, 0, Math.PI * 2);
+        g.fillStyle = INK;
+        g.fill();
+        g.lineWidth = 9;
+        g.beginPath();
+        g.moveTo(ex - side * 24, ey - 52);
+        g.lineTo(ex + side * 14, ey - 38);
+        g.stroke();
+      } else if (eyes === 'hollow') {
+        // Two flat black holes: nobody home.
+        g.beginPath();
+        g.arc(ex, ey, 21, 0, Math.PI * 2);
+        g.fill();
+      } else if (eyes === 'side') {
+        // Looking off to one side without turning the head.
+        g.beginPath();
+        g.ellipse(ex, ey, 17, 24, 0, 0, Math.PI * 2);
+        g.fillStyle = '#FFFFFF';
+        g.fill();
+        g.lineWidth = 5;
+        g.stroke();
+        g.beginPath();
+        g.ellipse(ex + 8, ey + 2, 8, 13, 0, 0, Math.PI * 2);
+        g.fillStyle = INK;
+        g.fill();
+      } else if (eyes === 'half') {
+        // Half shut: smug.
+        g.beginPath();
+        g.ellipse(ex, ey + 4, 13, 15, 0, 0, Math.PI);
+        g.fill();
+        g.lineWidth = 9;
+        g.beginPath();
+        g.moveTo(ex - 19, ey + 3);
+        g.lineTo(ex + 19, ey + 3);
+        g.stroke();
       } else if (eyes === 'wide') {
         g.beginPath();
         g.arc(ex, ey, 25, 0, Math.PI * 2);
@@ -310,12 +365,12 @@ function faceTexture(eyes: Eyes, mouth: Mouth): THREE.CanvasTexture {
         g.fill();
         if (eyes === 'angry' || eyes === 'sad') {
           // Brows: down towards the nose when angry, down towards the ears when sad.
-          const inner = eyes === 'angry' ? 14 : -10;
+          const inner = eyes === 'angry' ? 9 : -9;
           g.strokeStyle = INK;
           g.lineWidth = 10;
           g.beginPath();
-          g.moveTo(ex - side * 22, ey - 40 - inner + (eyes === 'angry' ? 0 : 20));
-          g.lineTo(ex + side * 18, ey - 40 + (eyes === 'angry' ? 0 : -6) + (eyes === 'sad' ? 16 : 0) - (eyes === 'angry' ? 14 : 0));
+          g.moveTo(ex - side * 22, ey - 42 + inner);
+          g.lineTo(ex + side * 18, ey - 42 - inner);
           g.stroke();
         }
       }
@@ -335,6 +390,18 @@ function faceTexture(eyes: Eyes, mouth: Mouth): THREE.CanvasTexture {
     } else if (mouth === 'flat') {
       g.moveTo(mx - 24, my);
       g.lineTo(mx + 24, my);
+      g.stroke();
+    } else if (mouth === 'wavy') {
+      g.moveTo(mx - 34, my + 4);
+      for (let i = 1; i <= 6; i++) g.lineTo(mx - 34 + i * 11.3, my + (i % 2 ? -8 : 6));
+      g.stroke();
+    } else if (mouth === 'smirk') {
+      g.moveTo(mx - 26, my + 4);
+      g.quadraticCurveTo(mx + 6, my + 10, mx + 32, my - 16);
+      g.stroke();
+    } else if (mouth === 'tiny') {
+      g.moveTo(mx - 10, my + 2);
+      g.lineTo(mx + 10, my + 2);
       g.stroke();
     } else if (mouth === 'o') {
       g.arc(mx, my, 15, 0, Math.PI * 2);
@@ -356,6 +423,30 @@ function faceTexture(eyes: Eyes, mouth: Mouth): THREE.CanvasTexture {
         g.beginPath();
         g.ellipse(mx, my + 14, 15, 9, 0, 0, Math.PI * 2);
         g.fillStyle = '#E2556B';
+        g.fill();
+      }
+    }
+    if (extra === 'tears') {
+      g.fillStyle = '#6EC6FF';
+      for (const side of [-1, 1]) {
+        rr(g, 128 + side * 42 - 9, 128, 18, 74, 9);
+        g.fill();
+      }
+    } else if (extra === 'sweat') {
+      g.fillStyle = '#8FD3FF';
+      g.strokeStyle = 'rgba(23,20,29,0.55)';
+      g.lineWidth = 4;
+      g.beginPath();
+      g.moveTo(214, 40);
+      g.quadraticCurveTo(232, 74, 214, 82);
+      g.quadraticCurveTo(196, 74, 214, 40);
+      g.fill();
+      g.stroke();
+    } else if (extra === 'blush') {
+      g.fillStyle = 'rgba(244,114,150,0.6)';
+      for (const side of [-1, 1]) {
+        g.beginPath();
+        g.ellipse(128 + side * 74, 150, 20, 12, 0, 0, Math.PI * 2);
         g.fill();
       }
     }
@@ -397,7 +488,7 @@ function printTexture(kind: string): THREE.CanvasTexture | null {
   });
 }
 
-function signTexture(text: string, color: string): THREE.CanvasTexture {
+export function signTexture(text: string, color: string): THREE.CanvasTexture {
   return canvasTex(520, 224, (g) => {
     g.fillStyle = color;
     g.fillRect(0, 0, 520, 224);
@@ -434,7 +525,7 @@ function windowTextures(seed: number): { map: THREE.CanvasTexture; lit: THREE.Ca
 }
 
 // ── Avatar ─────────────────────────────────────────────────────────────────
-interface Avatar {
+export interface Avatar {
   stand: THREE.Group;
   root: THREE.Group;
   torso: THREE.Group;
@@ -458,12 +549,12 @@ interface Avatar {
   robot: THREE.Group;
 }
 
-interface Kit {
+export interface Kit {
   mat: (color: string, rough?: number, metal?: number) => THREE.MeshStandardMaterial;
   box: (w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number, round?: number) => THREE.Mesh;
 }
 
-function buildAvatar(kit: Kit, look: BloxLook): Avatar {
+export function buildAvatar(kit: Kit, look: BloxLook): Avatar {
   const { mat, box } = kit;
   const skin = mat(look.skin, 0.55);
   const shirt = mat(look.shirt, 0.6);

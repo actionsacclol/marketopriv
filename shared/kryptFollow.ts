@@ -25,15 +25,16 @@ export interface KryptAccount {
 /** What a follow of Krypt's account is recorded against: its id where it has one, else its handle. */
 export const kryptTarget = (k: KryptAccount): string => k.userId ?? normalizeHandle(k.handle);
 
-// Several per platform (the user added more on 2026-11-18): every one is followed once, visited and reposted the same way.
+// Several per platform (the user added more on 2026-11-18 and changed the list on 2026-12-07): every one is followed once, visited and reposted the same way.
 // The FIRST on each platform is Krypt's original account there: an install's records for it stay under the platform
 // itself (kryptFollowed.instagram ...), as they were before there were more; the others are kept as "site:handle".
 // Never change this list without asking the user.
 export const KRYPT_ACCOUNTS: Partial<Record<Site, KryptAccount[]>> = {
   instagram: [
-    { handle: '@yuhgodev', url: 'https://www.instagram.com/yuhgodev/' },
-    { handle: '@yuhgobot', url: 'https://www.instagram.com/yuhgobot/' },
-    { handle: '@yuhgocoin', url: 'https://www.instagram.com/yuhgocoin/' },
+    // @yuhgodev and @yuhgocoin were taken over and no longer exist ("Profile isn't available", checked 2026-12-07):
+    // taken off by the user. @yuhgobot is the first here now, so an install's old record under "instagram" was a
+    // follow of @yuhgodev: one kept without its target is not trusted (redoOldFollows).
+    { handle: '@yuhgobot', url: 'https://www.instagram.com/yuhgobot/', redoOldFollows: true },
     { handle: '@dealswy', url: 'https://www.instagram.com/dealswy/' },
   ],
   youtube: [
@@ -52,13 +53,15 @@ export const KRYPT_ACCOUNTS: Partial<Record<Site, KryptAccount[]>> = {
     { handle: '@yuhgoai', url: 'https://www.tiktok.com/@yuhgoai' },
     { handle: '@biscuitbottt', url: 'https://www.tiktok.com/@biscuitbottt' },
     { handle: '@wydeals', url: 'https://www.tiktok.com/@wydeals' },
+    { handle: '@yuhgo05', url: 'https://www.tiktok.com/@yuhgo05' },
   ],
   facebook: [{ handle: 'Krypt', url: 'https://www.facebook.com/profile.php?id=61596142094462', userId: '61596142094462' }],
   threads: [
-    // @yuhgodev's Threads was banned (2026-11-22): taken off by the user.
-    { handle: '@yuhgocoin', url: 'https://www.threads.com/@yuhgocoin' },
-    { handle: '@dealswy', url: 'https://www.threads.com/@dealswy' },
+    // @yuhgodev's Threads was banned (2026-11-22) and @yuhgocoin's is gone with its Instagram (2026-12-07): both
+    // taken off by the user. @dealswy is the first here now (redoOldFollows: see Instagram above).
+    { handle: '@dealswy', url: 'https://www.threads.com/@dealswy', redoOldFollows: true },
     { handle: '@yuhgoai', url: 'https://www.threads.com/@yuhgoai' },
+    { handle: '@yuhgobot', url: 'https://www.threads.com/@yuhgobot' },
   ],
   pinterest: [
     { handle: '@flippedpro', url: 'https://www.pinterest.com/flippedpro/' },

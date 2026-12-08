@@ -117,12 +117,14 @@ export async function install(): Promise<void> {
 /** Per profile: clearing unused clips looks only at the open profile's reels, so another profile's narration must not sit in the same folder. */
 export const voiceDir = (): string => path.join(profiles.dir(), 'voice');
 
+let saves = 0;
 /** Write a generated clip (WAV) into the voice folder; returns its path. */
 export async function save(name: string, data: Uint8Array): Promise<string> {
   if (!/^[a-z0-9_-]{1,80}\.wav$/i.test(name)) throw new Error(`Bad voice file name "${name}".`);
   await fs.promises.mkdir(voiceDir(), { recursive: true });
   const file = path.join(voiceDir(), name);
-  const tmp = `${file}.part`;
+  // Its own temporary name: two saves of one clip at once must not write into each other.
+  const tmp = `${file}.${process.pid}-${++saves}.part`;
   await fs.promises.writeFile(tmp, data);
   // Windows: an antivirus scan or the hub playing the old clip can hold the file for a moment (EPERM / EBUSY).
   for (let i = 0; ; i++) {
@@ -131,7 +133,20 @@ export async function save(name: string, data: Uint8Array): Promise<string> {
       break;
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
-      if (i >= 8 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) throw e;
+      const held = code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
+      // A file's name is made from what is in it. If the one already there is the same size and is being
+      // read (a long sound track playing in the hub), it is this clip: keep it.
+      if (held && i >= 2) {
+        const there = await fs.promises.stat(file).catch(() => null);
+        if (there && there.size === data.byteLength) {
+          await fs.promises.rm(tmp, { force: true }).catch(() => {});
+          break;
+        }
+      }
+      if (i >= 8 || !held) {
+        await fs.promises.rm(tmp, { force: true }).catch(() => {});
+        throw e;
+      }
       await new Promise((r) => setTimeout(r, 250 * (i + 1)));
     }
   }

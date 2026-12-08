@@ -11,6 +11,7 @@ import { isMorphState } from './morph';
 import { isCutItem } from './cutaway';
 import { DIO_PIECE_GROUPS, dioRiseTime, dioThings } from './diorama';
 import { STICK_KNOCKS, STICK_LIGHTNING_AT } from './stickman';
+import { isTownMood, isTownPlace, townAmbience, townProps, townWho } from './town';
 // The beat-flag sounds (FX_SOUNDS in presets.ts; kept here too so the two files don't import each other).
 // Stickman poses that are not mascot actions (their big word pops like a mascot's label).
 const STICK_WORD_POSES = ['idle', 'thumbsup', 'angry', 'walk', 'run', 'sit', 'type', 'phone', 'sleep', 'fall', 'jump', 'dance', 'groove', 'spin'];
@@ -513,6 +514,7 @@ function causeSfx(beats: StoryBeat[], f?: Record<string, unknown>): SfxEvent[] {
   const ps2 = isPs2(f);
   const toon = toonOf(f);
   if (toon === 'dio') return dioSfx(beats);
+  if (toon === 'town') return townSfx(beats, f);
   if (!stick && !ink && !ps2 && !toon) return ev;
   const tagVal = (b: StoryBeat, key: string): string => b.tags.find((x) => x.startsWith(key + '='))?.slice(key.length + 1) ?? '';
   let coins = '';
@@ -578,6 +580,73 @@ function causeSfx(beats: StoryBeat[], f?: Record<string, unknown>): SfxEvent[] {
     if (stick && b.tags.includes('knock')) for (const k of STICK_KNOCKS) at(k, 'knock', 0.9);
     if (stick && b.tags.includes('weather=storm')) at(STICK_LIGHTNING_AT + 0.05, 'thunder', 0.7);
     if (stick && b.tags.some((x) => x.startsWith('enter='))) for (const t of [0.1, 0.45, 0.8]) at(t, 'step', 0.35);
+  });
+  return ev;
+}
+
+// ── In this town ─────────────────────────────────────────────────────────────
+// Quiet on purpose, the voice carries these: steps while someone walks (on the pavement or on grass), a door, paper,
+// a fire, the crowd when it cheers, a soft swish to a new place, and one low hit the moment the creature shows.
+const TOWN_PROP: Record<string, [SfxKind, number]> = { poster: ['paper', 0.4], news: ['paper', 0.45], note: ['paper', 0.4], door: ['door', 0.5], sign: ['paper', 0.3], board: ['paper', 0.35], fire: ['fire', 0.45], well: ['stone', 0.4], crate: ['thud', 0.4], table: ['cloth', 0.35], stage: ['thud', 0.35] };
+const TOWN_HELD: Record<string, [SfxKind, number]> = { envelope: ['paper', 0.5], letter: ['paper', 0.5], key: ['keys', 0.55], book: ['book', 0.5], bag: ['cloth', 0.45], shovel: ['stone', 0.45], box: ['thud', 0.3], map: ['paper', 0.45], bell: ['ding', 0.4], coin: ['ding', 0.3], sword: ['ding', 0.35], bucket: ['thud', 0.3], rope: ['cloth', 0.4] };
+const TOWN_PAVED = new Set(['street', 'shops', 'square', 'school', 'bedroom', 'kitchen', 'classroom']);
+
+function townSfx(beats: StoryBeat[], f?: Record<string, unknown>): SfxEvent[] {
+  const ev: SfxEvent[] = [];
+  let place: string = f && typeof f.set === 'string' && isTownPlace(f.set) ? f.set : 'street';
+  let hadIt = false;
+  let wasIt = '';
+  let wasMove = '';
+  let hadProps = new Set<string>();
+  let hadHeld = new Set<string>();
+  beats.forEach((b, i) => {
+    const at = (t: number, kind: SfxKind, gain: number): void => {
+      if (t < b.dur) ev.push({ t: b.start + t, kind, gain });
+    };
+    const before = place;
+    for (const t of b.tags) if (t.startsWith('set=') && isTownPlace(t.slice(4))) place = t.slice(4);
+    const moved = i > 0 && place !== before;
+    if (moved) at(0, 'swish', 0.3);
+    const who = townWho(b.visual);
+    const move = who.roles[0]?.move ?? '';
+    if (move === 'walk' || move === 'run') {
+      const kind: SfxKind = TOWN_PAVED.has(place) ? 'step' : 'stepgrass';
+      for (let t = 0.1; t < b.dur - 0.1; t += move === 'run' ? 0.3 : 0.47) at(t, kind, move === 'run' ? 0.4 : 0.3);
+    } else if (move && (move !== wasMove || moved)) {
+      const m = MOVE_SOUND[move];
+      if (m) at(m[0], m[1], m[2]);
+      if (move === 'fall') at(0.3, 'thud', 0.5);
+      if (move === 'jump') at(0.05, 'swish', 0.3);
+    }
+    wasMove = move;
+    if (who.crowd && ['cheer', 'dance', 'laugh', 'thumbsup'].includes(who.crowd.move)) at(0.1, 'applause', 0.28);
+    if (who.it && !hadIt) at(0, 'boom', 0.5);
+    // The scream: a hit and a long shake of the air.
+    if (who.it === 'scream' && wasIt !== 'scream') {
+      at(0, 'impact', 0.85);
+      at(0.03, 'boom', 0.75);
+      at(0.4, 'thud', 0.5);
+    }
+    wasIt = who.it ?? '';
+    hadIt = !!who.it;
+    const props = new Set<string>(townProps(b.b).map((p) => p.kind));
+    let n = 0;
+    for (const p of props) {
+      const hit = TOWN_PROP[p];
+      if (!hit || (hadProps.has(p) && !moved) || n >= 2) continue;
+      at(0.18 + n * 0.22, hit[0], hit[1]);
+      n++;
+    }
+    hadProps = props;
+    const held = new Set<string>(who.roles.map((r) => r.held as string).filter(Boolean));
+    for (const h of held) {
+      const hit = TOWN_HELD[h];
+      if (hit && !hadHeld.has(h) && n < 2) {
+        at(0.25, hit[0], hit[1]);
+        n++;
+      }
+    }
+    hadHeld = held;
   });
   return ev;
 }
@@ -722,7 +791,11 @@ export function storyAmbience(beats: StoryBeat[], f?: Record<string, unknown>): 
   let time = typeof f.time === 'string' ? f.time : '';
   let weather = '';
   let cur: SfxEvent | null = null;
+  // The town: its light and its weather carry on from row to row, and its street is a quiet one.
+  const town = f.toon === 'town';
+  let townMood = town && isTownMood(time) ? time : 'day';
   for (const b of beats) {
+    if (town) for (const t of b.tags) if (isTownMood(t)) townMood = t;
     for (const t of b.tags) {
       if (t.startsWith('set=')) set = t.slice(4);
       if (t === 'day' || t === 'dusk' || t === 'night') time = t;
@@ -731,7 +804,7 @@ export function storyAmbience(beats: StoryBeat[], f?: Record<string, unknown>): 
     }
     const dioRain = f.toon === 'dio' && dioThings(b.visual).some((x) => x.name === 'rain' || x.name === 'storm');
     const rainy = /rain|storm/.test(weather) || b.tags.includes('rain') || dioRain;
-    const a = ambienceFor(rainy ? 'rain' : set, weather === 'night' ? 'night' : time);
+    const a = town ? townAmbience(set, townMood) : ambienceFor(rainy ? 'rain' : set, weather === 'night' ? 'night' : time);
     const kind = (a === 'room' ? 'roomtone' : a ? `amb_${a}` : '') as SfxKind | '';
     if (cur && cur.kind === kind) {
       cur.dur = b.start + b.dur - cur.t;

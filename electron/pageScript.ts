@@ -10,7 +10,9 @@ const RAW = String.raw`
 (() => {
   // A page left open across a hub update gets the new helpers (old numbered refs are dropped).
   if (window.__mk && window.__mk.v === '__MK_VERSION__') return;
-  const INTER = 'a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=textbox],[role=searchbox],[role=combobox],[role=menuitem],[role=menuitemradio],[role=tab],[role=checkbox],[role=radio],[role=switch],[role=option],[contenteditable=""],[contenteditable=true]';
+  /** Discord's web app (its server icons are tree items, not links or buttons). */
+  const DC = /^(www\.|canary\.|ptb\.)?discord\.com$/i.test(location.hostname);
+  const INTER = 'a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=textbox],[role=searchbox],[role=combobox],[role=menuitem],[role=menuitemradio],[role=tab],[role=checkbox],[role=radio],[role=switch],[role=option],[contenteditable=""],[contenteditable=true]' + (DC ? ',[role=treeitem]' : '');
   const FIELDS = 'textarea,input[type=text],input[type=search],input:not([type]),[contenteditable=""],[contenteditable=true],[role=textbox]';
   const M = { n: 0, els: new Map(), ids: new WeakMap(), path: '' };
   /** An element's number: the one it already has on this page, else the next free one. */
@@ -74,6 +76,12 @@ const RAW = String.raw`
       if (!n && (el.type === 'submit' || el.type === 'button')) n = el.value;
       if (!n) n = el.getAttribute('name') || '';
     }
+    // A tick box with no name of its own: the label that points at it, else the short line it sits in.
+    if (!n && /^(checkbox|radio|switch)$/.test(roleOf(el))) {
+      if (el.id) { const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (l) n = l.textContent; }
+      // (a switch often sits alone in its own box beside the words, so look a few boxes out for the first one with words)
+      for (let p = el.parentElement, i = 0; !n && p && i < 5; p = p.parentElement, i++) { const line = clean(p.innerText); if (line) { if (line.length <= 240) n = line; break; } }
+    }
     const field = t === 'input' || t === 'textarea' || t === 'select' || el.isContentEditable;
     if (!n && el.isContentEditable) n = el.getAttribute('aria-placeholder') || el.getAttribute('placeholder') || '';
     if (!n && !field) n = el.innerText;
@@ -88,6 +96,46 @@ const RAW = String.raw`
     }
     if (!n) n = clean(el.getAttribute('title'));
     return n;
+  }
+
+  // Tick boxes drawn by the page: the real checkbox or radio input is there for the keyboard and for screen readers
+  // but is 1 px big, hidden, or lies under the box the page draws, and a click on the drawn box or on its label is
+  // what ticks it.
+  const TICK = 'input[type=checkbox],input[type=radio]';
+  /** What stands on screen for such an input (the drawn box, else its label, else what it sits in); null for an
+   *  input that shows itself, and for anything that is not a tick box. */
+  function tickStand(el) {
+    if (!el.matches || !el.matches(TICK)) return null;
+    const r = el.getBoundingClientRect();
+    if (!hidden(el) && r.width > 4 && r.height > 4 && getComputedStyle(el).pointerEvents !== 'none') {
+      const off = r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth;
+      const t = off ? null : deepAt(Math.min(innerWidth - 1, Math.max(0, r.left + r.width / 2)), Math.min(innerHeight - 1, Math.max(0, r.top + r.height / 2)));
+      if (off || !t || within(el, t) || within(t, el)) return null;
+    }
+    const shown = (e) => { if (!e || e === el || hidden(e)) return false; const b = e.getBoundingClientRect(); return b.width > 6 && b.height > 6; };
+    let label = el.closest('label');
+    if (!shown(label)) label = el.labels ? [...el.labels].find(shown) || null : null;
+    const small = (e) => { if (!shown(e) || e.matches(INTER) || e.querySelector(INTER)) return false; const b = e.getBoundingClientRect(); return b.width <= 56 && b.height <= 56; };
+    const box = [el.nextElementSibling, el.previousElementSibling].find(small);
+    if (box) return box;
+    if (label) return label;
+    const p = el.parentElement;
+    return shown(p) && p.getBoundingClientRect().height <= 120 ? p : null;
+  }
+  /** A spot of a stand-in that ticks the box: on it, and not on a link or a button inside it. Null when none. */
+  function tickSpot(el, sub) {
+    const r = sub.getBoundingClientRect();
+    const ys = [r.top + Math.min(r.height / 2, 14), r.top + r.height / 2];
+    const xs = [r.left + Math.min(r.width / 2, 10), r.left + Math.min(r.width / 2, 18), r.left + r.width * 0.5, r.left + r.width * 0.25, r.left + r.width * 0.75, r.right - Math.min(r.width / 2, 10)];
+    for (const y of ys) for (const x of xs) {
+      if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
+      const h = deepAt(x, y);
+      if (!h || !(within(sub, h) || within(el, h))) continue;
+      const c = h.closest ? h.closest('a[href],button,[role=button],[role=link],select,textarea') : null;
+      if (c && within(sub, c) && c !== sub) continue;
+      return [x, y];
+    }
+    return null;
   }
 
   const valueOf = (el) => { const t = el.tagName.toLowerCase(); return t === 'input' || t === 'textarea' || t === 'select' ? String(el.value || '') : clean(el.innerText); };
@@ -303,6 +351,209 @@ const RAW = String.raw`
     return { url, creator: '' };
   }
 
+  const onDc = () => DC;
+  const DC_PATH = /^\/channels\/(@me|\d+)(?:\/(\d+))?/;
+
+  /** Discord: the names the signed-in account goes by (the user area at the bottom left: user name, display name), lower case. */
+  function dcNames() {
+    const out = [];
+    const area = document.querySelector('section[aria-label="User area"]') || document.querySelector('[class*="panels"]');
+    if (!area) return out;
+    const add = (s) => { s = clean(s).replace(/^@/, '').toLowerCase(); if (s && s.length <= 40 && out.indexOf(s) < 0) out.push(s); };
+    const av = area.querySelector('[role=img][aria-label]');
+    if (av) add((av.getAttribute('aria-label') || '').replace(/,[^,]*$/, ''));
+    for (const e of area.querySelectorAll('[class*="panelTitle"],[class*="panelSubtext"],[class*="nameTag"] [class*="title"],[class*="username"]')) add(e.textContent);
+    return out;
+  }
+
+  /** Discord: the user name signed in (the avatar in the user area is labelled "name, Online"). */
+  function whoamiDc() {
+    const area = document.querySelector('section[aria-label="User area"]') || document.querySelector('[class*="panels"]');
+    const av = area && area.querySelector('[role=img][aria-label]');
+    const n = av ? clean((av.getAttribute('aria-label') || '').replace(/,[^,]*$/, '')).replace(/^@/, '') : '';
+    if (/^[A-Za-z0-9._]{2,32}$/.test(n)) return n;
+    // No labelled avatar (seen on the live page, 2026-12-07): the name tag beside it holds the display name, the user
+    // name and the status. A user name is lower case letters, digits, dots and underscores.
+    if (!area) return null;
+    const tag = area.querySelector('[class*="nameTag"]') || area;
+    for (const e of tag.querySelectorAll('[class*="hovered"],[class*="panelSubtext"] *,[class*="username"]')) {
+      const t = clean(e.textContent).replace(/^@/, '');
+      if (!e.children.length && /^[a-z0-9._]{2,32}$/.test(t)) return t;
+    }
+    for (const t of clean(tag.innerText || tag.textContent).split(' ')) if (/^[a-z0-9._]{2,32}$/.test(t) && /[._0-9]/.test(t)) return t;
+    return null;
+  }
+
+  /** Discord: who wrote a message (grouped messages carry no name of their own: the one above them does). */
+  function dcAuthor(li) {
+    let u = li.querySelector('[id^="message-username-"]');
+    for (let p = li.previousElementSibling, i = 0; !u && p && i < 40; p = p.previousElementSibling, i++) u = p.querySelector ? p.querySelector('[id^="message-username-"]') : null;
+    return u ? clean((u.querySelector('[class*="username"]') || u).textContent).replace(/^@/, '') : '';
+  }
+
+  /**
+   * Discord: the conversation on screen. dm = a one-to-one chat; theirs / mine = messages on screen written by
+   * someone else / by this account; known = the account's own names could be read (without them nobody can say whose
+   * a message is). The main process only answers a DM somebody else wrote in first.
+   */
+  function dcChat() {
+    const m = DC_PATH.exec(location.pathname);
+    if (!m) return null;
+    const names = dcNames();
+    let theirs = 0, mine = 0, unknown = 0, tail = 0;
+    for (const li of document.querySelectorAll('li[id^="chat-messages-"]')) {
+      const who = dcAuthor(li).toLowerCase();
+      if (!who) unknown++;
+      else if (names.indexOf(who) >= 0) { mine++; tail++; }
+      else { theirs++; tail = 0; }
+    }
+    const guild = m[1] === '@me' ? '' : m[1];
+    const icon = guild ? document.querySelector('[data-list-item-id="guildsnav___' + guild + '"]') : null;
+    const name = icon ? clean(icon.getAttribute('aria-label') || '').replace(/^\s*(\d+ mentions?,|unread,)\s*/i, '').slice(0, 80) : '';
+    // Slow mode shows its wait under the box; a channel the account cannot write in has no box at all.
+    const form = document.querySelector('main form');
+    const slow = !!form && /slowmode is enabled|slow mode is enabled/i.test((form.parentElement || form).textContent || '');
+    const box = !!document.querySelector('main form [role="textbox"]');
+    return { dm: m[1] === '@me' && !!m[2], guild, channel: m[2] || '', theirs, mine, unknown, known: names.length > 0, tail, name, slow, box };
+  }
+
+  /** Discord: the message an element belongs to (its own link) or the channel it is in, and who wrote it. */
+  function postOfDc(el) {
+    const m = DC_PATH.exec(location.pathname);
+    const chan = m ? location.origin + '/channels/' + m[1] + (m[2] ? '/' + m[2] : '') : location.href;
+    const li = el.closest('li[id^="chat-messages-"]');
+    const mid = li ? /-(\d+)$/.exec(li.id) : null;
+    return { url: mid && m && m[2] ? chan + '/' + mid[1] : chan, creator: li ? dcAuthor(li) : '' };
+  }
+
+  /**
+   * Discord is limiting the account or asking it to prove itself (a bar across the top, a dialog): the words it shows,
+   * "" when there is nothing. The wordings come from Discord's own error list and from reports, not from a live page.
+   */
+  const DC_LIMIT = /something looks off with your account|we limited your access|limited access|verification required|you are being rate limited|enter the chill zone|too many new direct messages|opening direct messages too fast|access to joining new servers has been limited|you need to verify your account|send messages has been temporarily disabled|suspicious activity|your account has been (disabled|suspended)|account standing/i;
+  function dcLimit() {
+    const spots = document.querySelectorAll('[role="dialog"],[role="alert"],[role="alertdialog"],[class*="notice"],[class*="Notice"]');
+    for (let i = 0; i < spots.length && i < 24; i++) {
+      if (hidden(spots[i])) continue;
+      const hit = DC_LIMIT.exec((spots[i].textContent || '').slice(0, 600));
+      // The Standing page in the settings is the user's to read; its heading alone is not a notice.
+      if (hit && !/^account standing$/i.test(hit[0])) return hit[0];
+    }
+    return '';
+  }
+
+  /**
+   * Discord: the messages on screen, oldest first, as plain data (who, when, text, embeds, links, pictures), for
+   * pulling picks, calls or deals out of a channel. Reading only. The element names come from Discord's web app as
+   * documented by others, not from a live page: a message whose parts are not found still gives its whole text.
+   */
+  function dcFeed(max) {
+    const out = [];
+    const abs = (h) => { try { return new URL(h, location.href).href; } catch (e) { return ''; } };
+    // A card's text keeps its lines: a list of picks or deals is one per line.
+    const rows = (el, n) => {
+      const out = [];
+      let len = 0;
+      for (const raw of String(el.innerText || el.textContent || '').split('\n')) {
+        const line = clean(raw);
+        if (!line) continue;
+        if (len + line.length > n) { out.push(line.slice(0, Math.max(0, n - len))); break; }
+        out.push(line);
+        len += line.length + 1;
+      }
+      return out.join('\n');
+    };
+    // The picture as it was posted: the shown copy's address without its size and format settings (a signed address keeps its signature).
+    const asPosted = (u) => {
+      const i = u.indexOf('?');
+      if (i < 0) return u;
+      const keep = u.slice(i + 1).split('&').filter((p) => p && !/^(width|height|format|quality|size)=/i.test(p));
+      return u.slice(0, i) + (keep.length ? '?' + keep.join('&') : '');
+    };
+    const onDiscord = (u) => /^https:\/\/(cdn\.discordapp\.com|media\.discordapp\.net|images-ext-\d+\.discordapp\.net)\//i.test(u);
+    for (const li of document.querySelectorAll('li[id^="chat-messages-"]')) {
+      const idm = /-(\d+)$/.exec(li.id);
+      if (!idm) continue;
+      const body = li.querySelector('[id^="message-content-"]');
+      const when = li.querySelector('time[datetime]');
+      const embeds = [];
+      for (const e of li.querySelectorAll('article[class*="embed"]')) {
+        const title = e.querySelector('[class*="embedTitle"]');
+        const desc = e.querySelector('[class*="embedDescription"]');
+        const fields = e.querySelector('[class*="embedFields"]');
+        const a = (title && (title.matches('a[href]') ? title : title.querySelector('a[href]'))) || e.querySelector('a[href]');
+        embeds.push({
+          title: title ? clean(title.textContent).slice(0, 200) : '',
+          text: desc ? rows(desc, 3000) : title ? '' : rows(e, 3000),
+          fields: fields ? rows(fields, 1500) : '',
+          url: a ? abs(a.getAttribute('href')) : '',
+        });
+      }
+      const links = [];
+      const addLink = (a) => { const h = abs(a.getAttribute('href')); if (/^https?:/i.test(h) && links.indexOf(h) < 0 && links.length < 12) links.push(h); };
+      if (body) for (const a of body.querySelectorAll('a[href]')) addLink(a);
+      const images = [];
+      // One picture has two addresses (the original and the copy shown): the same path means the same picture.
+      const pathOfUrl = (u) => u.replace(/^https?:\/\/[^/]+/i, '').split('?')[0];
+      const addImage = (u) => { if (/^https?:/i.test(u) && images.length < 10 && images.every((x) => pathOfUrl(x) !== pathOfUrl(u))) images.push(u); };
+      // A picture is shown as a small copy served by Discord, beside a link to the original. The original is used
+      // when Discord hosts it (an upload); a picture hosted elsewhere (a product photo in a card) is taken as
+      // Discord's own copy, which is the one that can be saved. One address per picture.
+      const done = [];
+      for (const a of li.querySelectorAll('a[class*="originalLink"][href]')) {
+        const href = abs(a.getAttribute('href'));
+        const box = a.parentElement;
+        const im = box ? box.querySelector('img[src]') : null;
+        const shown = im ? asPosted(String(im.currentSrc || im.src || '')) : '';
+        if (im) done.push(im);
+        addImage(onDiscord(href) || !onDiscord(shown) ? href : shown);
+      }
+      for (const im of li.querySelectorAll('img[src]')) {
+        if (done.indexOf(im) >= 0) continue;
+        const cls = String(im.className || '') + ' ' + String((im.parentElement && im.parentElement.className) || '');
+        if (/avatar|emoji|badge|icon/i.test(cls)) continue;
+        const src = im.currentSrc || im.src || '';
+        const big = (im.naturalWidth || im.width || 0) >= 80;
+        if (!(big || /discordapp\.(com|net)\/(attachments|ephemeral-attachments|external)\//i.test(src))) continue;
+        // The page shows a small copy: the same address without its size is the picture as it was posted.
+        const full = asPosted(src);
+        addImage(full);
+      }
+      const text = clean(body ? (body.innerText || body.textContent) : '').slice(0, 1800);
+      const whole = body || embeds.length || images.length ? '' : clean(li.innerText || li.textContent).slice(0, 1800);
+      out.push({ id: idm[1], who: dcAuthor(li), at: when ? (when.getAttribute('datetime') || '') : '', text: text || whole, embeds: embeds.slice(0, 5), links, images });
+    }
+    return out.slice(-(max || 80));
+  }
+
+  /** Discord's "are you human" box (hCaptcha) is showing. */
+  function dcCaptcha() {
+    for (const f of document.querySelectorAll('iframe[src*="hcaptcha"],iframe[src*="captcha"],iframe[title*="captcha" i]')) {
+      const r = f.getBoundingClientRect();
+      if (!hidden(f) && r.width > 120 && r.height > 80) return true;
+    }
+    return false;
+  }
+
+  /** Discord: the number of a server's icon in the server bar ("home" = direct messages), 0 when it is not there. */
+  function byGuild(id) {
+    const key = String(id).replace(/[^0-9a-z]/gi, '');
+    const el = key ? document.querySelector('[data-list-item-id="guildsnav___' + key + '"]') : null;
+    if (!el || hidden(el)) return 0;
+    const r = el.getBoundingClientRect();
+    return r.width > 2 && r.height > 2 ? numOf(el) : 0;
+  }
+
+  /** Discord scrolls the chat inside the page, never the page itself: where it is and how far it goes. */
+  function dcScroll() {
+    const list = document.querySelector('main [data-list-id="chat-messages"]') || document.querySelector('main');
+    for (let e = list; e && e !== document.body; e = e.parentElement) {
+      const oy = getComputedStyle(e).overflowY;
+      if ((oy === 'auto' || oy === 'scroll') && e.scrollHeight > e.clientHeight + 4) return { y: Math.round(e.scrollTop), max: Math.max(0, Math.round(e.scrollHeight - e.clientHeight)) };
+    }
+    return null;
+  }
+
   /** TikTok's security check (a slider puzzle or "verify it's you") is showing. */
   function captcha() {
     const el = document.querySelector('#captcha-verify-container-main-page,#tiktok-verify-ele,.captcha_verify_container,[id*=captcha-verify],[class*=captcha_verify],[class*=captcha-verify]');
@@ -332,6 +583,11 @@ const RAW = String.raw`
    */
   function threadOf(el, post) {
     const p = location.pathname;
+    // Discord: a channel (or a DM chat) is one long conversation, so the cap counts what went into it today.
+    if (onDc()) {
+      const d = new Date();
+      return post.url.replace(/^(https:\/\/[^/]+\/channels\/[^/]+\/\d+).*$/, '$1') + '#' + d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+    }
     // Direct messages: the chat open on the page.
     if (/^\/(direct|messages|i\/chat|inbox|latest\/inbox)(\/|$)/i.test(p) || /(^|\.)messenger\.com$/i.test(location.hostname)) {
       const q = new URLSearchParams(location.search);
@@ -370,7 +626,7 @@ const RAW = String.raw`
 
   /** How many words the post around an element has (its reading time; 0 when no post is found). */
   function postWords(el) {
-    const box = el.closest('article, [role=article], [data-pressable-container="true"], [data-test-id="pin"], [data-grid-item="true"]');
+    const box = el.closest('article, [role=article], [data-pressable-container="true"], [data-test-id="pin"], [data-grid-item="true"], li[id^="chat-messages-"]');
     const text = box ? clean(box.innerText || '') : '';
     return text ? Math.min(400, text.split(' ').length) : 0;
   }
@@ -381,6 +637,7 @@ const RAW = String.raw`
     if (onTt()) return postOfTt(el);
     if (onTh()) return postOfTh(el);
     if (onPin()) return postOfPin(el);
+    if (onDc()) return postOfDc(el);
     if (onFb()) return { url: location.href, creator: '' };
     if (onYt()) return postOfYt(el);
     const art = el.closest('article') || el.closest('[role=dialog]') || document;
@@ -431,7 +688,7 @@ const RAW = String.raw`
         if (v) s += el.type === 'password' ? ' value=(hidden)' : ' value="' + cut(v, 140) + '"';
       }
       if (tag === 'a') {
-        const h = (el.getAttribute('href') || '').replace(/^https?:\/\/((www|studio|m|mobile)\.)?(instagram|youtube|x|twitter)\.com/, '');
+        const h = (el.getAttribute('href') || '').replace(/^https?:\/\/((www|studio|m|mobile)\.)?(instagram|youtube|x|twitter|discord)\.com/, '');
         if (h && h !== '#') s += ' -> ' + cut(h, 70);
       }
       const st = [];
@@ -458,6 +715,8 @@ const RAW = String.raw`
 
     const anyShadow = [...document.querySelectorAll('*')].some((e) => e.shadowRoot);
     const memo = new Map();
+    /** Parts of the page already listed (or left out): walk passes them by. */
+    const skip = new Set();
     const rootHas = (root) => !!root.querySelector(INTER) || [...root.querySelectorAll('*')].some((h) => h.shadowRoot && rootHas(h.shadowRoot));
     /** Anything clickable or typeable inside el (through shadow roots). */
     const hasI = (el) => {
@@ -471,9 +730,15 @@ const RAW = String.raw`
     };
 
     function walk(el, inside) {
+      if (skip.has(el)) return;
       const tag = el.tagName.toLowerCase();
       if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'svg' || tag === 'template') return;
-      if (hidden(el)) return;
+      if (hidden(el)) {
+        // A tick box the page hides to draw its own: listed where its drawn box or its label is.
+        const sub = tickStand(el);
+        if (sub) { const sr = sub.getBoundingClientRect(); if (inView(sr, margin) && (full || onTop(sub, sr))) emit(el, sr); }
+        return;
+      }
       if (tag === 'slot' || getComputedStyle(el).display === 'contents') {
         for (const c of kidsOf(el)) {
           if (c.nodeType === 1) walk(c, inside);
@@ -493,13 +758,19 @@ const RAW = String.raw`
       if (!full && r.height > 0 && (r.bottom < -1500 || r.top > innerHeight + 1500)) return;
       const role = el.getAttribute('role') || '';
 
+      // Discord: every message gets a number. Clicking it only points the mouse at it, which is what shows its
+      // Reply / Add Reaction buttons (they are not on the page until then).
+      if (DC && !inside && tag === 'li' && /^chat-messages-/.test(el.id) && inView(r, margin)) push('[' + numOf(el) + '] message');
+
       if (el.matches(INTER)) {
-        if (inView(r, margin) && (full || onTop(el, r))) emit(el, r);
+        const sub = tickStand(el);
+        const sr = sub ? sub.getBoundingClientRect() : r;
+        if (inView(sr, margin) && (full || onTop(sub || el, sr))) emit(el, sr);
         for (const c of el.children) walk(c, true);
         return;
       }
       if (!inside && inView(r, margin)) {
-        if (tag === 'article' || role === 'article') push('--- post ---');
+        if ((tag === 'article' || role === 'article') && !DC) push('--- post ---');
         else if (role === 'alert' || role === 'status') { const t = clean(el.innerText); if (t) { push('notice: ' + cut(t, 300)); return; } }
       }
       if (!el.shadowRoot && !hasI(el)) {
@@ -514,6 +785,23 @@ const RAW = String.raw`
         if (c.nodeType === 1) walk(c, inside);
         else if (c.nodeType === 3 && !inside) { const t = clean(c.nodeValue); if (t && inView(r, margin)) push(cut(t, 300)); }
       }
+    }
+    // Discord is one screen of many panes (servers, channels, chat, members). What floats on top and the chat are
+    // listed first, the member list only in a full listing, so a long channel list never pushes the chat out.
+    if (DC && !modal) {
+      const first = [];
+      for (const l of document.querySelectorAll('[class*="layerContainer"]')) if (l.children.length) first.push(l);
+      const head = document.querySelector('section[aria-label="Channel header"]');
+      if (head) first.push(head);
+      const chat = document.querySelector('main');
+      if (chat) first.push(chat);
+      for (const p of first) {
+        if (skip.has(p)) continue;
+        walk(p, false);
+        skip.add(p);
+      }
+      if (!full) for (const m of document.querySelectorAll('aside,[class*="membersWrap"]')) skip.add(m);
+      if (first.length) push('--- servers and channels ---');
     }
     walk(root, false);
     // Suggestion lists and menus opened from a dialog are often rendered outside it (a portal on <body>):
@@ -538,17 +826,20 @@ const RAW = String.raw`
     }
 
     const se = document.scrollingElement || document.documentElement;
+    const dcs = DC ? dcScroll() : null;
     return {
       url: location.href,
       title: document.title,
-      y: Math.round(se.scrollTop),
-      max: Math.max(0, Math.round(se.scrollHeight - innerHeight)),
+      y: dcs ? dcs.y : Math.round(se.scrollTop),
+      max: dcs ? dcs.max : Math.max(0, Math.round(se.scrollHeight - innerHeight)),
       w: innerWidth,
       h: innerHeight,
       modal: modal ? (cut(clean(modal.getAttribute('aria-label') || (modal.querySelector('h1,h2,[role=heading]') || {}).textContent || ''), 60) || 'dialog') : '',
       lang: document.documentElement.lang || '',
-      me: /(^|\.)instagram\.com$/i.test(location.hostname) ? whoami() : onX() ? whoamiX() : onTt() ? whoamiTt() : onTh() ? whoamiTh() : onPin() ? whoamiPin() : null,
-      captcha: onTt() ? captcha() : false,
+      me: /(^|\.)instagram\.com$/i.test(location.hostname) ? whoami() : onX() ? whoamiX() : onTt() ? whoamiTt() : onTh() ? whoamiTh() : onPin() ? whoamiPin() : onDc() ? whoamiDc() : null,
+      captcha: onTt() ? captcha() : onDc() ? dcCaptcha() : false,
+      limit: onDc() ? dcLimit() : '',
+      dc: onDc() ? dcChat() : null,
       channel: channel(),
       // X: whether the posts on screen still carry the hidden button names the hub counts by.
       xPosts: onX() ? document.querySelectorAll('article').length : 0,
@@ -562,19 +853,24 @@ const RAW = String.raw`
   function target(ref) {
     const el = M.els.get(ref);
     if (!el || !el.isConnected) return { gone: true };
-    let r = el.getBoundingClientRect();
-    if (r.top < 50 || r.bottom > innerHeight - 10) { el.scrollIntoView({ block: 'center', inline: 'nearest' }); r = el.getBoundingClientRect(); }
+    // A tick box drawn by the page is clicked on its drawn box or its label.
+    const sub = tickStand(el);
+    const at = sub || el;
+    let r = at.getBoundingClientRect();
+    if (r.top < 50 || r.bottom > innerHeight - 10) { at.scrollIntoView({ block: 'center', inline: 'nearest' }); r = at.getBoundingClientRect(); }
     if (r.width < 1 || r.height < 1) return { gone: true };
-    const onIt = (px, py) => { const h = deepAt(px, py); return !h || within(el, h) || within(h, el); };
+    const onIt = (px, py) => { const h = deepAt(px, py); return !h || within(at, h) || within(h, at) || within(el, h); };
     let x = r.left + r.width * (0.35 + Math.random() * 0.3);
     let y = r.top + r.height * (0.35 + Math.random() * 0.3);
+    const spot = sub ? tickSpot(el, sub) : null;
+    if (spot) [x, y] = spot;
     let top = deepAt(x, y);
     // Something floats over that spot (X's Messages / Grok panels sit over the Post button in a short window): bring
     // the element to the middle of the screen, then click any spot of it that is really on top. Covered only when no
     // part of it can be reached.
     if (!onIt(x, y)) {
-      el.scrollIntoView({ block: 'center', inline: 'nearest' });
-      r = el.getBoundingClientRect();
+      at.scrollIntoView({ block: 'center', inline: 'nearest' });
+      r = at.getBoundingClientRect();
       const spots = [];
       for (const fy of [0.5, 0.3, 0.7, 0.15, 0.85]) for (const fx of [0.5, 0.3, 0.7, 0.15, 0.85]) spots.push([r.left + r.width * fx, r.top + r.height * fy]);
       const free = spots.find(([px, py]) => px >= 0 && py >= 0 && px < innerWidth && py < innerHeight && onIt(px, py));
@@ -582,7 +878,7 @@ const RAW = String.raw`
       else [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
       top = deepAt(x, y);
     }
-    const covered = top && !(within(el, top) || within(top, el));
+    const covered = top && !(within(at, top) || within(top, at) || within(el, top));
     const tag = el.tagName.toLowerCase();
     const role = roleOf(el);
     const dlg = el.closest('[role=dialog],dialog');
@@ -612,6 +908,7 @@ const RAW = String.raw`
       postUrl: post.url,
       creator: post.creator,
       thread: threadOf(el, post),
+      dc: onDc() ? dcChat() : null,
     };
   }
 
@@ -633,15 +930,60 @@ const RAW = String.raw`
    * The number of the first visible, enabled control whose name matches (a button the main process presses itself,
    * such as an uploader's "Add Video"). 0 when there is none.
    */
-  function byName(src) {
+  function byName(src, kind) {
     const re = new RegExp(src, 'i');
     for (const el of deepAll(INTER)) {
       if (el.disabled || el.getAttribute('aria-disabled') === 'true' || hidden(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.width < 2 || r.height < 2 || !re.test(nameOf(el))) continue;
+      // kind 'field' = only a box to type in, 'press' = only something to press; both must be on screen and on top.
+      if (kind) {
+        const role = roleOf(el);
+        const field = role === 'textbox' || role === 'searchbox' || role === 'combobox';
+        if ((kind === 'field') !== field || !inView(r, 0) || !onTop(el, r)) continue;
+      }
       return numOf(el);
     }
     return 0;
+  }
+
+  /**
+   * The number of a link on screen that leads to this path of the site (a side bar entry, a name in the feed, a
+   * search result), so the main process can get there with a click the way a person does. 0 when no such link shows.
+   */
+  function byHref(path, search) {
+    const norm = (p) => { const s = p.toLowerCase().replace(/\/+$/, ''); return s || '/'; };
+    const site = (h) => h.replace(/^www\./, '').replace(/^threads\.net$/, 'threads.com');
+    const want = norm(path);
+    let best = null, bestScore = -1;
+    for (const el of deepAll('a[href]')) {
+      let u;
+      try { u = new URL(el.href, location.href); } catch (e) { continue; }
+      if (site(u.hostname) !== site(location.hostname) || norm(u.pathname) !== want) continue;
+      if (search && u.search !== search) continue;
+      if (el.target === '_blank' || hidden(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (!inView(r, 0) || !onTop(el, r)) continue;
+      // Whole on screen (no jump needed to reach it) first, then the site's own navigation.
+      let score = 0;
+      if (r.top >= 50 && r.bottom <= innerHeight - 10) score += 2;
+      if (el.closest('nav,[role=navigation]')) score += 1;
+      if (score > bestScore) { best = el; bestScore = score; }
+    }
+    return best ? numOf(best) : 0;
+  }
+
+  /** The dialog on top of the page, if any: its name, whether something was typed or picked in it. */
+  function dialogState() {
+    const ds = [...document.querySelectorAll('[role=dialog],dialog[open]')].filter((d) => !hidden(d) && d.getBoundingClientRect().width > 200);
+    const d = ds.pop();
+    if (!d) return null;
+    const typed = [...d.querySelectorAll(FIELDS)].some((e) => e.type !== 'search' && clean(valueOf(e)));
+    return {
+      name: cut(clean(d.getAttribute('aria-label') || (d.querySelector('h1,h2,[role=heading]') || {}).textContent || ''), 60),
+      typed,
+      files: !!d.querySelector('input[type=file]'),
+    };
   }
 
   /** Select all text in a field (input, textarea or rich editor) so the next Backspace empties it. */
@@ -687,10 +1029,69 @@ const RAW = String.raw`
       creator: post.creator,
       thread: threadOf(el, post),
       lang: document.documentElement.lang || '',
+      dc: onDc() ? dcChat() : null,
     };
   }
 
-  window.__mk = { v: '__MK_VERSION__', snap, target, nameNow, focus, captcha, selectAll, markFile, byName };
+  // Instagram's last step before Share: the switch that labels the post as made with AI (it can sit under
+  // "Advanced settings", which starts closed), and whether it is on.
+  const AI_LABEL = /\bAI\b.{0,40}(label|generated|info|content)|(label|generated|made|created).{0,30}\bAI\b/i;
+  function aiLabel() {
+    const boxes = [...document.querySelectorAll('[role=dialog] input[type=checkbox],[role=dialog] [role=switch],[role=dialog] [role=checkbox]')].filter((el) => { const r = (el.parentElement || el).getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+    // The line a switch sits in: its own name, else the nearest box around it that has words.
+    const line = (el) => {
+      let s = nameOf(el);
+      let p = el.parentElement;
+      for (let i = 0; i < 5 && p && !AI_LABEL.test(s); i++, p = p.parentElement) { const w = clean(p.innerText || ''); if (w) { if (w.length <= 300) s = s + ' ' + w; break; } }
+      return clean(s);
+    };
+    for (const el of boxes) {
+      const n = line(el);
+      if (!AI_LABEL.test(n)) continue;
+      return { found: true, on: !!el.checked || el.getAttribute('aria-checked') === 'true', advanced: 'open', name: n.slice(0, 70) };
+    }
+    const dlg = document.querySelector('[role=dialog]');
+    const all = dlg ? clean(dlg.innerText || '') : '';
+    const open = boxes.length > 0 || /hide like|view counts|turn off commenting/i.test(all);
+    return { found: false, on: false, advanced: !/advanced settings/i.test(all) ? 'none' : open ? 'open' : 'closed', name: '' };
+  }
+
+  /** The caption / description box of an upload, by its name (else by the text it holds): where to click it, and what it holds. */
+  function captionBox(src, value) {
+    const re = new RegExp(src, 'i');
+    const all = deepAll(FIELDS).filter((e) => { const b = e.getBoundingClientRect(); return b.width > 1 && b.height > 1 && e.type !== 'password' && !hidden(e) && !/search/i.test(nameOf(e)); });
+    const inDlg = all.filter((e) => e.closest('[role=dialog],dialog'));
+    const pool = inDlg.length ? inDlg : all;
+    const el = pool.find((e) => re.test(nameOf(e))) || (value ? pool.find((e) => clean(valueOf(e)) === value) : null);
+    if (!el) return { ok: false, value: '' };
+    el.scrollIntoView({ block: 'center', inline: 'nearest' });
+    M.cap = el;
+    const r = el.getBoundingClientRect();
+    return { ok: true, x: r.left + r.width / 2, y: r.top + Math.min(r.height / 2, 60), clear: inView(r, 0) && onTop(el, r), value: clean(valueOf(el)) };
+  }
+  /** The caret at the very end of that box, with the focus in it. */
+  function captionEnd() {
+    const el = M.cap;
+    if (!el || !el.isConnected) return { ok: false, value: '' };
+    if (typeof el.setSelectionRange === 'function') {
+      el.focus();
+      const n = String(el.value || '').length;
+      try { el.setSelectionRange(n, n); } catch (e) {}
+    } else {
+      const ed = el.isContentEditable ? el : el.querySelector('[contenteditable=true],[contenteditable=""]') || el;
+      ed.focus();
+      const range = document.createRange();
+      range.selectNodeContents(ed);
+      range.collapse(false);
+      const sel = getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    const a = deepActive();
+    return { ok: !!a && (within(el, a) || within(a, el)), value: clean(valueOf(el)) };
+  }
+
+  window.__mk = { v: '__MK_VERSION__', captionBox, captionEnd, aiLabel, snap, target, nameNow, focus, captcha, selectAll, markFile, byName, byHref, byGuild, dcCaptcha, dcLimit, dcFeed, dialogState };
 })();
 `;
 

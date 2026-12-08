@@ -521,12 +521,28 @@ export const EXAMPLES: Example[] = [
     fields: { ...(formatById('hose-story')?.fields ?? {}) },
   },
   {
+    id: 'town-story',
+    name: 'In this town',
+    about: 'A statue picks which family cooks dinner for the whole town, and it has never picked ours: a one-minute rule story with our own blocky townsfolk, a crowd, day and night, one-word captions.',
+    tags: ['3D', 'story', 'in this town'],
+    preset: 'town',
+    fields: { ...(formatById('town-story')?.fields ?? {}), voiceover: false },
+  },
+  {
     id: 'pixel-story',
     name: 'Pixel Theater story',
     about: 'A true story played like an old game: a coder, a forum post, two pizzas for 10,000 bitcoin and a HUD that goes to zero.',
     tags: ['pixel', 'story', 'true story'],
     preset: 'pixel',
     fields: { ...(formatById('pixel-story')?.fields ?? {}) },
+  },
+  {
+    id: 'group-pick',
+    name: 'Discord group: one pick',
+    about: "Made from what your own Discord group posted: one pick off today's card with its numbers, then the group. The picks here are made up.",
+    tags: ['discord', 'picks', 'group'],
+    preset: 'story',
+    fields: { ...(formatById('group-pick')?.fields ?? {}), kicker: 'PLAYER PROPS · EXAMPLE CARD', voiceover: false },
   },
   {
     id: 'slides-tips',

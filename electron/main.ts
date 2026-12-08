@@ -2,7 +2,7 @@ import type { UsageTier } from '../shared/aiUsage';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, shell, webContents } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AccountInput, AgentConfig, Brand, LibrarySort, ProxyInput, Reel, RefVideoInput, Settings, Site, StyleInput, SubmissionStatus, UiFocus } from '../shared/types';
+import type { AccountInput, AgentConfig, Brand, DcSourceInput, WebhookInput, LibrarySort, ProxyInput, Reel, RefVideoInput, Settings, Site, StyleInput, SubmissionStatus, UiFocus } from '../shared/types';
 import * as media from './media';
 import * as store from './store';
 import * as browser from './browser';
@@ -19,6 +19,7 @@ import * as refs from './refs';
 import * as voice from './voice';
 import * as whisper from './whisper';
 import * as eleven from './eleven';
+import * as webhook from './webhook';
 import * as screen from './screen';
 import * as clips from './clips';
 import * as reelFiles from './reelFiles';
@@ -605,6 +606,17 @@ function registerIpc(): void {
   ipcMain.handle('db:setNextRun', wrap((text: string) => store.setNextRun(String(text ?? ''))));
   ipcMain.handle('db:saveKeywordDm', wrap((rule: KeywordDmInput) => store.saveKeywordDm(rule)));
   ipcMain.handle('db:deleteKeywordDm', wrap((id: string) => store.deleteKeywordDm(String(id ?? ''))));
+  // A Discord channel videos are made from (Setup > Your Discord group).
+  ipcMain.handle(
+    'db:saveDcSource',
+    wrap((input: DcSourceInput) => {
+      const at = store.dcChannelOf(String(input?.link ?? ''));
+      if (!at) throw new Error('That is not a channel link. Right-click the channel in Discord and pick Copy Link: it looks like discord.com/channels/123/456.');
+      if (!store.get().igAccounts.some((a) => a.id === input.account)) throw new Error('Pick the account that reads Discord.');
+      return store.saveDcSource(input.account, at.guild, at.channel, { name: input.name?.replace(/^#/, ''), kind: input.kind, fresh: input.fresh, free: input.free, use: input.use });
+    }),
+  );
+  ipcMain.handle('db:removeDcSource', wrap((account: string, guild: string, channel: string) => void store.removeDcSource(String(account), String(guild), String(channel))));
   ipcMain.handle('db:saveStyle', wrap((input: StyleInput) => store.saveStyle(input ?? ({} as StyleInput))));
   ipcMain.handle('db:deleteStyle', wrap((id: string) => store.deleteStyle(String(id))));
   ipcMain.handle('db:queueRun', wrap((text: string) => store.queueRun(String(text ?? ''))));
@@ -767,6 +779,7 @@ function registerIpc(): void {
       }
     },
     onTick: (running) => {
+      webhook.tick(running);
       perf.keepAwake(running);
       quitAfterOwnRun();
       // Clean-ups the user switched on (Setup > Performance), looked at once an hour: old run reports, old activity
@@ -847,6 +860,14 @@ function registerIpc(): void {
   ipcMain.handle('autopilot:stop', () => apRun(() => autopilot.stopNow()));
   ipcMain.handle('autopilot:runNow', (_e, ai?: string) => apRun(() => autopilot.runNow(AUTOPILOT_AIS.find((x) => x === ai))));
   ipcMain.handle('autopilot:openFolder', () => void shell.openPath(autopilot.openFolder()));
+  ipcMain.handle('autopilot:signIn', (_e, ai: string) =>
+    apRun(async () => {
+      const file = await autopilot.signIn(AUTOPILOT_AIS.find((x) => x === ai) ?? 'claude');
+      const err = await shell.openPath(file);
+      if (err) throw new Error(`The sign-in window could not be opened (${err}). Open a terminal, type "claude", press Enter, then type /login.`);
+      return autopilot.status();
+    }),
+  );
 
   ipcMain.handle('refs:add', wrapAsync((input: RefVideoInput) => refs.add(profiles.dir(), input)));
   ipcMain.handle('refs:update', wrap((id: string, patch: { name?: string; notes?: string }) => store.updateRefVideo(String(id), patch ?? {})));
@@ -878,6 +899,9 @@ function registerIpc(): void {
   ipcMain.handle('whisper:status', () => whisper.status());
   ipcMain.handle('whisper:install', () => void whisper.install());
   ipcMain.handle('voice:find', (_e, name: string) => voice.exists(name));
+  ipcMain.handle('webhook:status', () => webhook.status());
+  ipcMain.handle('webhook:save', wrapAsync((input: WebhookInput) => webhook.save(input ?? {})));
+  ipcMain.handle('webhook:test', wrapAsync(() => webhook.test()));
   ipcMain.handle('eleven:status', (_e, refresh?: boolean) => eleven.status(!!refresh));
   ipcMain.handle('eleven:setKey', wrapAsync((key: string) => eleven.setKey(String(key ?? ''))));
   ipcMain.handle('eleven:voices', wrapAsync(() => eleven.voices()));
@@ -923,7 +947,17 @@ function registerIpc(): void {
       notices.add({ id: 'run-died', level: 'error', text: `The scheduled run that started ${when} stopped before it finished${why}.`, fix: 'Its report is on the Autopilot page. "Run once now" there runs it again.', page: 'autopilot' });
     } else {
       notices.clear('run-died');
-      if (r.warnings.length) notices.add({ id: 'run-warn', text: `The run that started ${when} had a problem with the AI app${why}.`, fix: 'Open the AI app once, check it is signed in, then run again from the Autopilot page.', page: 'autopilot' });
+      // Signed out is the usual one, and it has one fix: say exactly that.
+      const signedOut = r.warnings.some((w) => /not logged in|please run \/login/i.test(w));
+      if (signedOut)
+        notices.add({
+          id: 'run-warn',
+          level: 'error',
+          text: `The run that started ${when} stopped at once: the AI app is not signed in on this computer.`,
+          fix: 'Autopilot page: press "Sign in" under Status (Claude Code: a window opens, sign in in the browser), then "Run once now". Being signed in to the Claude desktop app or claude.ai is not enough: the command-line Claude Code that runs use has its own sign-in.',
+          page: 'autopilot',
+        });
+      else if (r.warnings.length) notices.add({ id: 'run-warn', text: `The run that started ${when} had a problem with the AI app${why}.`, fix: 'Open the AI app once, check it is signed in, then run again from the Autopilot page.', page: 'autopilot' });
       else notices.clear('run-warn');
     }
   };
@@ -1119,7 +1153,7 @@ async function bootstrap(): Promise<void> {
 
   // Saved keys and proxy passwords: OS-encrypted, read once here (Electron's async safeStorage).
   await secret.init();
-  await Promise.all([agent.loadKey(), eleven.loadKey()]);
+  await Promise.all([agent.loadKey(), eleven.loadKey(), webhook.load()]);
   proxy.init(log);
   proxyPool.init(log);
   browser.init({ onStatus: (st) => send('browser:status', st), log });
@@ -1145,6 +1179,13 @@ async function bootstrap(): Promise<void> {
     );
   app.on('will-quit', stopDiscordPresence);
   eleven.init({ log: (l, m) => log(l, m) });
+  // The user's Discord webhook: actions as they happen, and a summary when a run ends.
+  webhook.init({
+    log: (l, m) => log(l, m),
+    dev: !app.isPackaged,
+    profile: () => (profiles.list().length > 1 ? (profiles.list().find((p) => p.id === profiles.activeId())?.name ?? '') : ''),
+    report: () => autopilot.newestRun(),
+  });
   // The Chrome extension: accounts that live in the user's own Chrome.
   const resource = (...p: string[]): string => (app.isPackaged ? path.join(process.resourcesPath, 'resources', ...p) : path.join(app.getAppPath(), 'resources', ...p));
   const hostScript = resource('mcp', 'marketo-chrome-host.cjs');
@@ -1215,7 +1256,7 @@ async function bootstrap(): Promise<void> {
       brandSig = b;
       mcpHandle?.refreshManifest();
     }
-    const a = d.igAccounts.map((x) => `${x.id}:${x.handle}:${x.browser ?? ''}:${x.chromeDir ?? ''}:${x.igUserId ?? ''}:${x.youtube?.enabled ? 'yt' : ''}:${x.youtube?.channelId ?? ''}:${x.x?.enabled ? 'x' : ''}:${x.x?.handle ?? ''}:${x.tiktok?.enabled ? 'tt' : ''}:${x.tiktok?.handle ?? ''}:${['facebook', 'threads', 'pinterest'].map((n) => { const p = x[n as 'facebook']; return p?.enabled ? `${n}=${p.handle ?? ''}` : ''; }).join('/')}`).join(',');
+    const a = d.igAccounts.map((x) => `${x.id}:${x.handle}:${x.browser ?? ''}:${x.chromeDir ?? ''}:${x.igUserId ?? ''}:${x.youtube?.enabled ? 'yt' : ''}:${x.youtube?.channelId ?? ''}:${x.x?.enabled ? 'x' : ''}:${x.x?.handle ?? ''}:${x.tiktok?.enabled ? 'tt' : ''}:${x.tiktok?.handle ?? ''}:${['facebook', 'threads', 'pinterest', 'discord'].map((n) => { const p = x[n as 'facebook']; return p?.enabled ? `${n}=${p.handle ?? ''}` : ''; }).join('/')}`).join(',');
     if (a !== acctSig) {
       acctSig = a;
       instance.publish({ chromeDirs: chromeDirsNow() });

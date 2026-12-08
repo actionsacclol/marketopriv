@@ -1876,7 +1876,8 @@ function draw(ctx: Ctx, env: Env): void {
     if (mode === 'box') boxCaption(ctx, L, b.headline, a, h ? 390 : 300);
     else titleCaption(ctx, L, b.headline, a, h ? 370 : 300);
   } else if (mode !== 'off') captions(ctx, env, b, local, big ? 400 : h ? 470 : 430, L.hi);
-  bigWord(ctx, L, b.a, local, big ? 1250 : duo ? 590 : target >= 0 ? 650 : 620);
+  // One figure: the word sits clear of a two-line caption above it and of the head below it.
+  bigWord(ctx, L, b.a, local, big ? 1250 : duo ? 590 : target >= 0 ? 700 : 680);
   fxPost(ctx, b, local);
 }
 

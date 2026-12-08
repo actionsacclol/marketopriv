@@ -4,6 +4,8 @@ import type { Brand, PromoteMode } from '@shared/types';
 import { brandFor, clipsOnly, modeOf, savePromoting } from '../lib/promoteMode';
 import { ClipSources } from '../components/ClipSourcesEditor';
 import { NoAiClips } from '../components/NoAiClips';
+import { GroupSources } from '../components/GroupSources';
+import { WebhookCard } from '../components/WebhookCard';
 import { UsageTierCard } from '../components/AiUsage';
 import { PerformanceCard } from '../components/PerformanceCard';
 import { EditorReadyCard, LongformPlanFields } from '../components/Longform';
@@ -189,6 +191,13 @@ export default function Setup() {
                   {x.help && <p className="mt-1 text-[11px] text-krypt-muted">{x.help}</p>}
                 </div>
               ))}
+              {mode !== 'longform' && (
+                <div>
+                  <label className="label">Your Discord server (optional)</label>
+                  <input className="input" spellCheck={false} placeholder="discord.gg/abc123" value={f.server ?? ''} onChange={(e) => setF((v) => ({ ...v, server: e.target.value }))} />
+                  <p className="mt-1 text-[11px] text-krypt-muted">An invite that never expires. Run a picks, calls or deals group? Add its channels under Your Discord group below and Marketo makes videos from what is posted there. Put the same invite in your Discord account's bio: on Discord your AI never posts it in other servers, and only sends it in a DM someone else started.</p>
+                </div>
+              )}
               <div>
                 <label className="label">Logo (square image, optional)</label>
                 <div className="flex items-center gap-2">
@@ -210,6 +219,16 @@ export default function Setup() {
                 <span className="text-xs text-krypt-muted">You can also just tell your AI about the product; it can fill this in for you.</span>
               </div>
             </Card>
+          </Section>
+
+          {(mode === 'own' || mode === 'krypt') && (
+            <Section title="Your Discord group" description="For a group you run: Marketo turns what is posted in its channels into videos that send people to it.">
+              <GroupSources />
+            </Section>
+          )}
+
+          <Section title="Discord webhook" description="Your AI's actions and a summary of every run, sent to a Discord channel of yours.">
+            <WebhookCard />
           </Section>
 
           <Section title="AI usage" description="How much of your AI plan the scheduled runs take. On a $20 plan like Claude Pro, pick Low: it is made to last the whole month. The Usage page (under AI) shows what runs really used.">
@@ -244,7 +263,7 @@ export default function Setup() {
           </Section>
 
           <Section title="Krypt tools" description={`All ${KRYPT_TOOLS.length} krypt.cc tools are built in: what each does in full, reel angles and what never to claim. Your AI always has them.`}>
-            <p className="mb-3 text-[11px] text-krypt-muted">Each of your accounts follows Krypt once on the platforms it runs ({KRYPT_FOLLOW_LIST}). Marketo does this itself in the account's Chrome tab, during a run or shortly after. Unfollow whenever you like; it is not done again.</p>
+            <p className="mb-3 text-[11px] text-krypt-muted">Each of your accounts follows Krypt once on the platforms it runs ({KRYPT_FOLLOW_LIST}). Marketo does this itself in the account's Chrome tab, during a run or shortly after. Unfollow whenever you like; it is not done again. Every post Marketo makes on Instagram, TikTok and YouTube Shorts ends with #krypt.</p>
             <Card className="flex items-center gap-3">
               <p className="min-w-0 flex-1 text-sm text-white/80">Try: "Make a reel about Krypt Tweaker" in your AI or on the Chat page.</p>
               <GhostButton small onClick={() => go('krypt')}>

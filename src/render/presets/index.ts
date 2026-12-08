@@ -20,5 +20,6 @@ import './diorama';
 import './ps2';
 import './ink';
 import './pixel';
+import './town';
 import './hose';
 import './tv';

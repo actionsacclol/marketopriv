@@ -95,6 +95,8 @@ export interface Reel {
   cover?: ReelCover;
   /** The channel style it was made in (shared/styles.ts; missing = main). */
   style?: string;
+  /** The last moment it may go up (ISO): a pick before its game starts, a deal while its price holds. The hub never posts it after that. */
+  useBy?: string;
   /** A part of a comment vote story. */
   vote?: VoteStory;
   /** Made for a Content Rewards campaign (Campaign id): posted with the ad disclosure and submitted to it. */
@@ -448,6 +450,8 @@ export interface IgAccount {
   facebook?: NetProfile;
   threads?: NetProfile;
   pinterest?: NetProfile;
+  /** Its Discord account (2026-12-07): the servers it is a member of, messages and reactions there, and DMs people start. No reels go up there. */
+  discord?: NetProfile;
   niche?: string;
   /** When it followed each of Krypt's accounts (shared/kryptFollow.ts, keyed by kryptKey: the platform for Krypt's first account there, "site:handle" for the others); done once each. */
   kryptFollowed?: Partial<Record<string, string>>;
@@ -555,6 +559,26 @@ export interface ElevenSettings {
   /** Credits used when today started (for today's share of the budget). */
   day?: { date: string; startUsed: number };
 }
+/** The user's Discord webhook (Setup > Discord webhook) as the window sees it: never the address itself. */
+export interface WebhookStatus {
+  set: boolean;
+  /** The last characters of the saved address, to tell which one it is. */
+  hint: string;
+  /** Send each action as it happens. */
+  actions: boolean;
+  /** Send a summary when an autopilot run ends. */
+  stats: boolean;
+  /** How the last message went. */
+  last?: { at: string; ok: boolean; note: string };
+  /** Discord said the webhook no longer exists: nothing is sent until a new one is saved. */
+  gone: boolean;
+}
+/** What the Setup page saves: an address ('' removes it) and the two switches. */
+export interface WebhookInput {
+  url?: string;
+  actions?: boolean;
+  stats?: boolean;
+}
 export interface ElevenStatus {
   hasKey: boolean;
   tier?: string;
@@ -585,11 +609,11 @@ export interface ElevenTtsResult {
   note?: string;
 }
 
-export type Site = 'instagram' | 'youtube' | 'x' | 'tiktok' | 'facebook' | 'threads' | 'pinterest';
+export type Site = 'instagram' | 'youtube' | 'x' | 'tiktok' | 'facebook' | 'threads' | 'pinterest' | 'discord';
 /** Where the browser tools can open a tab: the platforms, plus contentrewards.com for campaign submissions. */
 export type BrowserSite = Site | 'rewards';
 /** The networks run with their own warm-up next to Instagram. */
-export type Network = 'x' | 'tiktok' | 'facebook' | 'threads' | 'pinterest';
+export type Network = 'x' | 'tiktok' | 'facebook' | 'threads' | 'pinterest' | 'discord';
 /** The platforms whose reel links live in Reel.links. */
 export type LinkSite = 'facebook' | 'threads' | 'pinterest';
 
@@ -682,6 +706,10 @@ export interface Settings {
   kipAdmin?: boolean;
   /** The most comments, replies and messages an account sends into one thread (a post's comments, an X or Threads conversation, a DM chat). The user's number (Accounts page); missing = 2, the recommended one. Keeps the AI out of long back-and-forths, which on X turn into AI accounts replying to each other. */
   perThread?: number;
+  /** Discord pacing: the user's own numbers (missing = the recommended ones, shared/discord.ts). */
+  dcPace?: DcPace;
+  /** Discord careful mode (the user's switch; missing = off): the hub also refuses links outside share channels, product names, "dm me" lines, profit numbers and messages in a server with no rules on record. */
+  dcCareful?: boolean;
   /** Autopilot (Autopilot page): the AI app Windows starts a few times a day to run Marketo. */
   autopilot?: AutopilotSettings;
   /** Sound off everywhere in Marketo: the hub, its browser windows and the Chrome tabs it drives (sidebar button). */
@@ -694,8 +722,12 @@ export interface Settings {
   variety?: Variety;
   /** Voice test (Voices page): ElevenLabs voices ("el:<id>") rotated with the default voice on story reels until each has measured posts on every platform. */
   voiceTest?: string[];
+  /** Set once the saved ElevenLabs voices were moved from the old 1x pace to the faster default. */
+  voicePace?: number;
   /** Only from an earlier build: a profile's proxy is now its own file (proxy.json in the profile's folder). */
   proxy?: ProxySettings;
+  /** How many town stories this install has started (shared/townSeed.ts deals the next story seed from it). */
+  townDealt?: number;
 }
 
 export type ProxyScheme = 'http' | 'https' | 'socks5';
@@ -846,7 +878,7 @@ export interface AutopilotReport {
 export interface AutopilotStatus extends AutopilotSettings {
   /** Windows only for now. */
   supported: boolean;
-  ais: Array<{ id: AutopilotAi; name: string; found: boolean; path?: string; client: string; note?: string; /** Marketo can pick this app's model for the runs. */ picksModel?: boolean; /** It reports the tokens a run used. */ measured?: boolean; /** The token saver works with it. */ saves?: boolean; /** Marketo hands it its tools for each run itself: no Connect needed. */ selfConnects?: boolean }>;
+  ais: Array<{ id: AutopilotAi; name: string; found: boolean; path?: string; client: string; note?: string; /** Claude Code only, when it could be asked: signed in or not ("claude auth status"). */ signedIn?: boolean; /** Marketo can pick this app's model for the runs. */ picksModel?: boolean; /** It reports the tokens a run used. */ measured?: boolean; /** The token saver works with it. */ saves?: boolean; /** Marketo hands it its tools for each run itself: no Connect needed. */ selfConnects?: boolean }>;
   /** What runs and the built-in chat used over the last 30 days, oldest first. */
   usage: RunUsage[];
   task: { registered: boolean; nextRun?: string; lastRun?: string; lastResult?: number; state?: string };
@@ -878,6 +910,8 @@ export interface Brand {
   disclaimer: string;
   /** Square logo image (path) for end cards and product cards. Empty = the Krypt logo. */
   logo: string;
+  /** The brand's own Discord server, as an invite ("discord.gg/abc"). The one invite the hub ever types on Discord. */
+  server?: string;
   /** First-run setup finished. */
   setupDone: boolean;
   /** Krypt creator program (only while the brand is Krypt): where Krypt pays this user, and their referrer address. */
@@ -1040,6 +1074,97 @@ export interface Db {
   campaigns?: Campaign[];
   /** Posts sent (or due) to a Content Rewards campaign, newest first. */
   submissions?: Submission[];
+  /** Discord servers the hub knows about, per account: joins it made, what each server's rules allow, servers that are closed to it. */
+  dcServers?: DcServer[];
+  /** Discord channels the user pulls content from (picks, calls, deals), per account. */
+  dcSources?: DcSource[];
+}
+
+/** One Discord server as an account knows it (shared/discord.ts). */
+export interface DcServer {
+  /** The account's id. */
+  account: string;
+  /** The server's id (the first number in discord.com/channels/<server>/<channel>). "" = a join the hub made whose server it has not seen yet. */
+  guild: string;
+  name?: string;
+  /** When the hub pressed Join (missing = the user joined it themselves, before or by hand). */
+  joinedAt?: string;
+  /** What its rules say, in the AI's short words. No message goes into a server without this. */
+  rules?: string;
+  /** The channel its rules give to members' own work (showcase, self-promo), without the #. */
+  promo?: string;
+  /** Its rules allow a member to name their own product when someone asks for one. */
+  naming?: boolean;
+  /** The channel where members post their own picks, plays, calls or reads (free-plays, member-picks, charts), without the #. */
+  share?: string;
+  /** What the account does in this server, in the user's or the AI's words ("two free props a day in #free-plays"). */
+  plan?: string;
+  /** When a line pointing at the profile or the DMs last went out there. */
+  pointedAt?: string;
+  /** Why the account no longer acts there (left, kicked, banned, a moderator's warning). Never rejoined. */
+  closed?: string;
+  updatedAt: string;
+}
+
+/** What a source channel holds: sports picks, crypto or stock calls, deals, or something else. */
+export type DcKind = 'picks' | 'calls' | 'deals' | 'other';
+/** A source as the Setup page saves it: the channel by its link, read by this account. null puts a number or choice back to the kind's own. */
+export interface DcSourceInput {
+  account: string;
+  link: string;
+  name?: string;
+  kind?: DcKind;
+  fresh?: number | null;
+  free?: 'one' | 'all' | null;
+  use?: string;
+}
+/** A Discord channel content is pulled from: a picks, calls or deals channel the account can read. */
+export interface DcSource {
+  /** The account's id. */
+  account: string;
+  guild: string;
+  channel: string;
+  /** The channel's name ("free-picks") and its server's, as last seen. */
+  name?: string;
+  server?: string;
+  /** What it holds, in a few words ("daily NBA props", "amazon deals"). */
+  what?: string;
+  /** What to do with what is pulled, in the user's words ("a reel of the day's free pick", "a pin per deal"). */
+  use?: string;
+  /** What kind of channel it is (Setup > Your Discord group): it sets how long a post stays usable and how much of it a video shows. */
+  kind?: DcKind;
+  /** Hours a post there stays usable for a video (the user's number; missing = the kind's own, shared/discord.ts DC_KINDS). */
+  fresh?: number;
+  /** How much of a post a video may show: one item (the rest stays in the group) or all of it. Missing = the kind's own. */
+  free?: 'one' | 'all';
+  /** The newest message already handed to the AI (discord_read returns what came after it). */
+  lastId?: string;
+  lastReadAt?: string;
+  updatedAt: string;
+}
+
+/** One message read from a Discord channel (pageScript dcFeed). */
+export interface DcMsg {
+  id: string;
+  who: string;
+  /** When it was posted (ISO), "" when the page did not say. */
+  at: string;
+  text: string;
+  embeds: Array<{ title: string; text: string; fields: string; url: string }>;
+  links: string[];
+  images: string[];
+}
+
+/** Discord pacing the user can set (missing = the recommended number, shared/discord.ts). */
+export interface DcPace {
+  joinGapHours?: number;
+  joinsPerWeek?: number;
+  firstMessageHours?: number;
+  firstReactionHours?: number;
+  leaveHours?: number;
+  rowInChannel?: number;
+  rowInDm?: number;
+  pointerHours?: number;
 }
 
 /** A Content Rewards (contentrewards.com) campaign the user joined. Its reels are made to its rules and their links submitted after posting. */
@@ -1265,6 +1390,7 @@ export interface BrowserStatus {
   facebook?: NetStatus;
   threads?: NetStatus;
   pinterest?: NetStatus;
+  discord?: NetStatus;
 }
 
 /** The Krypt Marketo Chrome extension, as the hub sees it. */
@@ -1492,6 +1618,9 @@ export interface MarketoApi {
     /** Keyword DMs (Grow > Keyword DMs): add or change a rule (id given = change), or delete one. */
     saveKeywordDm(rule: KeywordDmInput): Promise<ActionResult<KeywordDm>>;
     deleteKeywordDm(id: string): Promise<ActionResult>;
+    /** A Discord channel videos are made from (Setup > Your Discord group): add or change one by its channel link, or remove it. */
+    saveDcSource(input: DcSourceInput): Promise<ActionResult<DcSource>>;
+    removeDcSource(account: string, guild: string, channel: string): Promise<ActionResult>;
     /** The reel queue (Create > Next run). */
     /** The user's own channel styles (Styles page). */
     saveStyle(input: StyleInput): Promise<ActionResult>;
@@ -1580,6 +1709,8 @@ export interface MarketoApi {
     /** Force stop: end every run going right now. Autopilot stays on. */
     stop(): Promise<ActionResult<AutopilotStatus>>;
     openFolder(): Promise<void>;
+    /** Opens a terminal window that signs the AI app in (Claude Code). */
+    signIn(ai: AutopilotAi): Promise<ActionResult<AutopilotStatus>>;
   };
   proxy: {
     /** Every profile and its proxy (any window can set any profile's). */
@@ -1678,6 +1809,12 @@ export interface MarketoApi {
     launch(target: string): Promise<ActionResult<string>>;
     /** Save a recording in the output folder; returns its path. */
     save(bytes: Uint8Array, name: string): Promise<ActionResult<string>>;
+  };
+  webhook: {
+    status(): Promise<WebhookStatus>;
+    save(input: WebhookInput): Promise<ActionResult<WebhookStatus>>;
+    /** Send a test message now. */
+    test(): Promise<ActionResult<WebhookStatus>>;
   };
   eleven: {
     status(refresh?: boolean): Promise<ElevenStatus>;

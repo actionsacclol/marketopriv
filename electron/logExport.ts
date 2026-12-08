@@ -85,6 +85,21 @@ export function zip(files: Array<{ name: string; data: Buffer; at?: Date }>): Bu
 // ── What goes in ────────────────────────────────────────────────────────────
 const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/**
+ * run.cmd starts the AI through an encoded PowerShell command, which holds full paths: decoded here, so the user
+ * name in them is blanked like everywhere else (and whoever reads the export can see what was started).
+ */
+export function decodeCommands(text: string): string {
+  return text.replace(/(-EncodedCommand\s+)([A-Za-z0-9+/=]{40,})/g, (all, flag: string, b64: string) => {
+    try {
+      const plain = Buffer.from(b64, 'base64').toString('utf16le');
+      return /[\u0000-\u0008\uFFFD]/.test(plain) ? `${flag}<not readable, left out>` : `${flag}<decoded for this export>\r\n${plain}\r\n<end of the decoded command>`;
+    } catch {
+      return `${flag}<not readable, left out>`;
+    }
+  });
+}
+
 /** Blank out what identifies the user or could open something: emails, their user name in paths, tokens and keys. */
 export function redact(text: string): string {
   const home = os.homedir();
@@ -180,7 +195,7 @@ export function exportLogs(out: string, info: string[]): { file: string; files: 
   if (fs.existsSync(launchd)) add('autopilot/launchd.log', tail(launchd, 1024 * 1024), mtime(launchd));
   for (const f of ['run.cmd', 'run.sh']) {
     const p = path.join(instance.ROOT, 'autopilot', f);
-    if (fs.existsSync(p)) add(`autopilot/${f}`, tail(p, 256 * 1024), mtime(p));
+    if (fs.existsSync(p)) add(`autopilot/${f}`, decodeCommands(tail(p, 256 * 1024) ?? ''), mtime(p));
   }
 
   // The profile list (names, which have autopilot on), not their data.

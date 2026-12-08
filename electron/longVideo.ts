@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { LongVideo } from '../shared/types';
 import * as store from './store';
 import * as eleven from './eleven';
+import { ELEVEN_DEFAULT_SPEED } from '../shared/voice';
 
 // Long videos (YouTube, 5-20 min): the script lives in the hub, section by section; narrate() buys each section's
 // speech from ElevenLabs in the user's default voice and saves it as its own MP3 in the video's folder, so the edit
@@ -19,7 +20,7 @@ export function dirOf(v: LongVideo): string {
 function voiceId(): { id: string; speed: number } {
   const v = store.get().settings.voice;
   if (!v?.voice?.startsWith('el:')) throw new Error('Long videos are narrated with the ElevenLabs voice set as the default on the Voices page, and none is set. Ask the user to pick one there.');
-  return { id: v.voice.slice(3), speed: v.speed || 1 };
+  return { id: v.voice.slice(3), speed: v.speed || ELEVEN_DEFAULT_SPEED };
 }
 
 export interface NarrateResult {

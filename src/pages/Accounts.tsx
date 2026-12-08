@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, ChevronDown, Chrome, CircleCheck, CircleAlert, Eye, Flame, Pencil, Plus, RefreshCw, Star, Trash2, Unlink, Users } from 'lucide-react';
-import type { AccountInput, AccountStatus, BrowserStatus, ChromeStatus, IgAccount, LimitKey, NetProfile, Network, ProfileScan, Session, Site, YtChannelOption } from '@shared/types';
+import { DC_PACE_DEFAULT, DC_PACE_LABEL } from '@shared/discord';
+import type { AccountInput, AccountStatus, BrowserStatus, ChromeStatus, DcPace, IgAccount, LimitKey, NetProfile, Network, ProfileScan, Session, Site, YtChannelOption } from '@shared/types';
 import { DEFAULT_TARGETS, NETWORKS, NETWORK_LABEL, POST_GAP_MIN, SITES, SITE_LABEL, YT_UPLOADS_PER_DAY, cleanLimit, limitKeys, limitLabel, localDate, planFor, quotaLabel, sameHandle, siteOn } from '@shared/warmup';
 import { Card, Empty, GhostButton, Page, PrimaryButton, Toggle } from '../components/ui';
 import { useApp } from '../state/store';
@@ -63,6 +64,8 @@ const NET_HELP: Record<Network, string> = {
   facebook: 'Posts Reels as your Facebook Page through Meta Business Suite (you switch to the Page yourself; Marketo never switches profiles or sends friend requests). Likes, follows and shares are counted; posts, comments and messages follow your approval setting.',
   threads: 'Signed in with your Instagram account. Likes, reposts and follows are counted; threads, replies and unfollows follow your approval setting. A strike on Threads can reach Instagram, so the recommended limits are low; your own numbers go under Daily limits.',
   pinterest: 'Reels go up as video Pins with a searchable title and your link. Saves into your boards and reactions are counted; Pins, comments and messages follow your approval setting.',
+  discord:
+    'A member account in Discord\'s web app, in this Chrome profile. Marketo can pull from channels you name (a picks channel, a calls channel, a deals channel) and turn what is posted there into reels and posts, and it can post for you where you tell it to: a clip link in a campaign\'s submissions channel, a pick, a deal, an update in your own server. It also reads, reacts and answers DMs people start. Tell your AI which server and channel, and what to do with it. It never messages people first, never sends friend requests and never joins voice; scam lines are always refused. Discord\'s rules do not allow automating a user account: an account can be disabled for it, so use one you can afford to lose. Before turning it on: verify the account\'s email and phone and join your servers yourself. A proxy or VPN makes checks more likely here. Sign in at discord.com in this Chrome profile, then press Open once so Marketo sees it.',
 };
 
 /** One network's part of the account form (X, TikTok, Facebook, Threads, Pinterest). */
@@ -94,15 +97,17 @@ function NetSettings({ f, set, n, more, pages }: { f: AccountInput; set: <K exte
                   ))}
                 </select>
               ) : (
-                <input className={cls('input', n !== 'facebook' && 'font-mono')} placeholder={n === 'facebook' ? 'Your Page' : n === 'threads' ? 'Same as Instagram' : 'Same as Instagram, or @handle'} value={p.handle ?? ''} onChange={(e) => put({ ...p, handle: e.target.value || undefined })} />
+                <input className={cls('input', n !== 'facebook' && 'font-mono')} placeholder={n === 'facebook' ? 'Your Page' : n === 'threads' ? 'Same as Instagram' : n === 'discord' ? 'Read from Discord when it opens' : 'Same as Instagram, or @handle'} value={p.handle ?? ''} onChange={(e) => put({ ...p, handle: e.target.value || undefined })} />
               )}
             </div>
             {more && (
               <>
-                <div>
-                  <label className="label">{L} warm-up day 1</label>
-                  <input type="date" className="input font-mono text-xs" value={p.warmupStart ?? ''} onChange={(e) => put({ ...p, warmupStart: e.target.value })} />
-                </div>
+                {n !== 'discord' && (
+                  <div>
+                    <label className="label">{L} warm-up day 1</label>
+                    <input type="date" className="input font-mono text-xs" value={p.warmupStart ?? ''} onChange={(e) => put({ ...p, warmupStart: e.target.value })} />
+                  </div>
+                )}
                 <div className="col-span-2">
                   <Toggle on={!!p.watchOnly} onChange={(v) => put({ ...p, watchOnly: v })} label={`Watch only on ${L}`} />
                 </div>
@@ -157,7 +162,7 @@ function FromChrome({ f, setF, open, setOpen, onScan }: { f: AccountInput; setF:
     if (!r.ok || !r.data) return setErr(r.message ?? 'Could not read the Chrome profile.');
     setScan(r.data);
     onScan(r.data);
-    setPicked(new Set(SITES.filter((s) => r.data!.sites[s]?.signedIn)));
+    setPicked(new Set(SITES.filter((s) => s !== 'discord' && r.data!.sites[s]?.signedIn)));
   };
 
   const use = (): void => {
@@ -551,6 +556,7 @@ function Editor({ account, onDone }: { account: IgAccount | null; onDone: () => 
       <NetSettings f={f} set={set} n="facebook" more={more} pages={scan?.sites.facebook?.pages} />
       <NetSettings f={f} set={set} n="threads" more={more} />
       <NetSettings f={f} set={set} n="pinterest" more={more} />
+      <NetSettings f={f} set={set} n="discord" more={more} />
       <button onClick={() => setMore((v) => !v)} className="flex w-full items-center gap-2 border-t border-white/5 pt-3 text-left text-xs font-semibold text-white/80 hover:text-white">
         <ChevronDown className={cls('h-3.5 w-3.5 shrink-0 transition', more && 'rotate-180')} /> <span className="shrink-0 whitespace-nowrap">More settings</span>
         <span className="min-w-0 truncate font-normal text-krypt-muted">limits, dates, notes</span>
@@ -831,6 +837,7 @@ export default function Accounts() {
               Deletes, blocks, reports and account settings always ask.
             </p>
             <PerThread />
+            <DiscordRules />
           </Card>
           <Card className="space-y-2 text-sm text-white/80">
             <div className="text-sm font-semibold text-white">How accounts work here</div>
@@ -870,6 +877,43 @@ function PerThread() {
         <p className="text-xs text-krypt-muted">The most comments, replies or DMs an account sends into one post, X or Threads conversation, or chat. Then the AI moves on. Recommended 2.</p>
       </div>
       <input type="number" min={1} className={cls('input w-20 font-mono text-sm', cur !== undefined && cur > 2 && 'border-amber-400/40')} placeholder="2" value={cur ?? ''} onChange={(e) => set(e.target.value)} />
+    </div>
+  );
+}
+
+/** Discord, once an account uses it: careful mode (settings.dcCareful) and the pacing numbers (settings.dcPace). */
+function DiscordRules() {
+  const db = useApp((s) => s.db);
+  if (!db || !db.igAccounts.some((a) => a.discord?.enabled)) return null;
+  const pace: DcPace = db.settings.dcPace ?? {};
+  const careful = !!db.settings.dcCareful;
+  const setPace = (k: keyof DcPace, raw: string): void => {
+    const n = Math.floor(Number(raw));
+    const min = k === 'rowInChannel' || k === 'rowInDm' ? 1 : 0;
+    if (raw.trim() && (!Number.isFinite(n) || n < min)) return;
+    const next: DcPace = { ...pace };
+    if (raw.trim()) next[k] = n;
+    else delete next[k];
+    void window.marketo.db.updateSettings({ dcPace: next });
+  };
+  return (
+    <div className="space-y-2 border-t border-white/10 pt-3">
+      <Toggle on={careful} onChange={(v) => void window.marketo.db.updateSettings({ dcCareful: v })} label="Careful mode on Discord" />
+      <p className="text-xs text-krypt-muted">
+        {careful
+          ? 'On: Marketo also refuses links outside the channels you set for posting, product names where a server\'s rules do not allow them, "dm me" lines, profit numbers, and messages in a server whose rules it has not read. For an account that must not get banned from other people\'s servers.'
+          : 'Off: on Discord your AI does what you tell it. Marketo only refuses scam lines (guarantees, "cant lose", wallet or seed phrase asks), mass pings, messaging people first and friend requests.'}{' '}
+        Discord does not allow automated accounts at all, so use one you can afford to lose.
+      </p>
+      <div className="grid grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-2">
+        {(Object.keys(DC_PACE_LABEL) as Array<keyof DcPace>).map((k) => (
+          <label key={k} className="flex items-center gap-2 text-xs text-krypt-muted">
+            <input type="number" min={0} className="input w-16 shrink-0 font-mono text-sm" placeholder={String(DC_PACE_DEFAULT[k])} value={pace[k] ?? ''} onChange={(e) => setPace(k, e.target.value)} />
+            <span>{DC_PACE_LABEL[k]}</span>
+          </label>
+        ))}
+      </div>
+      <p className="text-xs text-krypt-muted">Discord pacing, your numbers. Empty uses the recommended one shown in grey; lower acts faster and makes a flag more likely.</p>
     </div>
   );
 }

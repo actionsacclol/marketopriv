@@ -82,7 +82,7 @@ export function ElevenCard() {
 
   const current = db.settings.voice?.voice ?? '';
   const useVoice = async (id: string): Promise<void> => {
-    const r = await window.marketo.db.updateSettings({ voice: cleanTune({ voice: `el:${id}`, speed: 1 }) });
+    const r = await window.marketo.db.updateSettings({ voice: cleanTune({ voice: `el:${id}` }) });
     if (!r.ok) return toast('error', r.message ?? 'Could not save.');
     toast('ok', 'New story reels will be rendered with this voice. Previews stay silent until you render, so nothing is spent before that.');
   };

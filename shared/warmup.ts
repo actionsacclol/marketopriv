@@ -141,10 +141,15 @@ export const QUOTA_KEYS: Array<keyof Quota> = ['minutes', 'likes', 'saves', 'fol
 export const X_QUOTA_KEYS: Array<keyof Quota> = ['minutes', 'likes', 'reposts', 'follows', 'comments', 'messages', 'posts'];
 /** Facebook: shares are counted as reposts; saving a post is private and not counted. */
 export const FB_QUOTA_KEYS: Array<keyof Quota> = ['minutes', 'likes', 'reposts', 'follows', 'comments', 'messages', 'posts'];
-export const quotaKeys = (site: Site): Array<keyof Quota> => (site === 'x' || site === 'threads' ? X_QUOTA_KEYS : site === 'facebook' ? FB_QUOTA_KEYS : QUOTA_KEYS);
+/** Discord: reactions are likes, joining a server is a follow, a message in a server is a comment, a DM reply is a message. Nothing is posted or saved there. */
+export const DC_QUOTA_KEYS: Array<keyof Quota> = ['minutes', 'likes', 'follows', 'comments', 'messages'];
+export const quotaKeys = (site: Site): Array<keyof Quota> => (site === 'x' || site === 'threads' ? X_QUOTA_KEYS : site === 'facebook' ? FB_QUOTA_KEYS : site === 'discord' ? DC_QUOTA_KEYS : QUOTA_KEYS);
 /** How a quota key reads on a network (X and Threads call comments replies; TikTok calls saves favorites; Pinterest likes are reactions). */
+const DC_LABEL: Partial<Record<keyof Quota, string>> = { likes: 'reactions', follows: 'server joins', comments: 'server messages', messages: 'DM replies' };
 export const quotaLabel = (k: keyof Quota, site: Site): string =>
-  (site === 'x' || site === 'threads') && k === 'comments'
+  site === 'discord'
+    ? DC_LABEL[k] ?? k
+    : (site === 'x' || site === 'threads') && k === 'comments'
     ? 'replies'
     : site === 'tiktok' && k === 'saves'
       ? 'favorites'
@@ -154,14 +159,16 @@ export const quotaLabel = (k: keyof Quota, site: Site): string =>
           ? 'shares'
           : k;
 
-export const NETWORKS: Network[] = ['x', 'tiktok', 'facebook', 'threads', 'pinterest'];
-export const NETWORK_LABEL: Record<Network, string> = { x: 'X', tiktok: 'TikTok', facebook: 'Facebook', threads: 'Threads', pinterest: 'Pinterest' };
+export const NETWORKS: Network[] = ['x', 'tiktok', 'facebook', 'threads', 'pinterest', 'discord'];
+export const NETWORK_LABEL: Record<Network, string> = { x: 'X', tiktok: 'TikTok', facebook: 'Facebook', threads: 'Threads', pinterest: 'Pinterest', discord: 'Discord' };
 export const isNetwork = (s: Site): s is Network => s !== 'instagram' && s !== 'youtube';
 /** The account's settings on one of those networks. */
 export const netOf = (a: IgAccount, n: Network): NetProfile | undefined => a[n];
 
 /** Every platform, in the order the hub lists them. */
-export const SITES: Site[] = ['instagram', 'youtube', 'x', 'tiktok', 'facebook', 'threads', 'pinterest'];
+export const SITES: Site[] = ['instagram', 'youtube', 'x', 'tiktok', 'facebook', 'threads', 'pinterest', 'discord'];
+/** Platforms where reels and Shorts go up (Discord is conversation only: no post target, no post gap, no reel link). */
+export const postsTo = (site: Site): boolean => site !== 'discord';
 /** Is the platform turned on for the account: Instagram unless switched off, the others once switched on. */
 export const siteOn = (a: IgAccount, site: Site): boolean => (site === 'instagram' ? a.instagram !== false : site === 'youtube' ? !!a.youtube?.enabled : !!netOf(a, site)?.enabled);
 /** The platforms the account runs on. */
@@ -209,6 +216,14 @@ export const PIN_PHASES: Phase[] = [
   { id: 'active', name: 'Active', from: 15, to: Infinity, quota: { minutes: 30, likes: 20, saves: 20, follows: 10, comments: 3, posts: 5, reposts: 0, messages: 5 }, tasks: ['Pin daily, fresh designs only', 'Record follower stats'] },
 ];
 
+// Discord (2026-12-07). No warm-up phase (user, 2026-12-07: "no need for warmup phase on discord"): one steady
+// phase from the first day. The daily numbers are recommended ones the user can change like any limit; what keeps a
+// session human is the pacing (shared/discord.ts) and real, human-speed input, not a ramp.
+// likes = reactions, follows = servers joined, comments = messages in servers, messages = replies in DMs people started.
+export const DC_PHASES: Phase[] = [
+  { id: 'active', name: 'Steady', from: 1, to: Infinity, quota: { minutes: 60, likes: 25, saves: 0, follows: 1, comments: 30, posts: 0, reposts: 0, messages: 8 }, tasks: ['Pull from the channels the user named as sources (discord_read)', 'Post where the user\'s plan for a server says', 'Answer DMs people started; check Message Requests'] },
+];
+
 export const X_PHASES: Phase[] = [
   // One week to the first posts (research 2026-11-20): read 3 days, first replies day 4, first post day 5, then a 10-day ramp.
   { id: 'lurk', name: 'Lurk', from: 1, to: 3, quota: { minutes: 20, likes: 10, saves: 0, follows: 5, comments: 0, posts: 0, reposts: 0, messages: 0 }, tasks: ['Read the niche feed and search; like only what fits', 'Profile photo, banner and bio (no link yet)', 'No posts, replies or DMs yet'] },
@@ -219,13 +234,13 @@ export const X_PHASES: Phase[] = [
 
 // ── The user's own limits ──────────────────────────────────────────────────
 /** Recommended minutes between two posts on the same platform. Back-to-back uploads look automated and split the first post's reach. */
-export const POST_GAP_MIN: Record<Site, number> = { instagram: 120, youtube: 120, x: 90, tiktok: 120, facebook: 120, threads: 120, pinterest: 120 };
+export const POST_GAP_MIN: Record<Site, number> = { instagram: 120, youtube: 120, x: 90, tiktok: 120, facebook: 120, threads: 120, pinterest: 120, discord: 0 };
 /** Recommended Shorts per channel per day (YouTube's own limit is far higher; this keeps a new channel looking normal). */
 export const YT_UPLOADS_PER_DAY = 3;
 
 /** The limits the user can set on a platform, in the order the hub lists them (YouTube only posts). */
-export const limitKeys = (site: Site): LimitKey[] => (site === 'youtube' ? ['posts', 'gap'] : [...quotaKeys(site), 'gap']);
-export const limitLabel = (k: LimitKey, site: Site): string => (k === 'gap' ? 'minutes between posts' : k === 'minutes' ? 'minutes of scrolling' : quotaLabel(k, site));
+export const limitKeys = (site: Site): LimitKey[] => (site === 'youtube' ? ['posts', 'gap'] : site === 'discord' ? [...quotaKeys(site)] : [...quotaKeys(site), 'gap']);
+export const limitLabel = (k: LimitKey, site: Site): string => (k === 'gap' ? 'minutes between posts' : k === 'minutes' ? (site === 'discord' ? 'minutes on Discord' : 'minutes of scrolling') : quotaLabel(k, site));
 
 /** A limit as typed or sent: a whole number from 0 up, or undefined for "the recommended one". */
 export const cleanLimit = (v: unknown): number | undefined => {
@@ -293,7 +308,10 @@ export interface WarmupPlan {
 export const POST_MINUTES = 8;
 
 /** The warm-up ladder a platform runs on (Instagram's for Instagram and YouTube). */
-export const phasesFor = (site: Site): Phase[] => (site === 'x' ? X_PHASES : site === 'tiktok' ? TT_PHASES : site === 'facebook' ? FB_PHASES : site === 'threads' ? TH_PHASES : site === 'pinterest' ? PIN_PHASES : PHASES);
+export const phasesFor = (site: Site): Phase[] => (site === 'x' ? X_PHASES : site === 'tiktok' ? TT_PHASES : site === 'facebook' ? FB_PHASES : site === 'threads' ? TH_PHASES : site === 'pinterest' ? PIN_PHASES : site === 'discord' ? DC_PHASES : PHASES);
+
+/** The platform ramps up over its first weeks (Discord does not: one steady phase from day one). */
+export const hasWarmup = (site: Site): boolean => phasesFor(site).length > 1;
 
 /** Watch-only on that platform (Instagram's own switch, or the network's). */
 export const watchOnlyOn = (a: IgAccount, site: Site): boolean => (isNetwork(site) ? !!netOf(a, site)?.watchOnly : !!a.watchOnly);
@@ -332,7 +350,7 @@ export function warmupPrompt(a: IgAccount, plan: WarmupPlan, site: Site = 'insta
   const allowed = quotaKeys(site).filter((k) => k !== 'minutes' && k !== 'posts' && k !== 'messages' && phase.quota[k] > 0);
   return [
     `Warm up ${a.handle} on ${where} for about ${Math.max(10, Math.round(left.minutes))} minutes using Krypt Marketo's browser tools.`,
-    `It's ${where} warm-up day ${day} (${phase.name} phase). Call get_warmup_plan for ${a.handle} first, then ${open}.`,
+    hasWarmup(site) ? `It's ${where} warm-up day ${day} (${phase.name} phase). Call get_warmup_plan for ${a.handle} first, then ${open}.` : `Call get_warmup_plan for ${a.handle} first (today's numbers on ${where}), then ${open}.`,
     watchOnlyOn(a, site) ? `The account is watch-only on ${where} right now: scroll and watch, nothing else.` : `Left today: ${allowed.map((k) => `${Math.round(left[k])} ${quotaLabel(k, site)}`).join(', ')}. The browser enforces these.`,
     a.niche ? `Niche: ${a.niche}.` : '',
     "Don't like everything and vary the pace. Comments wait for my approval in the hub. When done, log_session with the niche and a note on what the feed showed.",
@@ -347,8 +365,8 @@ export const ytUploadsToday = (a: Pick<IgAccount, 'youtube'>, today = localDate(
 
 // ── Daily posting targets ───────────────────────────────────────────────────
 /** Posts a day the AI aims for when the user has not set one (the user's plan: 1 reel, 2 Shorts, X up to its limit, 1 TikTok). */
-export const DEFAULT_TARGETS: Record<Site, number> = { instagram: 1, youtube: 2, x: 4, tiktok: 1, facebook: 1, threads: 2, pinterest: 2 };
-export const SITE_LABEL: Record<Site, string> = { instagram: 'Instagram', youtube: 'YouTube Shorts', x: 'X', tiktok: 'TikTok', facebook: 'Facebook', threads: 'Threads', pinterest: 'Pinterest' };
+export const DEFAULT_TARGETS: Record<Site, number> = { instagram: 1, youtube: 2, x: 4, tiktok: 1, facebook: 1, threads: 2, pinterest: 2, discord: 0 };
+export const SITE_LABEL: Record<Site, string> = { instagram: 'Instagram', youtube: 'YouTube Shorts', x: 'X', tiktok: 'TikTok', facebook: 'Facebook', threads: 'Threads', pinterest: 'Pinterest', discord: 'Discord' };
 /** A reel's link and date on a platform, if it went up there. */
 export const linkOn = (r: Reel, site: Site): { url: string; at?: string } | null => {
   const pair = (url?: string, at?: string): { url: string; at?: string } | null => (url ? { url, at } : null);
@@ -356,6 +374,7 @@ export const linkOn = (r: Reel, site: Site): { url: string; at?: string } | null
   if (site === 'youtube') return pair(r.shortsUrl, r.shortsPostedAt);
   if (site === 'x') return pair(r.xUrl, r.xPostedAt);
   if (site === 'tiktok') return pair(r.tiktokUrl, r.tiktokPostedAt);
+  if (site === 'discord') return null;
   return r.links?.[site] ?? null;
 };
 /** The fields that record a reel going up on a platform. */
@@ -368,7 +387,9 @@ export const linkPatch = (r: Reel, site: Site, url: string, at: string): Partial
         ? { xUrl: url, xPostedAt: at }
         : site === 'tiktok'
           ? { tiktokUrl: url, tiktokPostedAt: at }
-          : { links: { ...(r.links ?? {}), [site]: { url, at } } };
+          : site === 'discord'
+            ? {}
+            : { links: { ...(r.links ?? {}), [site]: { url, at } } };
 
 /** When a reel went up on a platform (mark_posted), if it did. */
 export const postedAtOn = (r: Reel, site: Site): string | undefined => linkOn(r, site)?.at;

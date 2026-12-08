@@ -127,7 +127,7 @@ function panel(ctx: Ctx, env: Env, value: string, local: number, hi: string): vo
 }
 
 /** A chat or thought bubble over a head (it takes the name tag's place while it shows). */
-function bubble(ctx: Ctx, text: string, head: BloxHead, think: boolean, local: number, minY: number): void {
+export function bubble(ctx: Ctx, text: string, head: BloxHead, think: boolean, local: number, minY: number): void {
   const a = easeBack(prog(local, 0.08, 0.3));
   const s = text.replace(/\*/g, '').trim() || (think ? '...' : '');
   if (a <= 0 || !s) return;
@@ -175,7 +175,7 @@ function bubble(ctx: Ctx, text: string, head: BloxHead, think: boolean, local: n
 }
 
 /** A big ? or ! (or a row of z's) popping over a head. */
-function mark(ctx: Ctx, glyph: string, head: BloxHead, local: number, t: number, hi: string): void {
+export function mark(ctx: Ctx, glyph: string, head: BloxHead, local: number, t: number, hi: string): void {
   const size = Math.max(130, Math.min(220, head.r * H * 1.3));
   const x = head.x * W + head.r * H * 0.9;
   const y = head.top * H - size * 0.25;
@@ -272,7 +272,7 @@ function burst(ctx: Ctx, head: BloxHead, local: number, hi: string): void {
   }
 }
 
-function bigWord(ctx: Ctx, text: string, local: number, y: number, hi: string): void {
+export function bigWord(ctx: Ctx, text: string, local: number, y: number, hi: string): void {
   const s = text.replace(/\*/g, '').trim();
   if (!s) return;
   const p = prog(local, LABEL_AT, 0.3);

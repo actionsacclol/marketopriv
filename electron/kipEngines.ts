@@ -108,7 +108,7 @@ const claude: KipEngine = {
   name: 'Claude Code',
   bins: ['claude'],
   takesModel: true,
-  signIn: 'Open a terminal and run "claude" once to sign in, then ask again.',
+  signIn: 'Claude Code is not signed in on this computer: Autopilot page > "Sign in to Claude Code" (or open a terminal, type "claude", press Enter, then type /login), then ask again. Being signed in to the Claude desktop app or claude.ai is not enough.',
   launch(i) {
     const cfg = `${i.dir}/tools.mcp.json`;
     const allowed = [...Object.keys(i.servers).map((n) => `mcp__${n}`), 'WebSearch', 'WebFetch'].join(',');

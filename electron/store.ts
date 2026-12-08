@@ -14,7 +14,7 @@ import { formatById } from '../shared/formats';
 import { hookLine } from '../shared/score';
 import { BRIEF_MAX_CHARS, topicKeyOf, trainingOf } from '../shared/training';
 import { cleanLimits, forgetDayIndex, linkPatch, localDate, normalizeHandle, sameHandle } from '../shared/warmup';
-import { cleanTune, isEleven, tuneToFields, voiceId, type SavedVoice, type VoiceTune } from '../shared/voice';
+import { ELEVEN_DEFAULT_SPEED, cleanTune, isEleven, tuneToFields, voiceId, type SavedVoice, type VoiceTune } from '../shared/voice';
 import { cleanSayAs, setSayAs } from '../shared/pronounce';
 import { cleanAutoClips } from '../shared/autoClips';
 import { EMPTY_BRAND, KRYPT_BRAND, cleanInvite, creatorProblem } from '../shared/brand';
@@ -83,6 +83,14 @@ function load(raw: Partial<Db>): void {
     db.igAccounts = db.igAccounts.filter(isObj).map((a: IgAccount) => ({ ...a, browser: 'chrome' as const }));
     // Reels posted before the post log existed go into it.
     if (!raw.posts) db.posts = mergePosts([], db.reels.flatMap((r) => reelPosts(r, db.settings.handle)), () => newId('post'), now()).list;
+    // ElevenLabs narration starts 15% faster now: the default voice and saved voices still at the old 1x move once.
+    // A pace the user set themselves (anything but 1) is left alone; reels already made keep theirs.
+    if (!(isObj(raw.settings) && (raw.settings as Settings).voicePace)) {
+      const faster = <T extends { voice: string; speed: number }>(t: T): T => (isEleven(String(t?.voice ?? '')) && t.speed === 1 ? { ...t, speed: ELEVEN_DEFAULT_SPEED } : t);
+      if (isObj(db.settings.voice)) db.settings.voice = faster(db.settings.voice);
+      db.voices = db.voices.map((v) => (isObj(v) ? faster(v) : v));
+      db.settings.voicePace = ELEVEN_DEFAULT_SPEED;
+    }
     // A recording left open by a crash or quit is closed as it stands.
     for (const x of db.sessions) if (x?.live) delete x.live;
   } catch (e) {
@@ -543,6 +551,7 @@ export function markPosted(id: string, site: Site, url: string, at: string, by: 
   const { reel } = updateReel(id, { status: 'posted', postedBy: by, ...linkPatch(r0, site, url, at), ...extra });
   logPosts([{ site, handle: by, url, postedAt: at, title: reel.title, kind, reelId: reel.id, source: 'marketo' }]);
   const submission = commit((d) => queueSubmission(d, reel, site, url, at, by));
+  tell({ kind: 'posted', handle: by, site, url, title: reel.title });
   return { reel, submission };
 }
 
@@ -826,6 +835,7 @@ export function markRendered(id: string, renderPath: string, seconds: number): R
   commit((d) => {
     d.reels = d.reels.map((x) => (x.id === id ? next : x));
   });
+  tell({ kind: 'rendered', handle: '', title: next.title });
   return next;
 }
 
@@ -887,6 +897,119 @@ export function archiveActivity(days: number): number {
     }
   });
   return old.length;
+}
+
+// ── Discord servers ────────────────────────────────────────────────────────
+const DC_PENDING_MS = 30 * 60_000;
+export const dcServers = (account: string): DcServer[] => (db.dcServers ?? []).filter((s) => s.account === account);
+export const dcServer = (account: string, guild: string): DcServer | undefined => (guild ? (db.dcServers ?? []).find((s) => s.account === account && s.guild === guild) : undefined);
+/** When the hub joined servers for this account, newest first (a join whose server it never saw still counts). */
+export const dcJoins = (account: string): number[] =>
+  dcServers(account)
+    .map((s) => Date.parse(s.joinedAt ?? ''))
+    .filter(Number.isFinite)
+    .sort((x, y) => y - x);
+/** The hub pressed Join: kept at once (the pacing counts it), its server filled in when the account lands there. */
+export function noteDcJoin(account: string): void {
+  commit((d) => {
+    d.dcServers = [{ account, guild: '', joinedAt: now(), updatedAt: now() }, ...(d.dcServers ?? [])];
+  });
+}
+/** The account is in this server now: a join made in the last half hour that has no server yet is this one. */
+export function seenDcServer(account: string, guild: string, name?: string): void {
+  if (!guild || dcServer(account, guild)) return;
+  const open = (db.dcServers ?? []).find((s) => s.account === account && !s.guild && Date.now() - Date.parse(s.joinedAt ?? '') < DC_PENDING_MS);
+  if (!open) return;
+  commit((d) => {
+    d.dcServers = (d.dcServers ?? []).map((s) => (s === open ? { ...s, guild, ...(name ? { name } : {}), updatedAt: now() } : s));
+  });
+}
+/** Save what is known about a server (rules, promo and share channels, naming, the plan, closed). Only the keys given change; "" clears one. */
+export function saveDcServer(account: string, guild: string, patch: Partial<Pick<DcServer, 'name' | 'rules' | 'promo' | 'naming' | 'share' | 'plan' | 'pointedAt' | 'closed'>>): DcServer {
+  if (!/^\d{5,}$/.test(guild)) throw new Error('A Discord server is named by its id: the first number in discord.com/channels/<server>/<channel>.');
+  return commit((d) => {
+    const prev = (d.dcServers ?? []).find((s) => s.account === account && s.guild === guild);
+    const next: DcServer = { ...(prev ?? { account, guild }), updatedAt: now() } as DcServer;
+    for (const [k, v] of Object.entries(patch) as Array<[keyof typeof patch, string | boolean | undefined]>) {
+      if (v === undefined) continue;
+      if (v === '' || v === false) delete next[k];
+      else (next as unknown as Record<string, unknown>)[k] = typeof v === 'string' ? v.trim().slice(0, k === 'rules' ? 600 : k === 'plan' ? 400 : 120) : v;
+    }
+    d.dcServers = prev ? (d.dcServers ?? []).map((s) => (s === prev ? next : s)) : [next, ...(d.dcServers ?? [])];
+    return next;
+  });
+}
+export const dcPace = (): Required<DcPace> => dcPaceOf(db.settings.dcPace);
+/** Careful mode on Discord (the user's switch, off unless they turn it on). */
+export const dcCareful = (): boolean => !!db.settings.dcCareful;
+
+// ── Discord sources (channels content is pulled from) ──────────────────────
+export const dcSources = (account: string): DcSource[] => (db.dcSources ?? []).filter((s) => s.account === account);
+/** The server and channel ids in a discord.com/channels/<server>/<channel> link, or null. */
+export const dcChannelOf = (link: string): { guild: string; channel: string } | null => {
+  const m = /channels\/(\d{5,})\/(\d{3,})/.exec(link);
+  return m ? { guild: m[1], channel: m[2] } : null;
+};
+/** A saved source by its channel link, or by words only one source's name, server or note holds. */
+export function findDcSource(account: string, what: string): DcSource | undefined {
+  const ids = dcChannelOf(what);
+  const all = dcSources(account);
+  if (ids) return all.find((s) => s.guild === ids.guild && s.channel === ids.channel);
+  const w = what.trim().toLowerCase().replace(/^#/, '');
+  if (!w) return undefined;
+  const exact = all.filter((s) => (s.name ?? '').toLowerCase() === w);
+  if (exact.length === 1) return exact[0];
+  const hits = all.filter((s) => `${s.name ?? ''} ${s.server ?? ''} ${s.what ?? ''}`.toLowerCase().includes(w));
+  return hits.length === 1 ? hits[0] : undefined;
+}
+/** Add a source or change one. Only the keys given change; "" clears one. */
+export function saveDcSource(
+  account: string,
+  guild: string,
+  channel: string,
+  input: Partial<Pick<DcSource, 'name' | 'server' | 'what' | 'use' | 'lastId' | 'lastReadAt'>> & { kind?: DcKind | ''; fresh?: number | null; free?: 'one' | 'all' | '' | null },
+): DcSource {
+  const { kind, fresh, free, ...patch } = input;
+  return commit((d) => {
+    const prev = (d.dcSources ?? []).find((s) => s.account === account && s.guild === guild && s.channel === channel);
+    const next: DcSource = { ...(prev ?? { account, guild, channel }), updatedAt: now() } as DcSource;
+    // The kind, and the two things it starts off: hours a post stays usable, how much of a post a video shows. Empty = the kind's own.
+    if (kind !== undefined) {
+      if (kind && kind in DC_KINDS) next.kind = kind;
+      else delete next.kind;
+    }
+    if (fresh !== undefined) {
+      if (fresh && fresh > 0) next.fresh = Math.min(720, Math.round(fresh * 10) / 10);
+      else delete next.fresh;
+    }
+    if (free !== undefined) {
+      if (free === 'one' || free === 'all') next.free = free;
+      else delete next.free;
+    }
+    for (const [k, v] of Object.entries(patch) as Array<[keyof typeof patch, string | undefined]>) {
+      if (v === undefined) continue;
+      if (v === '') delete next[k];
+      else next[k] = v.trim().slice(0, k === 'use' || k === 'what' ? 400 : 120);
+    }
+    d.dcSources = prev ? (d.dcSources ?? []).map((s) => (s === prev ? next : s)) : [...(d.dcSources ?? []), next];
+    return next;
+  });
+}
+export function removeDcSource(account: string, guild: string, channel: string): boolean {
+  const had = (db.dcSources ?? []).some((s) => s.account === account && s.guild === guild && s.channel === channel);
+  if (had)
+    commit((d) => {
+      d.dcSources = (d.dcSources ?? []).filter((s) => !(s.account === account && s.guild === guild && s.channel === channel));
+    });
+  return had;
+}
+/** A server on record by its id, a channels link, or its saved name (the only one whose name holds the words). */
+export function findDcServer(account: string, what: string): DcServer | undefined {
+  const w = what.trim();
+  const id = /channels\/(\d{5,})/.exec(w)?.[1] ?? (/^\d{5,}$/.test(w) ? w : '');
+  if (id) return dcServer(account, id);
+  const hits = dcServers(account).filter((s) => s.guild && (s.name ?? '').toLowerCase().includes(w.toLowerCase()));
+  return w && hits.length === 1 ? hits[0] : undefined;
 }
 
 /** The per-thread cap: the user's number, else the recommended 2. */
@@ -992,6 +1115,30 @@ export function releasePost(handle: string, site: Site, confirmedSince: (t: numb
   return { ok: true, text: '' };
 }
 
+// What the hub did, told to whoever listens (the user's Discord webhook: electron/webhook.ts).
+export interface HubEvent {
+  /** An action on a platform, the Post button pressed, a post recorded with its link, or a reel rendered. */
+  kind: SessionAction | 'post' | 'posted' | 'rendered';
+  handle: string;
+  site?: Site;
+  url?: string;
+  /** The comment or message that was sent. */
+  text?: string;
+  /** Whose post or profile it was. */
+  who?: string;
+  title?: string;
+}
+const eventListeners: Array<(e: HubEvent) => void> = [];
+export const onEvent = (f: (e: HubEvent) => void): void => void eventListeners.push(f);
+function tell(e: HubEvent): void {
+  for (const f of eventListeners)
+    try {
+      f(e);
+    } catch {
+      /* a listener's trouble never stops the action being recorded */
+    }
+}
+
 /** The browser did something on a post. Counted here, so no AI has to be trusted to report it. */
 export function recordAction(handle: string, url: string, action: SessionAction | 'post', meta: { creator?: string; title?: string; note?: string; thread?: string } = {}, site: Site = 'instagram'): Session {
   const s = openLive(handle, site);
@@ -1019,6 +1166,7 @@ export function recordAction(handle: string, url: string, action: SessionAction 
     s.messages = n('message');
     s.watched = s.items.filter((i) => !i.actions.includes('message')).length;
   }
+  tell({ kind: action, handle, site, url, text: meta.note, who: meta.creator });
   if (batchSec > 0 && action !== 'post' && action !== 'comment' && action !== 'message') {
     if (!batchTimer)
       batchTimer = setTimeout(() => {
@@ -1133,6 +1281,8 @@ export function deleteReference(id: string): void {
 // ── Next run (Create > Next run) ───────────────────────────────────────────
 import { cleanMix, savedStyles, setCustomStyles, styleById, stylesOf as stylesOfAccount } from '../shared/styles';
 import type { CustomStyle, StyleInput } from '../shared/types';
+import type { DcKind, DcPace, DcServer, DcSource } from '../shared/types';
+import { DC_KINDS, dcPaceOf } from '../shared/discord';
 import type { ReelCover } from '../shared/types';
 
 export const NEXT_RUN_MAX = 2000;
@@ -1529,7 +1679,7 @@ export function saveAccount(input: AccountInput): IgAccount {
   if (next.clipping) next.clipping = cleanClipping(next.clipping);
   if (next.tone && !['clean', 'edgy', 'raw'].includes(next.tone)) delete next.tone;
   if (next.goals) {
-    const goals = Object.fromEntries(Object.entries(next.goals).filter(([s, g]) => (['instagram', 'youtube', 'x', 'tiktok', 'facebook', 'threads', 'pinterest'] as string[]).includes(s) && (g === 'grow' || g === 'product')));
+    const goals = Object.fromEntries(Object.entries(next.goals).filter(([s, g]) => (['instagram', 'youtube', 'x', 'tiktok', 'facebook', 'threads', 'pinterest', 'discord'] as string[]).includes(s) && (g === 'grow' || g === 'product')));
     if (Object.keys(goals).length) next.goals = goals;
     else delete next.goals;
   }
@@ -1609,8 +1759,15 @@ export function saveBrand(patch: Partial<Brand>): Brand {
       const invite = cleanInvite(patch.creator?.invite ?? '') ?? '';
       clean.creator = wallet || discord || invite ? { wallet, discord, ...(invite ? { invite } : {}) } : undefined;
     }
+    if ('server' in patch) {
+      const raw = (patch.server ?? '').trim();
+      const invite = cleanInvite(raw);
+      if (raw && !invite) throw new Error('That is not a Discord invite link (it looks like discord.gg/abc123). Make one in your server that never expires.');
+      clean.server = invite ?? undefined;
+    }
     d.brand = { ...d.brand, ...clean };
     if (!d.brand.creator) delete d.brand.creator;
+    if (!d.brand.server) delete d.brand.server;
     d.brand.site = d.brand.site.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
     return d.brand;
   });

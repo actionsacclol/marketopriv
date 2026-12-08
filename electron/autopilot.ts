@@ -86,7 +86,7 @@ const taskName = (): string => `Krypt Marketo Autopilot${deps.dev ? ' (dev)' : '
 export const PROMPT = `This is a scheduled, unattended Krypt Marketo run. Nobody is watching: work through today's plan with the marketo tools, then stop.
 
 1. get_overview (its answer begins with the full rules: read them, they are binding), then get_today. The hub keeps this run's time: the "Run clock" line in get_today and under the header of every page answer. Go by it, never guess the time or run a shell command for it, and use the time the run has. get_today is the plan: follow its order (inbox, engagement, posts against today's targets, replies to comments, metrics, stats, log_session). When it opens with instructions from the user for this run, those come first: they decide what this run makes or does, inside the same limits and rules. It ends with the last run's report: don't redo what it did, and pick up what it left.
-2. Research every reel on the web (WebSearch and WebFetch, or your app's own web search), whatever its type (story, list, versus, stats, tool reels too): find a real, current angle (news, on-chain events, launches, trends, what people are asking about this week) and check every number and claim against the source you read. Never invent a story or a number; if you can't source it, pick another angle. (The reddit, greentext, meme and dumb styles are the exception: made-up stories and jokes on purpose, written the way their style rules say, never presented as news or fact. The stickman and blox styles' scenes are made-up too, but every fact, setting and tool in them is real.) Before making a reel: get_performance (its "User feedback" part is the user's own ratings, rules and more / less of: it sets the direction), get_playbook (its notes say which content goes on which platform, if there are any), and list_posts with your idea as the query so you don't repeat a story. Read krypt_tools for any Krypt tool you feature. For a story reel, set its art style (art: flat, cartoon, ps2, 3d) to what get_performance's art style test says for the platform it is mainly for, and give the mascot character beats (shock, think, cheer...) where the line has an emotion. Make it, preview it, render it (square too for X), post it where it fits, and mark_posted each link. X is not a video feed: of its posts each day, at most 1-2 are videos; the others are text posts (a sharp sourced take, a stat with its source, a question, a short thread) and image posts (render_image of a reel's strongest frame).
+2. Research every reel on the web (WebSearch and WebFetch, or your app's own web search), whatever its type (story, list, versus, stats, tool reels too): find a real, current angle (news, on-chain events, launches, trends, what people are asking about this week) and check every number and claim against the source you read. Never invent a story or a number; if you can't source it, pick another angle. (The reddit, greentext, meme, dumb and town styles are the exception: made-up stories and jokes on purpose, written the way their style rules say, never presented as news or fact. The stickman and blox styles' scenes are made-up too, but every fact, setting and tool in them is real.) Before making a reel: get_performance (its "User feedback" part is the user's own ratings, rules and more / less of: it sets the direction), get_playbook (its notes say which content goes on which platform, if there are any), and list_posts with your idea as the query so you don't repeat a story. Read krypt_tools for any Krypt tool you feature. For a story reel, set its art style (art: flat, cartoon, ps2, 3d) to what get_performance's art style test says for the platform it is mainly for, and give the mascot character beats (shock, think, cheer...) where the line has an emotion. Make it, preview it, render it (square too for X), post it where it fits, and mark_posted each link. X is not a video feed: of its posts each day, at most 1-2 are videos; the others are text posts (a sharp sourced take, a stat with its source, a question, a short thread) and image posts (render_image of a reel's strongest frame).
 3. Engagement is half the job, not an extra: on every platform, do the "THIS RUN" engagement goal get_today lists (likes, comments or replies, follows, reposts, saves and favorites, spread through the run between posts). It is a goal to reach, not a ceiling to stay far under: a run that ends with half of it undone on a platform says why in the report. Watch first and like only what you actually watched; follow accounts in the niche that post well. Comments and replies are in the goal (the writing rules are in get_overview); when the hub turns one back as machine-written, rewrite it and send it again: that is not a failed post. Watch one platform at a time, so the videos really play. If a feed or search is off-niche or empty, try the niche's keywords and hashtags, or the accounts it already follows, before giving up. Stay human-paced and under the limits: the recommended ones are ceilings to stay well under, and a limit the user set themselves (get_warmup_plan names those) is a number they want reached. Never change a limit yourself. Post once per platform in a run, unless that platform's get_today line says more for this run: the hub refuses a post that comes sooner than the platform's gap after the last one (2 hours, 90 min on X, or the user's own number), so the next one goes later in the run or in the next run. Spread the platforms through the run (post on one, engage or answer the inbox on another, then post on the next) instead of uploading everywhere in one burst.
 3b. Lines starting ONE-TIME (following Krypt's accounts) and KRYPT VISIT (looking in on them, with likes and sometimes a comment) in get_today or in a browser_open answer are part of every run: do them partway through that platform's engagement (not as the very first action there), before you leave that platform, and never skip them for time. Say in the report what you did there.
 4. Anything only the user can do (a sign-in, a security check or captcha, a passcode, a checkpoint, a "verify it's you", a Page/profile switch, an approval card that is still waiting): do not try to solve it. Skip that platform for this run and put it in the report.
@@ -1495,6 +1495,80 @@ async function rerollIfStale(): Promise<void> {
   }
 }
 
+// ── Is the AI app signed in ───────────────────────────────────────────────────
+// A run of a signed-out Claude Code ends in a second with "Not logged in · Please run /login". The command-line
+// program has its own sign-in: being signed in to the Claude desktop app or claude.ai does not count. So the hub asks
+// it ("claude auth status") and offers a window that signs it in.
+let authSeen: { at: number; bin: string; signedIn: boolean | null } | null = null;
+let authAsking: Promise<boolean | null> | null = null;
+
+/** What "claude auth status" printed: true / false, or null when it says neither (an older Claude Code). */
+export function readAuthStatus(out: string): boolean | null {
+  const m = /"loggedIn"\s*:\s*(true|false)/.exec(out);
+  if (m) return m[1] === 'true';
+  return /not logged in|please run \/login/i.test(out) ? false : null;
+}
+
+async function askClaudeAuth(bin: string): Promise<boolean | null> {
+  const st = await launcher(bin).catch(() => null);
+  if (!st || st.viaCmd) return null;
+  return new Promise((resolve) => {
+    execFile(st.cmd, [...st.pre, 'auth', 'status'], { windowsHide: true, timeout: 15_000, env: { ...process.env, ...(st.env ?? {}) } }, (_err, stdout, stderr) => resolve(readAuthStatus(`${stdout ?? ''}\n${stderr ?? ''}`)));
+  });
+}
+
+/** Signed in or not, as last asked: again after a minute while it is signed out (or unknown), after ten while it is in. */
+async function claudeSignedIn(bin: string): Promise<boolean | null> {
+  const fresh = authSeen && authSeen.bin === bin && Date.now() - authSeen.at < (authSeen.signedIn ? 600_000 : 60_000);
+  if (fresh) return authSeen!.signedIn;
+  authAsking ??= askClaudeAuth(bin)
+    .then((signedIn) => {
+      authSeen = { at: Date.now(), bin, signedIn };
+      return signedIn;
+    })
+    .catch(() => null)
+    .finally(() => {
+      authAsking = null;
+    });
+  // The page never waits long on it: a slow answer shows up at its next refresh.
+  return Promise.race([authAsking, new Promise<boolean | null>((r) => setTimeout(() => r(authSeen?.bin === bin ? authSeen.signedIn : null), 3000))]);
+}
+
+/**
+ * Opens a window that signs Claude Code in ("claude auth login": it opens the browser and waits). A script the system
+ * opens in its own terminal window, so the user sees it and can answer it.
+ */
+export async function signIn(ai: AutopilotAi): Promise<string> {
+  if (ai !== 'claude') throw new Error(`Open ${AIS[ai].name} once and sign in there.`);
+  const bin = await whereAi('claude');
+  if (!bin) throw new Error('Claude Code was not found on this computer (step 1 says how to get it).');
+  fs.mkdirSync(dir(), { recursive: true });
+  authSeen = null;
+  if (MAC) {
+    const file = path.join(dir(), 'sign-in-claude.command');
+    const lines = ['#!/bin/bash', `export PATH=${shq(unixPath(bin))}`, 'echo "Signing in to Claude Code for Krypt Marketo. A browser page opens: sign in there, then come back here."', `${shq(bin)} auth login`, 'echo', 'echo "Done. Close this window, then press Run once now in Krypt Marketo."', ''];
+    fs.writeFileSync(file, lines.join('\n'), { encoding: 'utf8', mode: 0o755 });
+    fs.chmodSync(file, 0o755);
+    return file;
+  }
+  const file = path.join(dir(), 'sign-in-claude.cmd');
+  const lines = [
+    '@echo off',
+    WIN_UTF8,
+    'title Sign in to Claude Code',
+    'echo Signing in to Claude Code for Krypt Marketo.',
+    'echo A browser page opens: sign in there, then come back to this window.',
+    'echo.',
+    `call "${bin.replace(/%/g, '%%')}" auth login`,
+    'echo.',
+    'echo Done. Close this window, then press "Run once now" in Krypt Marketo.',
+    'pause',
+    '',
+  ];
+  fs.writeFileSync(file, lines.join('\r\n'), 'utf8');
+  return file;
+}
+
 type TaskInfo = { registered: boolean; nextRun?: string; lastRun?: string; lastResult?: number; state?: string };
 /** The scheduled task's state as last asked (status() is polled every 15-60 s all day). */
 let taskSeen: { at: number; task: TaskInfo } | null = null;
@@ -1507,7 +1581,9 @@ export async function status(): Promise<AutopilotStatus> {
   const ais = await Promise.all(
     (Object.keys(AIS) as AutopilotAi[]).map(async (id) => {
       const p = await whereAi(id);
-      return { id, name: AIS[id].name, found: !!p, path: p ?? undefined, client: AIS[id].client, note: AIS[id].note, ...(AIS[id].own ? { selfConnects: true } : {}) };
+      // Only the one that is used is asked whether it is signed in (asking starts the program).
+      const signedIn = id === 'claude' && p && s.ai === 'claude' ? await claudeSignedIn(p) : null;
+      return { id, name: AIS[id].name, found: !!p, path: p ?? undefined, client: AIS[id].client, note: AIS[id].note, ...(AIS[id].own ? { selfConnects: true } : {}), ...(signedIn === null ? {} : { signedIn }) };
     }),
   );
   let task: TaskInfo = { registered: false };

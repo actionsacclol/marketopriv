@@ -1,3 +1,4 @@
+import { withKryptTag } from './kryptTag';
 import type { Reel } from './types';
 import { parseClipUrl } from './clipping';
 
@@ -87,6 +88,9 @@ export function shortsText(r: Pick<Reel, 'title' | 'caption' | 'hashtags' | 'fie
   if (title.length > 95) title = `${title.slice(0, 92).replace(/\s+\S*$/, '')}…`;
   const tags = [...new Set((r.hashtags ?? []).map((t) => t.replace(/[^\p{L}\p{N}_]+/gu, '')).filter(Boolean))].slice(0, 6);
   const body = (r.caption ?? '').replace(/[<>]/g, ' ').trim();
-  const description = [body, tags.map((t) => `#${t}`).join(' ')].filter(Boolean).join('\n\n');
+  // Every Short Marketo posts carries #krypt (shared/kryptTag.ts), but for a paid clipping campaign post (#ad first),
+  // which stays as the campaign wrote it.
+  const plain = [body, tags.map((t) => `#${t}`).join(' ')].filter(Boolean).join('\n\n');
+  const description = /^#ad\b/i.test(body) ? plain : withKryptTag(plain);
   return { title, description };
 }

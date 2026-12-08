@@ -142,7 +142,7 @@ function ActivityBars({ sessions }: { sessions: Session[] }) {
 }
 
 // ── Live feed ───────────────────────────────────────────────────────────────
-const SITE_WORD: Record<string, Site> = { instagram: 'instagram', youtube: 'youtube', x: 'x', tiktok: 'tiktok', facebook: 'facebook', threads: 'threads', pinterest: 'pinterest' };
+const SITE_WORD: Record<string, Site> = { instagram: 'instagram', youtube: 'youtube', x: 'x', tiktok: 'tiktok', facebook: 'facebook', threads: 'threads', pinterest: 'pinterest', discord: 'discord' };
 
 /** What an AI tool call did, in words a person reads at a glance. */
 function describe(a: McpActivity): { text: string; icon: typeof Zap; site?: Site; quiet: boolean } {

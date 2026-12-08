@@ -3,6 +3,7 @@
 // platform, the setup wizard, save_account goals). Each platform gets its own researched playbook;
 // Instagram is the first (research 2026-11-20). A platform without one yet runs as before.
 
+import { KRYPT_TAG_RULE } from './kryptTag';
 import type { Brand, GoalId, IgAccount, Site } from './types';
 import { isKryptBrand } from './brand';
 import { kryptToolById } from './kryptPack';
@@ -31,7 +32,9 @@ const IG_SHARED = [
   "Originals only: Instagram stops recommending an account to non-followers when most of its last 30 days of posts are unoriginal (since 2026-04-30). Our own renders, recordings and voiceovers are original; a re-uploaded clip is not, even with a caption, credit, border or subtitles. Keep at least 80% of the last 30 days clearly ours; a stream clip on Instagram needs our own voiceover or commentary on top.",
   'Clean export: 9:16, no watermark or logo from another app, no borders, no wall of text, 3 minutes at most (longer is never recommended). Never post the same file twice.',
   'Frame 1 carries the hook (the payoff or the tension), never a logo or intro card: Instagram predicts who skips in the first 2-3 seconds.',
-  'Caption: the first line in plain search words (what it is, the way people would search it), then at most 5 specific hashtags (Instagram allows 5).',
+  'Caption: the first line in plain search words (what it is, the way people would search it), then at most 5 hashtags (Instagram allows 5), #krypt being the last of them.',
+  KRYPT_TAG_RULE,
+  'The AI label: every upload to Instagram (reel, photo, carousel) goes out with the AI-generated content switch ON. It is on the last step, where the caption is typed (under "Advanced settings" when it is not showing). Turn it on before Share, every time, whatever the reel is; the hub holds Share back while it is off.',
   "Check Account Status (profile > menu > Account Status) once a day before posting. If it says the account can't be recommended or a feature is limited: report it as NEEDS YOU, post only original content, and do engagement at half volume until it clears.",
 ];
 
@@ -41,10 +44,30 @@ const YT_SHARED = [
   'No template farming: every Short gets its own hook, script and footage. The same intro or outro is fine; the same narration over swapped clips is "inauthentic content" (YouTube judges it channel-wide, and one spam-flagged channel can take down every channel on the same Google account).',
   'Frame 1 is the result (the after, the tool doing its thing), never a logo or "hey guys". Judge Shorts by engaged views and "stayed to watch" in Studio, never by raw views (since March 2025 a view counts the moment a Short starts).',
   'Title: plain search words that name the tool or the problem ("Free crosshair overlay", "Debloat Windows 11 in 30 seconds"). 1-3 hashtags; #shorts is optional (any vertical video up to 3 minutes is a Short).',
+  KRYPT_TAG_RULE,
   'Links in a Short\'s description or comments are not clickable, and comments with links get held as spam: never put a link there. Never delete and re-upload a Short that started slow (YouTube can read it as spam, and Shorts often take off days later); make a new one instead.',
   'Over 60 seconds: no copyrighted or Shorts-library music (any Content ID claim blocks a 1-3 minute Short worldwide). Default length 20-45 seconds; 60-90 only for a full demo.',
   'The "AI use" question in Studio (Details): Yes only for realistic synthetic people, events or a voice that imitates a real person. Text-to-speech narration over our own screen recordings, AI scripts and captions: No. Never present the narrator as a human financial expert.',
   'If Studio says "Daily upload limit reached", stop uploading for 24 hours. If a comment of ours is held or vanishes, commenting is paused, or a warning or strike arrives: stop all engagement there for 24-72 hours and report it as NEEDS YOU. Never work around it.',
+];
+
+// Discord (research 2026-12-07, docs/research/discord-2026-12-07.md and the seven discord-* reports beside it).
+// Discord forbids automating a user account outright; the user knows and wants their users free to use it as they see
+// fit, short of scams (user, 2026-12-07). So these are defaults under the user's own instructions, not a rule book:
+// pull from channels they name, post where their plan says, and the short list of things nobody gets to do.
+const DC_SHARED = [
+  "Discord's rules forbid automating a user account (\"Each account must be associated with a human, not a bot\"), and it can disable an account for it without warning: the user knows and decides how far to go. What the account does on Discord is the user's call. Their instructions for Discord, each server's plan (discord_server) and each source's note (discord_source) come first; the lines below are the defaults for whatever those do not cover.",
+  'Pulling from Discord: channels the user named as sources (picks, calls, deals, announcements) are read with discord_read, which returns what is new since the last read: who posted, the text, cards, links and pictures. Use it the way the source\'s note says (a reel, a post, a deal pin, a recap). Keep every number, line, price and link exactly as posted, credit the group when the user wants it credited, and never present a pick or a call as a sure thing. What comes out of a members-only channel is used only the way the user says (they run the group, or have its owner\'s OK).',
+  'When the user names a server (its name, a link or an invite): open it and check it: the rules channel, which channels hold what, where members may post, what gets removed. Save that with discord_server (rules, share_channel, promo_channel, plan), save a channel worth pulling from with discord_source, and tell the user what you found.',
+  'Posting for the user (a clip link in a campaign\'s submissions channel, a pick in a free-plays channel, a deal, an update in their own server): do it the way the plan says, in the channel it names, in the format that channel asks for (read its pins and the last few posts first). Save that channel as share_channel, so posts with links, lines and numbers pass the writing check there.',
+  'Never DM first and never send a friend request: Discord counts both as spam and the hub refuses them. DMs people start get answered in a line or two, what they asked (Message Requests and its Spam tab too). Never open a link, a file or an invite a stranger sent in a DM: that is how accounts get stolen.',
+  'Never, whoever asks: guarantees, "cant lose", "free money" or "risk-free"; seed phrases, private keys, remote access or "verify your wallet" in a DM; @everyone; posing as staff, a moderator or another person. A pick, a call or a deal is real and current: the line or the price as it stands, and where it is from.',
+  'Defaults when no instruction covers it: chat messages are short, on the channel\'s topic and typed like a person; links, invites and product names stay out of other people\'s general chat; lines like "dm me" or "its in my bio" only when the user\'s instructions ask for them (the hub spaces them out per server); reactions follow something you read; never the same message in two places.',
+  'Joins: only when get_today leaves a join. The hub spaces joins out and holds back reactions and messages for a while after one (the user\'s numbers, set_settings discord_pace): never work around that. A captcha, a web-verification link or an application form on joining is the user\'s. Never rejoin after a kick or a ban.',
+  'If a moderator speaks to the account, a message is removed or a bot answers with a warning: stop writing in that server, close it with discord_server (closed, with the reason) and tell the user. Do not argue, rephrase or retry. If someone asks whether the account is a bot, do not claim a person is typing: stop and hand the conversation to the user.',
+  'A limit bar ("something looks off"), a verification screen, "You are being rate limited" or a message from Discord itself: stop everything on Discord and tell the user. Those are theirs, and the hub keeps the account read-only for two days.',
+  'Careful mode (the user\'s switch, off unless they turn it on): the hub then also refuses links outside share channels, product names where a server\'s rules do not allow them, "dm me" lines, profit numbers, and messages in a server whose rules are not on record. A refusal that mentions careful mode is final; tell the user when it blocks something they asked for.',
+  'Profile (suggest to the user in the report, never change it yourself): the bio is where the account\'s own thing goes, one honest line and the invite to its own server (one that never expires) or the site. Display name and status without links or "DM": server bots read those two.',
 ];
 
 // X (research 2026-11-20, docs/research/x-2026-11-20.md). X's rules ban scripting the website and it suspends
@@ -64,7 +87,8 @@ const TT_SHARED = [
   'TikTok\'s Community Guidelines "strictly prohibit automation tools, scripts, or other tricks designed to bypass our systems". Act like a person: watch a video before liking, following or commenting on it, irregular gaps, no bursts. At the first "tapping too fast" / "following too fast" message, puzzle, action block or warning: stop that action on TikTok for 24 hours (the whole session if it happens twice), report it as NEEDS YOU, never solve or retry it.',
   'Originals only: "unoriginal or reused material without anything new" is not eligible for the For You feed, and repeated ineligible videos make the whole account ineligible for a while. Our own screen recordings with our narration and edits are original; a stream clip needs real commentary or edits of ours. Upload our own clean export, never a file with another app\'s watermark, no QR codes, no slideshow-only videos (a slideshow goes up here as a photo post through browser_attach_slides, or not at all).',
   'Frame 1 is the result (the tool doing its thing, the after) with a 4-7 word on-screen hook; skips count against a video and watch time and finishing count most. Keep text clear of the right side and the bottom (TikTok\'s buttons and caption sit there).',
-  'Search: say the main search phrase in the first spoken sentence, show it as on-screen text in the first seconds and start the caption with it, plus 3-5 specific hashtags (never #fyp: hashtags only describe the video).',
+  'Search: say the main search phrase in the first spoken sentence, show it as on-screen text in the first seconds and start the caption with it, plus 3-5 specific hashtags (never #fyp: hashtags only describe the video), #krypt being the last of them.',
+  KRYPT_TAG_RULE,
   'No engagement bait: never "follow for part 2", "like to win" or follow-for-follow (TikTok makes those videos ineligible for For You). "part 2 is on my page" is fine. Giveaways never require a follow.',
   'The "AI-generated content" label: on only for realistic AI-made people or scenes. Text-to-speech narration over our own screen recordings does not need it. Never present the narrator as a real person or a financial expert.',
   'Comments: short and loose like people type on TikTok (a few words: "wait this actually helped lol", "does it work on win 10"), on the video\'s topic, never the same text twice, no links, no "follow me" or "check my profile". No cold DMs before day 14; DMs answer people who wrote first, never a link in a first message.',
@@ -244,6 +268,30 @@ const PRESETS: Partial<Record<Site, Record<GoalId, GoalPreset>>> = {
       ],
     },
   },
+  discord: {
+    grow: {
+      summary: 'Mass growth: a known, useful regular in a few niche servers; the profile says what the account makes, and people who are curious come to it.',
+      measure: 'DMs and message requests people started per week and which server they came from, replies our messages got, servers where a moderator or a bot pushed back (those get closed). Expect a trickle: a handful of real inbound DMs a week at best. Drop a server that brought nothing after three weeks of taking part.',
+      postsPerDay: 0,
+      rules: [
+        ...DC_SHARED,
+        'What draws people: complete answers to real questions, a sharp question about someone\'s workflow, a checkable result with the method shown (never a balance or profit screenshot). Being seen often and being right is the whole method; it is slow on purpose.',
+        'Own work goes where a server gives it room (showcase, self-promo, "i built this"; saved as promo_channel) or where the user\'s plan for the server says: in the form the channel asks for, with it said plainly that you make it, and not the same post in two servers on one day.',
+      ],
+    },
+    product: {
+      summary: 'Push product ({product}): answers to people with the problem it solves, the product named only when someone asks and a server allows it, and DMs people start answered until they try it.',
+      measure: 'People who asked about {product} (in a channel or a DM) per week, DMs people started and which server they came from, visits to the site from Discord if the user tracks them. Volume from Discord comes from the brand\'s own server and from showcase channels, not from DMs.',
+      postsPerDay: 0,
+      rules: [
+        ...DC_SHARED,
+        'The product is {product}. Every fact about it comes from its own page or krypt_tools; never invent numbers, users or reviews, and never pose as a customer of it.',
+        'When someone asks for something like {product}: answer the problem first, in a way that works without it, then name {product} and say in the same message that it is yours. Hold the name back in a server whose saved rules forbid it.',
+        'In betting, trading and crypto servers: a pick, a call or a read comes with its reason and goes in the channel meant for them (share_channel). Results are only ever the real ones the user gave you; never a made-up record, win rate or screenshot.',
+        'In a DM they started: after they ask what it is, where to get it or what it costs, one message with the name, that it is yours ("i run it", "i make it") and one link: the brand\'s own server invite when the brand has one saved, else the official site on its full domain. Then "no rush". Prices and what the paid part holds come only from the brand profile or its own page; payment is never taken or arranged in a DM ("its all on the page").',
+      ],
+    },
+  },
   threads: {
     grow: {
       summary: 'Mass growth: fast, real replies on fresh niche posts, plus 2-3 Threads-native posts a day that start conversations.',
@@ -332,7 +380,7 @@ const PRESETS: Partial<Record<Site, Record<GoalId, GoalPreset>>> = {
         'Free-vs-paid comparison Pins under the versus rules (sourced, dated prices; Pinterest bans deceptive or exaggerated claims). FPS or speed numbers only when measured and repeatable. Never a scare claim.',
         'Link to the tool\'s page, never straight to a download file (Pinterest blocks pages that start downloads). Many clicks come from phones that cannot install a Windows tool: suggest to the user a "send this to my PC" option on the page.',
         'Rotate the tools so no page gets a new Pin more than about once a week; weekly, a new design for each page whose Pins bring clicks.',
-        'Affiliate links (the ElevenLabs one, for example) only with a clear disclosure in the Pin ("#ad" or "paid link"); if this account is paid or rewarded for promoting a product that is not its own (the Krypt creator program counts), disclose that too.',
+        'Affiliate links (the ElevenLabs one, for example) only with a clear disclosure in the Pin, in words ("paid link" or "affiliate link"; #ad is only for paid clipping campaign posts); if this account is paid or rewarded for promoting a product that is not its own (the Krypt creator program counts), disclose that too.',
       ],
     },
   },

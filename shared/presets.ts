@@ -1,6 +1,6 @@
 import { SAMPLE_FLAGS, isSampleFlag, type SampleFlag } from './sfxLib';
 import type { FieldValue, Fields } from './types';
-import { ELEVEN_SPEED, TUNE_RANGE, VOICE_IDS, cleanTune, clipKey, hashKey, isEleven, readVoiceCache, tuneFromFields, voiceId, voiceName, type VoiceTune } from './voice';
+import { ELEVEN_DEFAULT_SPEED, ELEVEN_RISE, ELEVEN_SPEED, TUNE_RANGE, VOICE_IDS, cleanTune, clipKey, hashKey, isEleven, readVoiceCache, tuneFromFields, voiceId, voiceName, withRise, elevenPace, elevenRise, type VoiceTune } from './voice';
 import { chatEnd, pollEnd, storySfx } from './sfx';
 import { ACTION_HELP, ARTS } from './character';
 import { STICK_FLAG, STICK_GEAR, STICK_HELP, STICK_SHIRTS, stickScreenStart } from './stickman';
@@ -11,6 +11,7 @@ import { LECTURE_FLAG, LECTURE_HELP } from './lecture';
 import { SPACE_FLAG, SPACE_HELP } from './space';
 import { CUT_FLAG, CUT_HELP } from './cutaway';
 import { PS2_CAST_NAMES, PS2_FLAG, PS2_HELP, PS2_SETS } from './ps2';
+import { TOWN_CAST_HELP, TOWN_FLAG, TOWN_HELP, TOWN_MOODS, TOWN_PLACES, TOWN_THINGS } from './town';
 import { INK_CAST_NAMES, INK_FLAG, INK_HELP, INK_PALETTES, INK_SETS } from './ink';
 import { TV_CAST_NAMES, TV_FLAG, TV_HELP, TV_PHOSPHORS, TV_SETS } from './tv';
 import { DIO_FLAG, DIO_GROUNDS, DIO_HELP } from './diorama';
@@ -86,7 +87,7 @@ export function parseFx(tok: string): Fx | null {
 }
 
 /** Presets that speak their beats (the story engine's voice, effects and music). */
-export const VOICED_PRESETS = ['story', 'narrated', 'meme', 'stickman', 'blox', 'slides', 'duo', 'morph', 'lecture', 'space', 'cutaway', 'diorama', 'ps2', 'ink', 'tv', 'hose', 'pixel'];
+export const VOICED_PRESETS = ['story', 'narrated', 'meme', 'stickman', 'blox', 'slides', 'duo', 'morph', 'lecture', 'space', 'cutaway', 'diorama', 'ps2', 'ink', 'tv', 'hose', 'pixel', 'town'];
 export const isVoiced = (preset: string): boolean => VOICED_PRESETS.includes(preset);
 
 export const ACCENTS: Record<string, [string, string, string]> = {
@@ -120,6 +121,7 @@ const VOICE_FIELDS: PresetField[] = [
   { key: 'voice_free', label: 'Rendered with the free voice', type: 'text', default: '', hidden: true, help: 'Set by the hub when a render could not buy the ElevenLabs lines and used the free voice.' },
   { key: 'voice_speed', label: 'Voice speed', type: 'number', default: 1.2, min: 0.7, max: 1.5, step: 0.05 },
   { key: 'voice_pitch', label: 'Voice pitch', type: 'number', default: 0, ...TUNE_RANGE.pitch, help: 'Semitones: below 0 is deeper, above 0 is higher.' },
+  { key: 'voice_rise', label: 'Voice rise (ElevenLabs)', type: 'number', default: 0, ...ELEVEN_RISE, help: 'ElevenLabs voices only: lifts the voice by this many semitones the way sped-up story Shorts sound (4.5 = the usual 1.3x speed-up), while the pace stays voice_speed (which may then go up to about 1.5; a slow voice needs about 1.4 to sound like those Shorts). 0 = the voice as it is. Leave it as the reel starts with unless the user asks.' },
   { key: 'voice_warmth', label: 'Voice warmth', type: 'number', default: 0, ...TUNE_RANGE.warmth, help: 'More or less low end, in dB.' },
   { key: 'voice_clarity', label: 'Voice clarity', type: 'number', default: 0, ...TUNE_RANGE.clarity, help: 'More or less high end, in dB.' },
   { key: 'voice_blend', label: 'Blend with', type: 'select', default: 'none', options: ['none', ...VOICE_IDS], help: 'A second voice mixed into the first (still one voice for the whole reel).' },
@@ -454,6 +456,44 @@ export const PRESETS: PresetMeta[] = [
       { key: 'motion', label: 'Motion', type: 'select', default: 'calm', options: ['calm', 'kinetic'], hidden: true },
       { key: 'loop', label: 'Loop back to the opening', type: 'toggle', default: true, help: 'The last beat runs back into the first (no end card).' },
       ...COMMON.map((f) => (f.key === 'cta_seconds' ? { ...f, default: 0 } : f)),
+    ],
+  },
+  {
+    id: 'town',
+    name: 'In this town',
+    brandFree: true,
+    tagline: 'A narrated story set in one small town, told with our own blocky people: one impossible rule, a kid who tells it, a twist. One row is one sentence and one shot; the app stands everyone in the place the row names (a street of houses, the front yard, the shop row, the square, the school, the park, a hill, the woods, three rooms) and picks the camera, which never stops moving and cuts on every row. A crowd of townsfolk, a tall creature, day, sunset, night and rain, one-word captions.',
+    inspiredBy: '"In this town, ..." rule-story shorts (block-figure people, a fast deadpan narrator, a cut every two seconds): 60-160 s',
+    fields: [
+      {
+        key: 'beats',
+        label: 'Rows',
+        type: 'lines',
+        default: [
+          '1 | In this town, the statue points at a different house every morning. | me:point, crowd:idle | | statue | | set=square crowd=8',
+          '1 | And that family cooks dinner for everyone. | baker:carry:happy:box, crowd:cheer | | table',
+          '1 | It has never once pointed at ours. | me:sad | | | | set=home',
+          '1 | My mom sets the table anyway. | mom:carry:smile | | table | | set=kitchen sunset',
+          '1 | Every single night. | mom:idle:sad, me:sit:worried | | | | shot=wide',
+          '1 | So last night, I climbed up there. | me:walk:back:lantern | | statue | | set=square night',
+          '1 | And I turned its arm myself. | me:reach:smirk | | statue | | shot=low',
+          '1 | This morning, the whole town was at our door. | me:shock, crowd:wave:happy | DINNER | | | set=home day crowd=14 flash',
+        ].join('\n'),
+        help: TOWN_HELP + FX_HELP,
+      },
+      { key: 'cast', label: 'Cast', type: 'lines', default: ['me | kid;skin=tan;shirt=#E5484D;pants=#1F2937;hair=swoop:#2B1B10;hat=cap:#E5484D', 'mom | skin=tan;shirt=#3B82F6;pants=#374151;hair=long:#2B1B10;item=apron'].join('\n'), help: TOWN_CAST_HELP },
+      { key: 'set', label: 'Starts at', type: 'select', default: 'street', options: [...TOWN_PLACES], help: 'Where the first row is; a row with set=... moves the story there.' },
+      { key: 'time', label: 'Light', type: 'select', default: 'day', options: [...TOWN_MOODS], help: 'The light the story starts in; a row with day, sunset, night or rain in its flags changes it from there on. Most of a story is a bright sunny day: night and rain are for the turn.' },
+      { key: 'thing', label: 'Creature', type: 'select', default: 'none', options: [...TOWN_THINGS], help: 'The thing the town lives with, for rows that name "it": shade = very tall, black and ragged, two white eyes that glow (one bigger than the other), cracks of light across its face, and a mouth that opens on a white glare behind black teeth; pale = bone white and starved (ribs, a long neck, fingers to its knees), two black holes for eyes that weep black down its face, a thin mouth that drops open far too low on needle teeth; grin = hunched and grey with spines down its back, tiny red eyes far apart, and a head that is mostly a grin of far too many long teeth, never shut; giant = as tall as four houses, bark and moss, antlers, burning amber eyes, embers in its cracks, stone teeth, seen over the roofs (outdoors only). None of them is built from the blocks the people are. When the story describes it, describe THIS one (never eyes or a mouth it does not have).' },
+      { key: 'highlight', label: 'Highlight colour', type: 'select', default: 'yellow', options: ['yellow', 'green', 'orange', 'red', 'cyan', 'white', 'accent'], help: 'A *starred* word in the captions, the big word, and what floats over heads.' },
+      { key: 'captions', label: 'Captions', type: 'select', default: 'one', options: ['one', 'words', 'line', 'off'], help: 'one = one lower-case white word at a time (what this format is known by); words = 1-3 words popping in, the spoken one coloured; line = the whole sentence; off = none.' },
+      { key: 'gap', label: 'Pause between sentences (s)', type: 'number', default: 0.1, min: 0, max: 1.5, step: 0.02, help: 'Keep it short: the narrator in these stories barely breathes.' },
+      ...VOICE_FIELDS.map((f) => (f.key === 'sfx_volume' ? { ...f, default: 0.45 } : f.key === 'bed' ? { ...f, default: 'goofy' } : f.key === 'bed_volume' ? { ...f, default: 0.25 } : f)),
+      { key: 'wps', label: 'Reading speed (words/s)', type: 'number', default: 3.4, min: 1.5, max: 8, step: 0.1, help: 'How fast the captions go when there is no voice.' },
+      { key: 'cast_seed', label: 'Townsfolk', type: 'text', default: '', help: 'Any word: it decides what the people nobody described look like. Keep one word per account, so its town always has the same faces and no other account has them.' },
+      { key: 'motion', label: 'Motion', type: 'select', default: 'calm', options: ['calm', 'kinetic'], hidden: true },
+      { key: 'toon', label: 'Look', type: 'text', default: 'town', hidden: true },
+      ...BRAND_FREE,
     ],
   },
   {
@@ -1064,6 +1104,7 @@ export function timingFor(presetId: string, f: Fields): Timing {
     case 'tv':
     case 'hose':
     case 'pixel':
+    case 'town':
     case 'slides': {
       const b = storyBeats(f);
       body = b.length ? b[b.length - 1].start + b[b.length - 1].dur : 3;
@@ -1180,7 +1221,7 @@ function beatFlags(raw: string): { theme: '' | 'light' | 'dark'; wipe: boolean; 
     else if (tok.startsWith('speed=')) {
       const s = Number(tok.slice(6));
       if (Number.isFinite(s) && s > 0) out.speed = Math.min(1.5, Math.max(0.7, s));
-    } else if (STICK_FLAG.test(tok) || SLIDE_FLAG.test(tok) || DUO_FLAG.test(tok) || BLOX_FLAG.test(tok) || MORPH_FLAG.test(tok) || LECTURE_FLAG.test(tok) || SPACE_FLAG.test(tok) || CUT_FLAG.test(tok) || DIO_FLAG.test(tok) || PS2_FLAG.test(tok) || INK_FLAG.test(tok) || TV_FLAG.test(tok) || HOSE_FLAG.test(tok) || PIXEL_FLAG.test(tok)) out.tags.push(tok);
+    } else if (STICK_FLAG.test(tok) || SLIDE_FLAG.test(tok) || DUO_FLAG.test(tok) || BLOX_FLAG.test(tok) || MORPH_FLAG.test(tok) || LECTURE_FLAG.test(tok) || SPACE_FLAG.test(tok) || CUT_FLAG.test(tok) || DIO_FLAG.test(tok) || PS2_FLAG.test(tok) || INK_FLAG.test(tok) || TV_FLAG.test(tok) || HOSE_FLAG.test(tok) || PIXEL_FLAG.test(tok) || TOWN_FLAG.test(tok)) out.tags.push(tok);
     // Anything else (an old per-line voice name) is ignored: one voice per reel.
   }
   return out;
@@ -1189,7 +1230,7 @@ function beatFlags(raw: string): { theme: '' | 'light' | 'dark'; wipe: boolean; 
 /** Whether a column holds only flags (never spoken). */
 const flagsOnly = (s: string): boolean => {
   const toks = flagTokens(s);
-  return toks.length > 0 && toks.every((t) => /^(?:light|dark|wipe|pause=[\d.]+|speed=[\d.]+)$/.test(t) || LAYOUTS.includes(t) || STICK_FLAG.test(t) || SLIDE_FLAG.test(t) || DUO_FLAG.test(t) || BLOX_FLAG.test(t) || MORPH_FLAG.test(t) || LECTURE_FLAG.test(t) || SPACE_FLAG.test(t) || CUT_FLAG.test(t) || DIO_FLAG.test(t) || PS2_FLAG.test(t) || INK_FLAG.test(t) || TV_FLAG.test(t) || HOSE_FLAG.test(t) || PIXEL_FLAG.test(t) || !!parseFx(t));
+  return toks.length > 0 && toks.every((t) => /^(?:light|dark|wipe|pause=[\d.]+|speed=[\d.]+)$/.test(t) || LAYOUTS.includes(t) || STICK_FLAG.test(t) || SLIDE_FLAG.test(t) || DUO_FLAG.test(t) || BLOX_FLAG.test(t) || MORPH_FLAG.test(t) || LECTURE_FLAG.test(t) || SPACE_FLAG.test(t) || CUT_FLAG.test(t) || DIO_FLAG.test(t) || PS2_FLAG.test(t) || INK_FLAG.test(t) || TV_FLAG.test(t) || HOSE_FLAG.test(t) || PIXEL_FLAG.test(t) || TOWN_FLAG.test(t) || !!parseFx(t));
 };
 
 /** A beat row's spoken line and its flags. */
@@ -1232,11 +1273,12 @@ export function storyBeats(f: Fields): StoryBeat[] {
   let t = 0;
   const voiceOn = f.voiceover === true;
   const cache = voiceOn ? readVoiceCache(f.vo_cache) : null;
-  const elTune = tuneFromFields(f);
+  const elBase = tuneFromFields(f);
+  const elTune = withRise(elBase, f);
   const el = isEleven(elTune.voice);
   // ElevenLabs lines are bought at render; until every line has one, the whole reel uses the free stand-in (one voice per reel).
-  const standin = el ? cleanTune({ ...elTune, voice: str(f, 'voice_standin') || 'am_michael', speed: num(f, 'voice_speed', 1.2) }) : elTune;
-  const elSpeed = Math.min(ELEVEN_SPEED.max, Math.max(ELEVEN_SPEED.min, num(f, 'voice_speed', 1)));
+  const standin = el ? cleanTune({ ...elBase, voice: str(f, 'voice_standin') || 'am_michael', speed: num(f, 'voice_speed', 1.2) }) : elTune;
+  const elSpeed = elevenRise(f) ? elevenPace(f) : Math.min(ELEVEN_SPEED.max, Math.max(ELEVEN_SPEED.min, num(f, 'voice_speed', ELEVEN_DEFAULT_SPEED)));
   // Ask reels, the one place a reel has two voices: the asker speaks in their own voice (asker_voice, the same kind
   // as the reel's). Without one, their lines are speech bubbles (asker_speaks off) or the reel's voice reads them too.
   const askId = f.asker_voice !== undefined ? voiceId(str(f, 'asker_voice')) : null;
@@ -1262,6 +1304,7 @@ export function storyBeats(f: Fields): StoryBeat[] {
   // Narrated and meme reels set their own gap between lines (story channels read fast).
   const tail = f.gap !== undefined && f.gap !== '' ? Math.min(1.5, Math.max(0, num(f, 'gap', VO_TAIL))) : VO_TAIL;
   const lead = tail < VO_TAIL ? 0.04 : VO_LEAD;
+  const townPace = str(f, 'toon') === 'town';
   return rows(f, 'beats').map((r) => {
     const secs = Number(r[0]);
     let dur = Number.isFinite(secs) && secs > 0 ? Math.min(12, Math.max(0.6, secs)) : 3;
@@ -1275,8 +1318,13 @@ export function storyBeats(f: Fields): StoryBeat[] {
     const key = voiceOn && say && !silent ? (el && allEl ? elKey : clipKey(lineTune, speed, say)) : '';
     const vo = key ? cache?.clips[key] : undefined;
     const est = silent && say ? elSpeechSecs(say, elSpeed) : 0;
-    const voStart = lead + fl.pause;
-    if (vo) dur = Math.max(dur, voStart + vo.dur + tail);
+    // A line cut out of a longer take already carries its own breath before and after: nothing is added.
+    const joined = !!vo?.take;
+    const voStart = (joined ? 0 : lead) + fl.pause;
+    // A town story is read back to back, a cut on every sentence: with the voice on, a spoken row lasts as long as
+    // its sentence and the seconds column only times a silent video (it would leave dead air after every line).
+    if (townPace && voiceOn && say) dur = joined ? 0.15 : 0.6;
+    if (vo) dur = Math.max(dur, voStart + vo.dur + (joined ? 0 : tail));
     else if (est) dur = Math.max(dur, voStart + est + tail);
     else if (fl.pause) dur += fl.pause;
     const visual = (r[2] ?? 'none').toLowerCase();

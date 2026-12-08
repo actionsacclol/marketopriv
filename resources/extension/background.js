@@ -1,6 +1,6 @@
 // Krypt Marketo — Chrome extension (service worker).
 //
-// Lets the Krypt Marketo app on this computer use Instagram, X, TikTok, Facebook, Threads, Pinterest, and YouTube
+// Lets the Krypt Marketo app on this computer use Instagram, X, TikTok, Facebook, Threads, Pinterest, Discord, and YouTube
 // Studio for uploading Shorts, in THIS Chrome profile: same cookies, same
 // device, same fingerprint as when you use them yourself. It holds no rules of
 // its own beyond "these sites only": what an AI may do (daily limits,
@@ -52,6 +52,13 @@ const SITES = {
     host: /(^|\.)pinterest\.(com|co\.uk|ca|com\.au|de|fr|es|it|jp|com\.mx|pt|at|ch|ie|nz|se|dk|cl|co\.kr|ph)$/i,
     cookieUrl: 'https://www.pinterest.com/',
   },
+  // Discord (1.2): the web app. It keeps no sign-in cookie this extension could look for, so whether it is signed in is
+  // read from where its tab ends up (dcState).
+  discord: {
+    home: 'https://discord.com/channels/@me',
+    host: /(^|\.)discord\.com$/i,
+    cookieUrl: 'https://discord.com/',
+  },
   // Content Rewards: where post links are submitted to the campaigns the user joined (0.10).
   rewards: {
     home: 'https://contentrewards.com/c/home',
@@ -59,7 +66,7 @@ const SITES = {
     cookieUrl: 'https://contentrewards.com/',
   },
 };
-const DOMAIN = { instagram: 'instagram.com', youtube: 'youtube.com', x: 'x.com', tiktok: 'tiktok.com', facebook: 'facebook.com', threads: 'threads.com', pinterest: 'pinterest.com', rewards: 'contentrewards.com' };
+const DOMAIN = { instagram: 'instagram.com', youtube: 'youtube.com', x: 'x.com', tiktok: 'tiktok.com', facebook: 'facebook.com', threads: 'threads.com', pinterest: 'pinterest.com', discord: 'discord.com', rewards: 'contentrewards.com' };
 /** Everything the app may ask Chrome's debugger to do; nothing else is passed on. */
 const CDP_ALLOWED = new Set([
   'Input.dispatchMouseEvent',
@@ -82,7 +89,7 @@ let port = null;
 let hubUp = false;
 let hostError = '';
 /** The tab the app drives, per site. */
-const tabIds = { instagram: null, youtube: null, x: null, tiktok: null, facebook: null, threads: null, pinterest: null, rewards: null };
+const tabIds = { instagram: null, youtube: null, x: null, tiktok: null, facebook: null, threads: null, pinterest: null, discord: null, rewards: null };
 let tabsLoaded = false;
 const attached = new Set();
 const idleTimers = new Map();
@@ -197,7 +204,43 @@ async function netsState() {
   };
 }
 
-const state = async () => ({ ...(await igState()), ...(await ytState()), ...(await xState()), ...(await ttState()), ...(await netsState()) });
+// Discord keeps its sign-in out of cookies (and out of reach of pages), and it is never looked for. What is known is
+// where Discord itself sent our tab: /login or /register = signed out, /channels/... = signed in. The last answer is
+// kept, so the app knows it while no Discord tab is open.
+const DC_KEY = 'dcSignedIn';
+const dcFromUrl = (url) => {
+  let p = '';
+  try {
+    const u = new URL(url);
+    if (!SITES.discord.host.test(u.hostname)) return null;
+    p = u.pathname;
+  } catch {
+    return null;
+  }
+  if (/^\/(login|register)(\/|$)/i.test(p)) return false;
+  if (/^\/channels\//i.test(p)) return true;
+  return null;
+};
+async function dcNote(url) {
+  const now = dcFromUrl(url);
+  if (now === null) return false;
+  const was = (await chrome.storage.local.get(DC_KEY).catch(() => ({})))[DC_KEY];
+  if (was === now) return false;
+  await chrome.storage.local.set({ [DC_KEY]: now }).catch(() => {});
+  return true;
+}
+async function dcState() {
+  try {
+    return { loggedIn: (await chrome.storage.local.get(DC_KEY))[DC_KEY] === true };
+  } catch {
+    return { loggedIn: false };
+  }
+}
+
+const state = async () => {
+  const nets = await netsState();
+  return { ...(await igState()), ...(await ytState()), ...(await xState()), ...(await ttState()), nets: { ...nets.nets, discord: await dcState() } };
+};
 
 // ── Which Chrome profile this is ───────────────────────────────────────────
 // A random id made once per Chrome profile and kept in that profile's own
@@ -816,6 +859,8 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
   if (change.url === undefined && change.status === undefined) return;
   const url = urlOf(tab);
   post({ ev: 'tab', site, open: true, url });
+  // Discord: where the tab ended up says whether it is signed in (see dcState).
+  if (site === 'discord') void dcNote(url).then((changed) => changed && state().then((s) => post({ ev: 'state', ...s })));
   // While an AI session holds the tab it stays on its site: a link that leaves is undone.
   if (attached.has(id) && change.status === 'loading' && !onSite(site, url)) {
     void state().then((s) => {

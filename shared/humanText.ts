@@ -48,8 +48,13 @@ const COMMENT_MAX: Record<Site, [number, number]> = {
   youtube: [150, 2],
   threads: [160, 2],
   x: [160, 2],
+  // Chat, not comments: people write a little longer there, still a line or two.
+  discord: [220, 3],
 };
 const MESSAGE_MAX = 500;
+/** A pick, a deal or a clip submission in the channel saved for the account's own posts on Discord: several lines, with links and numbers. */
+const SHARE_MAX = 900;
+const SHARE_LINES = 12;
 /** A comment longer than this is a long one: about one real reply in ten is. */
 const LONG = 60;
 
@@ -139,7 +144,7 @@ const capital = (t: string): boolean => /^[^a-z0-9]*[A-Z]/.test(t.trim());
  * Why a text would read as machine-written, each as an instruction for the rewrite. Empty = fine to send.
  * `earlier` is what the hub already sent of the same kind, newest first.
  */
-export function textProblems(kind: TextKind, site: Site, text: string, earlier: string[] = []): string[] {
+export function textProblems(kind: TextKind, site: Site, text: string, earlier: string[] = [], opts: { share?: boolean } = {}): string[] {
   const t = text.trim();
   if (!t) return [];
   const out: string[] = [];
@@ -154,6 +159,16 @@ export function textProblems(kind: TextKind, site: Site, text: string, earlier: 
     return out;
   }
 
+  // A picks or calls channel: lines, odds and prices are what people post there, so only the tells are checked.
+  if (opts.share && kind === 'comment') {
+    if (n > SHARE_MAX) out.push(`${n} characters is too long even for a picks channel: under ${SHARE_MAX}, the pick and the reason`);
+    if (t.split(/\n+/).length > SHARE_LINES) out.push(`more than ${SHARE_LINES} lines: one or two picks with the reason, not a card`);
+    const tells = hit(t, COMMENT_TELLS);
+    if (tells.length) out.push(`reword ${quote(tells)}: a verdict line or stock opener that marks a message as written by an AI`);
+    if (/(^|\s)#[a-z]\w*/i.test(t)) out.push('no hashtags');
+    if (earlier.slice(0, 40).some((e) => size(e) > 30 && overlap(t, e) >= 0.7)) out.push('nearly the same wording as an earlier message: write this one differently');
+    return out;
+  }
   if (MARKUP.test(t) || LIST.test(t)) out.push('no lists or formatting marks');
   if (kind === 'message') {
     if (n > MESSAGE_MAX) out.push(`${n} characters is too long for a DM: answer in a line or two (under ${MESSAGE_MAX})`);

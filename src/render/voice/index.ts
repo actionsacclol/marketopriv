@@ -1,7 +1,7 @@
 import { isVoiced, storyBeats, storyVoiceSig, timingFor, num, type StoryBeat } from '@shared/presets';
 import { storySfx } from '@shared/sfx';
 import type { Fields, Reel } from '@shared/types';
-import { cleanTune, clipKey, isEleven, readVoiceCache, voiceName, type VoiceCache, type VoiceTune } from '@shared/voice';
+import { ELEVEN_DEFAULT_SPEED, ELEVEN_SPEED, cleanTune, clipKey, isEleven, readVoiceCache, voiceName, withRise, elevenPace, elevenRise, type VoiceCache, type VoiceTune } from '@shared/voice';
 import { lexiconFor, spokenText } from '@shared/pronounce';
 import { mediaUrl } from '../media';
 import { scheduleSfx } from './sfx';
@@ -227,9 +227,11 @@ function wordStarts(al: { chars: string[]; starts: number[]; ends: number[] } | 
 }
 
 async function speakEleven(key: string, say: string, tune: VoiceTune, speed: number, prev: string, next: string): Promise<{ file: string; dur: number; pace: number; words?: number[]; note?: string }> {
-  const r = await window.marketo.eleven.tts({ voice: tune.voice.slice(3), text: spokenText(say), speed, prev, next });
+  // A lifted voice (voice_rise): read slower, then played back faster by the same factor.
+  const factor = riseFactor(tune);
+  const r = await window.marketo.eleven.tts({ voice: tune.voice.slice(3), text: spokenText(say), speed: readSpeed(speed, factor), prev, next });
   if (!r.ok || !r.data) throw new Error(r.message ?? 'ElevenLabs failed.');
-  const pace = paceOf(r.data.alignment);
+  const pace = paceOf(r.data.alignment) * factor;
   const buf = await new OfflineAudioContext(1, SAMPLE_RATE, SAMPLE_RATE).decodeAudioData(r.data.audio.slice().buffer);
   let x = buf.getChannelData(0);
   let a = 0;
@@ -239,12 +241,17 @@ async function speakEleven(key: string, say: string, tune: VoiceTune, speed: num
   const pad = Math.round(PAD * SAMPLE_RATE);
   const cut = Math.max(0, a - pad);
   x = x.slice(cut, Math.min(x.length, b + pad));
-  const audio = await shape(x, 1, tune.warmth, tune.clarity);
+  const audio = await shape(x, factor, tune.warmth, tune.clarity);
   const dur = audio.length / SAMPLE_RATE;
   // Word starts moved by the trimmed silence, so captions and mouths follow the real voice.
-  const words = wordStarts(r.data.alignment).map((s) => Math.round(Math.min(dur, Math.max(0, s - cut / SAMPLE_RATE)) * 1000) / 1000);
+  const words = wordStarts(r.data.alignment).map((s) => Math.round(Math.min(dur, Math.max(0, (s - cut / SAMPLE_RATE) / factor)) * 1000) / 1000);
   return { file: await saveWav(`${key}.wav`, [audio]), dur, pace, ...(words.length ? { words } : {}), ...(r.data.note ? { note: r.data.note } : {}) };
 }
+
+/** How much faster a lifted ElevenLabs voice is played back (1 = not lifted). */
+const riseFactor = (t: VoiceTune): number => (isEleven(t.voice) && t.pitch ? Math.pow(2, t.pitch / 12) : 1);
+/** The speed a line is read at so that, played back `factor` times faster, it lands on the reel's pace. */
+const readSpeed = (speed: number, factor: number): number => Math.min(ELEVEN_SPEED.max, Math.max(ELEVEN_SPEED.min, speed / factor));
 
 let notes: string[] = [];
 /** What happened with paid voices in the last build (budget fallbacks, errors), once. */
@@ -272,6 +279,153 @@ export function ensureVoiceover(reel: Reel, onStatus?: (s: string) => void, opts
   return p;
 }
 
+/** Most letters in one take: long enough to flow, short enough that the read does not drift. */
+const TAKE_CHARS = 900;
+/** At most this much of a pause is kept on either side of a cut between two sentences. */
+const TAKE_HALF_PAUSE = 0.2;
+
+/**
+ * Buys the lines that are not bought yet in long takes (several sentences in one request), and cuts each take apart
+ * at the middle of the pauses with ElevenLabs' letter timings. Every line still ends up as its own clip under its
+ * own key, so one edited line later costs one line. A take whose timings do not come back is left to the
+ * line-by-line path. Returns what was bought.
+ */
+async function buyTakes(want: StoryBeat[], old: VoiceCache, tune: VoiceTune, got: VoiceCache['clips'], onStatus?: (s: string) => void): Promise<{ lines: number; chars: number; takes: number }> {
+  // Runs of neighbouring lines that still have to be bought.
+  const need: number[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < want.length; i++) {
+    const b = want[i];
+    if (seen.has(b.elKey)) continue;
+    seen.add(b.elKey);
+    if (old.clips[b.elKey] && (await window.marketo.voice.find(`${b.elKey}.wav`))) continue;
+    if (await window.marketo.voice.find(`${b.elKey}.wav`)) continue;
+    need.push(i);
+  }
+  const runs: number[][] = [];
+  for (const i of need) {
+    const last = runs[runs.length - 1];
+    if (last && last[last.length - 1] === i - 1) last.push(i);
+    else runs.push([i]);
+  }
+  const out = { lines: 0, chars: 0, takes: 0 };
+  const factor = riseFactor(tune);
+  for (const run of runs) {
+    if (run.length < 2) continue;
+    // Even takes, each ending on the end of a sentence where it can.
+    const total = run.reduce((n, i) => n + want[i].say.length + 1, 0);
+    const target = total / Math.ceil(total / TAKE_CHARS);
+    const takes: number[][] = [[]];
+    let size = 0;
+    for (const i of run) {
+      const cur = takes[takes.length - 1];
+      cur.push(i);
+      size += want[i].say.length + 1;
+      if (size >= target && /[.!?]['")]?$/.test(want[i].say.trim()) && i !== run[run.length - 1]) {
+        takes.push([]);
+        size = 0;
+      }
+    }
+    for (const take of takes.filter((t) => t.length)) {
+      const parts = take.map((i) => spokenText(want[i].say).trim());
+      const text = parts.join(' ');
+      const first = take[0];
+      const lastI = take[take.length - 1];
+      onStatus?.(`ElevenLabs take ${out.takes + 1}: ${parts[0].slice(0, 40)}`);
+      const prev = want.slice(Math.max(0, first - 4), first).map((b) => b.say).join(' ');
+      const next = want.slice(lastI + 1, lastI + 5).map((b) => b.say).join(' ');
+      let r: Awaited<ReturnType<typeof window.marketo.eleven.tts>>;
+      try {
+        r = await window.marketo.eleven.tts({ voice: tune.voice.slice(3), text, speed: readSpeed(tune.speed, factor), prev, next });
+      } catch {
+        continue;
+      }
+      const al = r.ok ? r.data?.alignment : undefined;
+      // Not bought (budget, an error) or no timings: the line-by-line path takes these lines and reports what went wrong.
+      if (!r.ok || !r.data) continue;
+      out.chars += text.length;
+      if (r.data.note && !notes.includes(r.data.note)) notes.push(r.data.note);
+      if (!al || !al.chars.length) continue;
+      // The timings are one per letter of the text sent; if a count ever differs, they are spread over the text
+      // (a slightly less exact cut is better than paying for the take twice).
+      if (al.chars.length !== text.length) {
+        const at = (i: number): number => Math.min(al.chars.length - 1, Math.round((i * al.chars.length) / text.length));
+        const idx = Array.from({ length: text.length }, (_, i) => at(i));
+        al.starts = idx.map((i) => al.starts[i]);
+        al.ends = idx.map((i) => al.ends[i]);
+        al.chars = [...text];
+      }
+      const buf = await new OfflineAudioContext(1, SAMPLE_RATE, SAMPLE_RATE).decodeAudioData(r.data.audio.slice().buffer);
+      const x = await shape(buf.getChannelData(0).slice(), factor, tune.warmth, tune.clarity);
+      // The timings follow the audio once it is played back faster.
+      if (factor !== 1) {
+        al.starts = al.starts.map((v) => v / factor);
+        al.ends = al.ends.map((v) => v / factor);
+      }
+      const len = x.length / SAMPLE_RATE;
+      // Where each line starts and ends in the take, by its letters.
+      const spans: Array<{ from: number; to: number; s: number; e: number }> = [];
+      let off = 0;
+      for (const p of parts) {
+        let a = off;
+        let b = off + p.length - 1;
+        while (a < b && /\s/.test(al.chars[a])) a++;
+        while (b > a && /\s/.test(al.chars[b])) b--;
+        spans.push({ from: off, to: off + p.length, s: al.starts[a] ?? 0, e: al.ends[b] ?? len });
+        off += p.length + 1;
+      }
+      const cuts = spans.map((sp, k) => {
+        const before = k === 0 ? Math.max(0, sp.s - 0.05) : Math.max((spans[k - 1].e + sp.s) / 2, sp.s - TAKE_HALF_PAUSE);
+        const after = k === spans.length - 1 ? Math.min(len, sp.e + 0.12) : Math.min((sp.e + spans[k + 1].s) / 2, sp.e + TAKE_HALF_PAUSE);
+        return { a: Math.max(0, Math.round(before * SAMPLE_RATE)), b: Math.min(x.length, Math.round(Math.max(before + 0.05, after) * SAMPLE_RATE)) };
+      });
+      // One level for the whole take, measured on the parts that are kept.
+      let sum = 0;
+      let count = 0;
+      let peak = 0;
+      for (const c of cuts)
+        for (let i = c.a; i < c.b; i++) {
+          sum += x[i] * x[i];
+          peak = Math.max(peak, Math.abs(x[i]));
+          count++;
+        }
+      const rms = Math.sqrt(sum / Math.max(1, count));
+      const gain = rms > 0 && peak > 0 ? Math.round(Math.min(TARGET_RMS / rms, 0.95 / peak) * 1000) / 1000 : 1;
+      const fade = Math.round(0.003 * SAMPLE_RATE);
+      const cross = Math.round(0.008 * SAMPLE_RATE);
+      for (let k = 0; k < take.length; k++) {
+        const b = want[take[k]];
+        const c = cuts[k];
+        // Where the take runs straight on into the next line (no part of a pause dropped between them), the two
+        // clips overlap in a short crossfade of the same sound, which adds back up to the take exactly: the join
+        // cannot be heard even when the voice does not pause there. Elsewhere the edge is in a pause: a short fade.
+        const overOf = (j: number): number => (j >= 0 && j < take.length - 1 && cuts[j + 1].a === cuts[j].b ? Math.min(x.length, cuts[j].b + cross) - cuts[j].b : 0);
+        const lead = overOf(k - 1);
+        const over = overOf(k);
+        const piece = x.slice(c.a, c.b + over);
+        const body = c.b - c.a;
+        if (lead) for (let i = 0; i < Math.min(lead, body); i++) piece[i] *= i / lead;
+        else for (let i = 0; i < Math.min(fade, body); i++) piece[i] *= i / fade;
+        if (over) for (let i = 0; i < over; i++) piece[body + i] *= 1 - i / over;
+        else for (let i = 0; i < Math.min(fade, body); i++) piece[body - 1 - i] *= i / fade;
+        // The line lasts up to the cut; the overlap plays under the start of the next one.
+        const dur = body / SAMPLE_RATE;
+        const words: number[] = [];
+        let inWord = false;
+        for (let i = spans[k].from; i < spans[k].to; i++) {
+          const space = /\s/.test(al.chars[i]);
+          if (!space && !inWord) words.push(Math.round(Math.min(dur, Math.max(0, (al.starts[i] ?? 0) - c.a / SAMPLE_RATE)) * 1000) / 1000);
+          inWord = !space;
+        }
+        got[b.elKey] = { file: await saveWav(`${b.elKey}.wav`, [piece]), dur, ...(words.length ? { words } : {}), take: 1, gain };
+        out.lines++;
+      }
+      out.takes++;
+    }
+  }
+  return out;
+}
+
 /** A final render stopped because its ElevenLabs lines could not be bought (the reel is held, never re-voiced). */
 export class VoiceHeldError extends Error {}
 
@@ -283,7 +437,9 @@ export class VoiceHeldError extends Error {}
  */
 async function buyEleven(reel: Reel, old: VoiceCache, onStatus?: (s: string) => void): Promise<VoiceCache['clips']> {
   const beats = storyBeats(reel.fields);
-  const tune = cleanTune({ voice: String(reel.fields.voice ?? ''), speed: Number(reel.fields.voice_speed ?? 1), warmth: Number(reel.fields.voice_warmth ?? 0), clarity: Number(reel.fields.voice_clarity ?? 0) });
+  const plain = cleanTune({ voice: String(reel.fields.voice ?? ''), speed: Number(reel.fields.voice_speed ?? ELEVEN_DEFAULT_SPEED), warmth: Number(reel.fields.voice_warmth ?? 0), clarity: Number(reel.fields.voice_clarity ?? 0) });
+  // A lifted voice: the pace is the reel's voice_speed (it may pass ElevenLabs' top speed, the read itself does not).
+  const tune = isEleven(plain.voice) && elevenRise(reel.fields) ? { ...withRise(plain, reel.fields), speed: elevenPace(reel.fields) } : plain;
   const want = beats.filter((b) => b.elKey);
   if (!want.length || !isEleven(tune.voice)) return {};
   // Ask reels: the asker's lines are bought in the asker's voice.
@@ -292,6 +448,13 @@ async function buyEleven(reel: Reel, old: VoiceCache, onStatus?: (s: string) => 
   let bought = 0;
   let credits = 0;
   const paces = new Map<number, number>();
+  // Told as one read (a town story): the lines still to buy are bought in long takes and cut apart.
+  if (reel.preset === 'town' && !want.some((b) => b.elVoice && b.elVoice !== tune.voice)) {
+    const n = await buyTakes(want, old, tune, got, onStatus);
+    bought += n.lines;
+    credits += n.chars;
+    if (n.takes) notes.push(`Read in ${n.takes} long take${n.takes === 1 ? '' : 's'} so the voice runs on from sentence to sentence.`);
+  }
   for (let i = 0; i < want.length; i++) {
     const b = want[i];
     if (got[b.elKey]) continue;
@@ -347,6 +510,9 @@ async function buyEleven(reel: Reel, old: VoiceCache, onStatus?: (s: string) => 
   return got;
 }
 
+/** Sound tracks being mixed right now, by signature: a preview and a render of one reel share the mix instead of both writing the same file. */
+const mixing = new Map<string, Promise<string>>();
+
 async function build(reel: Reel, onStatus?: (s: string) => void, final = false): Promise<Reel> {
   const old = readVoiceCache(reel.fields.vo_cache);
   if (final && reel.fields.voiceover === true) {
@@ -383,7 +549,18 @@ async function build(reel: Reel, onStatus?: (s: string) => void, final = false):
   const fields: Fields = { ...reel.fields, vo_cache: JSON.stringify({ clips } satisfies VoiceCache) };
   const sig = storyVoiceSig(fields);
   let track = old.sig === sig && old.track && (await window.marketo.voice.find(`track-${sig}.wav`)) ? old.track : null;
+  const busy = mixing.get(sig);
+  if (!track && busy) track = await busy.catch(() => null);
   if (!track) {
+    let done: (v: string) => void = () => {};
+    let fail: (e: unknown) => void = () => {};
+    const mine = new Promise<string>((res, rej) => {
+      done = res;
+      fail = rej;
+    });
+    mine.catch(() => {});
+    mixing.set(sig, mine);
+    try {
     onStatus?.(BED_STYLES.includes(fields.bed as BedStyle) ? `Mixing voice, effects and ${fields.bed} music` : 'Mixing voice and effects');
     const total = timingFor(reel.preset, fields).total;
     const ctx = new OfflineAudioContext(2, Math.max(1, Math.ceil(total * MIX_RATE)), MIX_RATE);
@@ -424,7 +601,8 @@ async function build(reel: Reel, onStatus?: (s: string) => void, final = false):
       }
       const rms = Math.sqrt(sum / Math.max(1, x.length));
       const level = ctx.createGain();
-      level.gain.value = rms > 0 ? Math.min(TARGET_RMS / rms, 0.95 / peak) : 1;
+      // A line cut from a take keeps the take's level: levelling each sentence by itself makes the short ones jump out.
+      level.gain.value = c.gain ?? (rms > 0 ? Math.min(TARGET_RMS / rms, 0.95 / peak) : 1);
       const src = ctx.createBufferSource();
       src.buffer = buf;
       src.connect(level).connect(gain);
@@ -436,6 +614,13 @@ async function build(reel: Reel, onStatus?: (s: string) => void, final = false):
     for (const c of chans) for (const v of c) peak = Math.max(peak, Math.abs(v));
     if (peak > 0.97) for (const c of chans) for (let i = 0; i < c.length; i++) c[i] *= 0.97 / peak;
     track = await saveWav(`track-${sig}.wav`, chans, MIX_RATE);
+    done(track);
+    } catch (e) {
+      fail(e);
+      throw e;
+    } finally {
+      if (mixing.get(sig) === mine) mixing.delete(sig);
+    }
   }
   const vo_cache = JSON.stringify({ clips, track, sig } satisfies VoiceCache);
   if (vo_cache === reel.fields.vo_cache && !final) return reel;

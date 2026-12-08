@@ -74,6 +74,13 @@ export function cleanInvite(s: string): string | null {
   return m ? `discord.gg/${m[1]}` : null;
 }
 
+/** The invites that count as the brand's own on Discord: its own server, and for Krypt the creator's or Krypt's. */
+export function ownInvites(b: Brand): string[] {
+  const out = [cleanInvite(b.server ?? '')];
+  if (isKryptBrand(b)) out.push(cleanInvite(b.creator?.invite ?? ''), cleanInvite(KRYPT_DISCORD));
+  return out.filter((x): x is string => !!x).map((x) => x.toLowerCase());
+}
+
 /** What is wrong with the creator details, or null. Empty fields are fine (the program is optional). */
 export function creatorProblem(c: KryptCreator | undefined): string | null {
   if (!c) return null;

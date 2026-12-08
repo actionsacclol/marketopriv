@@ -1,13 +1,13 @@
-import { AtSign, Facebook, Instagram, MessageCircle, Music2, Pin, Youtube } from 'lucide-react';
+import { AtSign, Facebook, Instagram, MessageCircle, MessagesSquare, Music2, Pin, Youtube } from 'lucide-react';
 import type { BrowserStatus, Db, IgAccount, Site } from '@shared/types';
-import { SITE_LABEL, isNetwork, netOf, planFor, postTarget, quotaKeys, sameHandle, sitesOf, ytUploadsToday } from '@shared/warmup';
+import { SITE_LABEL, hasWarmup, isNetwork, netOf, planFor, postTarget, quotaKeys, sameHandle, sitesOf, ytUploadsToday } from '@shared/warmup';
 import { useApp } from '../state/store';
 
 // One platform of one account, as the Home tiles and the Accounts cards show it.
 
-export const SITE_ICON: Record<Site, typeof AtSign> = { instagram: Instagram, youtube: Youtube, x: AtSign, tiktok: Music2, facebook: Facebook, threads: MessageCircle, pinterest: Pin };
+export const SITE_ICON: Record<Site, typeof AtSign> = { instagram: Instagram, youtube: Youtube, x: AtSign, tiktok: Music2, facebook: Facebook, threads: MessageCircle, pinterest: Pin, discord: MessagesSquare };
 /** Brand colour per platform (icon bubble and accents). */
-export const SITE_COLOR: Record<Site, string> = { instagram: '#E1306C', youtube: '#FF3B3B', x: '#E5E7EB', tiktok: '#25F4EE', facebook: '#1877F2', threads: '#D4D4D8', pinterest: '#E60023' };
+export const SITE_COLOR: Record<Site, string> = { instagram: '#E1306C', youtube: '#FF3B3B', x: '#E5E7EB', tiktok: '#25F4EE', facebook: '#1877F2', threads: '#D4D4D8', pinterest: '#E60023', discord: '#5865F2' };
 export const SITE_SHORT: Record<Site, string> = { ...SITE_LABEL, youtube: 'Shorts' };
 
 export type Tone = 'ok' | 'warn' | 'bad';
@@ -30,8 +30,10 @@ export interface SiteState {
   follows?: { done: number; cap: number };
   /** Saves (TikTok favorites, Pinterest saves); absent where the platform's saves are not counted. */
   saves?: { done: number; cap: number };
-  /** Comments, or replies on X and Threads. */
+  /** Comments, or replies on X and Threads (Discord: messages in servers). */
   comments?: { done: number; cap: number };
+  /** Direct messages sent (Discord: replies in DMs people started). */
+  messages?: { done: number; cap: number };
   minutes?: { done: number; cap: number };
 }
 
@@ -52,12 +54,13 @@ export function siteState(a: IgAccount, st: BrowserStatus | undefined, site: Sit
   const plan = planFor(a, db.sessions, undefined, site);
   const q = plan.phase.quota;
   const meters = {
-    day: plan.day,
+    day: hasWarmup(site) ? plan.day : undefined,
     phase: plan.phase.name,
     likes: { done: plan.done.likes, cap: q.likes },
     follows: { done: plan.done.follows, cap: q.follows },
     saves: quotaKeys(site).includes('saves') ? { done: plan.done.saves, cap: q.saves } : undefined,
     comments: { done: plan.done.comments, cap: q.comments },
+    messages: { done: plan.done.messages, cap: q.messages },
     minutes: { done: Math.round(plan.done.minutes * 10) / 10, cap: plan.budgetMinutes },
   };
   if (site === 'instagram') {

@@ -15,7 +15,7 @@ function show(s) {
   $('ig').textContent = s.loggedIn ? 'Instagram is signed in in this profile.' : 'Instagram is not signed in in this profile. Sign in at instagram.com as usual.';
   $('xDot').className = `dot ${s.xLoggedIn ? 'ok' : ''}`;
   $('x').textContent = s.xLoggedIn ? 'X is signed in in this profile.' : 'X is not signed in here (only needed if Marketo runs an X profile).';
-  for (const [id, key, label] of [['fb', 'facebook', 'Facebook'], ['th', 'threads', 'Threads'], ['pin', 'pinterest', 'Pinterest']]) {
+  for (const [id, key, label] of [['fb', 'facebook', 'Facebook'], ['th', 'threads', 'Threads'], ['pin', 'pinterest', 'Pinterest'], ['dc', 'discord', 'Discord']]) {
     const on = !!(s.nets && s.nets[key] && s.nets[key].loggedIn);
     $(`${id}Dot`).className = `dot ${on ? 'ok' : ''}`;
     $(id).textContent = on ? `${label} is signed in in this profile.` : `${label} is not signed in here (only needed if Marketo runs a ${label} profile).`;

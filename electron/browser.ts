@@ -24,16 +24,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
-import type { ApprovalKind, BrowserSite, BrowserStatus, IgAccount, NetProfile, NetStatus, Network, Site, YtChannelOption, ProfileScan } from '../shared/types';
+import type { ApprovalKind, BrowserSite, BrowserStatus, DcMsg, IgAccount, NetProfile, NetStatus, Network, Site, YtChannelOption, ProfileScan } from '../shared/types';
 import { REWARDS_HOME } from '../shared/campaigns';
 import { SLIDE_SITES } from '../shared/slides';
 import { studioChannelOf } from '../shared/ytChannel';
 import { resolveYtChannel } from './ytChannel';
 import * as notices from './notices';
 import * as runClock from './runClock';
-import { NETWORKS, NETWORK_LABEL, isNetwork, linkOn, localDate, netOf, normalizeHandle, planFor, postGap, quotaKeys, quotaLabel, sameHandle, siteOn, sitesOf, watchOnlyOn, ytLimit, ytUploadsToday, type Quota } from '../shared/warmup';
+import { NETWORKS, NETWORK_LABEL, hasWarmup, isNetwork, linkOn, localDate, netOf, normalizeHandle, planFor, postGap, quotaKeys, quotaLabel, sameHandle, siteOn, sitesOf, watchOnlyOn, ytLimit, ytUploadsToday, type Quota } from '../shared/warmup';
 import { rewriteNote, textProblems, type TextKind } from '../shared/humanText';
 import { HUMAN_CHECK_HOURS, humanCheckUntil } from '../shared/humanCheck';
+import { DC_PACE_LABEL, dcPoints, dcTextProblem, inShareChannel } from '../shared/discord';
+import { ownInvites } from '../shared/brand';
 import { lastPostClickAt } from '../shared/extraRuns';
 import { followsKrypt, kryptAccountsOn, isKryptOwn, isKryptPage, isSubscribeButton, isSubscribedButton, kryptFollowDue, kryptFollowLine, kryptKey, kryptRepostDue, kryptTarget, kryptVisitDue, kryptVisitOf, kryptVisitsLine, onKryptPost, showsFollowing, type KryptAccount } from '../shared/kryptFollow';
 import * as approvals from './approvals';
@@ -42,6 +44,7 @@ import type { ChromeConn, ChromeEvent } from './chromeBridge';
 import { PAGE_SCRIPT } from './pageScript';
 import * as store from './store';
 import { goalPlaybook } from '../shared/goals';
+import { KRYPT_TAG, KRYPT_TAG_BOX, hasKryptTag, kryptTagSuffix, needsKryptTag } from '../shared/kryptTag';
 import * as proxy from './proxy';
 import * as instance from './instance';
 import * as perf from './perf';
@@ -94,8 +97,7 @@ const FB_POST_URL = /^https:\/\/(www\.|m\.)?facebook\.com\/(reel\/\d+|watch\/?\?
 const isFbComposer = (url: string): boolean => /^business\./i.test(hostOf(url)) || /^\/reels?\/create/i.test(pathOf(url));
 
 const TH_HOME = 'https://www.threads.com/';
-/** Threads' own "new thread" link (a web intent): it opens the composer. */
-const TH_COMPOSE = 'https://www.threads.com/intent/post';
+// (Threads' "new thread" link, /intent/post, is no longer loaded: the composer opens from the side bar's Create, thOpenComposer.)
 const TH_HOST = /(^|\.)threads\.(com|net)$/i;
 /** Threads signs in with the Instagram account (or a Meta account). */
 const TH_SIGN_IN_HOST = /(^|\.)(threads\.com|threads\.net|instagram\.com|facebook\.com|meta\.com)$/i;
@@ -110,6 +112,18 @@ const PIN_SIGN_IN_HOST = /(^|\.)(pinterest\.(com|co\.uk|ca|com\.au|de|fr|es|it|j
 const PIN_GATED_PATH = /^\/(login|signup|password|_\/_\/authentication|oauth)(\/|$)/i;
 const PIN_URL = /^https:\/\/([a-z]+\.)?pinterest\.[a-z.]+\/pin\/[A-Za-z0-9_-]+/i;
 const PIN_CREATE_PATH = /^\/(pin-creation-tool|pin-builder|idea-pin-builder)(\/|$)/i;
+
+const DC_HOME = 'https://discord.com/channels/@me';
+/** Discord's web app (its support, status and developer pages are not it). */
+const DC_HOST = /^(www\.|canary\.|ptb\.)?discord\.com$/i;
+const DC_SIGN_IN_HOST = /(^|\.)(discord\.com|hcaptcha\.com)$/i;
+/** Signing in, verifying, giving an app or a bot access to the account, paying: all the user's. */
+const DC_GATED_PATH = /^\/(login|register|verify|reset|authorize|oauth2|billing|activate|ra)(\/|$)/i;
+/** An invite link (discord.gg/code, discord.com/invite/code) as the web app's own page for it; null when it is not one. */
+const dcInvite = (url: string): string | null => {
+  const m = /^https?:\/\/(?:www\.)?(?:discord\.gg|discord\.com\/invite|discordapp\.com\/invite)\/([A-Za-z0-9-]{2,32})\/?(?:[?#].*)?$/i.exec(url.trim());
+  return m ? `https://discord.com/invite/${m[1]}` : null;
+};
 
 /** What differs between the sites an account's windows can be on. */
 interface SiteDef {
@@ -138,11 +152,12 @@ const SITES: Record<BrowserSite, SiteDef> = {
   facebook: { label: 'Facebook', home: FB_HOME, host: FB_HOST, signIn: FB_SIGN_IN_HOST, gated: (u) => FB_GATED_PATH.test(pathOf(u)), domain: 'facebook.com' },
   threads: { label: 'Threads', home: TH_HOME, host: TH_HOST, signIn: TH_SIGN_IN_HOST, gated: (u) => TH_GATED_PATH.test(pathOf(u)), domain: 'threads.com' },
   pinterest: { label: 'Pinterest', home: PIN_HOME, host: PIN_HOST, signIn: PIN_SIGN_IN_HOST, gated: (u) => PIN_GATED_PATH.test(pathOf(u)), domain: 'pinterest.com' },
+  discord: { label: 'Discord', home: DC_HOME, host: DC_HOST, signIn: DC_SIGN_IN_HOST, gated: (u) => DC_GATED_PATH.test(pathOf(u)), domain: 'discord.com' },
 };
 
 const siteOfUrl = (url: string): BrowserSite | null => {
   const h = hostOf(url);
-  return RW_HOST.test(h) ? 'rewards' : IG_HOST.test(h) ? 'instagram' :YT_HOST.test(h) ? 'youtube' : X_HOST.test(h) ? 'x' : TT_HOST.test(h) ? 'tiktok' : FB_HOST.test(h) ? 'facebook' : TH_HOST.test(h) ? 'threads' : PIN_HOST.test(h) ? 'pinterest' : null;
+  return RW_HOST.test(h) ? 'rewards' : IG_HOST.test(h) ? 'instagram' :YT_HOST.test(h) ? 'youtube' : X_HOST.test(h) ? 'x' : TT_HOST.test(h) ? 'tiktok' : FB_HOST.test(h) ? 'facebook' : TH_HOST.test(h) ? 'threads' : PIN_HOST.test(h) ? 'pinterest' : DC_HOST.test(h) ? 'discord' : null;
 };
 /** The account has this network turned on (Instagram always). */
 const NOT_ON = (a: IgAccount, site: Site): string =>
@@ -193,11 +208,35 @@ interface Tab {
   lastUse?: number;
   /** When this tab was opened (again): how long the session on it has been going. */
   openedAt?: number;
+  /** The opening (openedAt) whose first look at the feed is done (settleIn). */
+  settledAt?: number;
+  /** Discord: when Add Reaction was last pressed here (the emoji pressed next is the reaction). */
+  dcPick?: number;
   /** X: listings in a row whose posts carried none of the hidden button names the guards count by. */
   xStrange?: number;
   /** A navigation the guard stopped since the last tool result. */
   blocked: string | null;
   queue: Promise<unknown>;
+}
+
+/** Discord: the conversation on screen (pageScript dcChat). theirs / mine = messages written by someone else / by this account. */
+interface DcChat {
+  dm: boolean;
+  guild: string;
+  channel: string;
+  theirs: number;
+  mine: number;
+  unknown: number;
+  /** The account's own names could be read (without them nobody can say whose a message is). */
+  known: boolean;
+  /** The account's own messages at the end of what is on screen, since somebody else last wrote. */
+  tail?: number;
+  /** The server's name (its icon's label). */
+  name?: string;
+  /** Slow mode's wait is showing under the box. */
+  slow?: boolean;
+  /** There is a box to type in (a channel the account cannot write in has none). */
+  box?: boolean;
 }
 
 interface Snap {
@@ -212,10 +251,13 @@ interface Snap {
   me: string | null;
   /** TikTok's security check is showing. */
   captcha?: boolean;
+  /** Discord: the words of a limit bar or a "prove yourself" notice on screen ("" = none). */
+  limit?: string;
   channel: { id: string; name: string } | null;
   /** X only: posts on screen, and how many of them carry the hidden like / unlike name the guards go by. */
   xPosts?: number;
   xNamed?: number;
+  dc?: DcChat | null;
   lines: string[];
   more: number;
 }
@@ -248,6 +290,7 @@ interface Target {
   creator: string;
   /** The thread a comment or message sent from here goes into (pageScript threadOf). */
   thread?: string;
+  dc?: DcChat | null;
 }
 
 interface Focus {
@@ -263,6 +306,7 @@ interface Focus {
   /** The thread a message or comment typed here goes into (pageScript threadOf). */
   thread?: string;
   lang?: string;
+  dc?: DcChat | null;
 }
 
 interface Deps {
@@ -480,7 +524,7 @@ function broadcastSoon(): void {
   }, 300);
 }
 
-const OUTDATED_EXT = 'The Krypt Marketo extension in that Chrome profile is an older version without this site (YouTube needs 0.2, X 0.3, TikTok 0.4, Facebook, Threads and Pinterest 0.5, Content Rewards 0.10). The user reloads it: chrome://extensions > Krypt Marketo > the reload arrow (or Load unpacked again from the folder the Accounts page shows). Then try again.';
+const OUTDATED_EXT = 'The Krypt Marketo extension in that Chrome profile is an older version without this site (YouTube needs 0.2, X 0.3, TikTok 0.4, Facebook, Threads and Pinterest 0.5, Content Rewards 0.10, Discord 1.2). The user reloads it: chrome://extensions > Krypt Marketo > the reload arrow (or Load unpacked again from the folder the Accounts page shows). Then try again.';
 
 /**
  * The Chrome profile an account runs in. When the user picked one for it and that profile is not open, the hub opens
@@ -781,7 +825,7 @@ function threadsTextRule(a: IgAccount, kind: 'post' | 'comment', text: string, t
 }
 
 /** Text-first platforms: the post has to be read before acting on it (videos make their own time by playing). */
-const READ_SITES = new Set<BrowserSite>(['threads', 'x', 'pinterest', 'facebook']);
+const READ_SITES = new Set<BrowserSite>(['threads', 'x', 'pinterest', 'facebook', 'discord']);
 
 /** How long reading a post of this many words takes a person: a glance, then about 4 words a second. */
 const readMs = (words: number): number => Math.min(35_000, rand(3000, 5500) + Math.min(words, 400) * rand(180, 260));
@@ -903,26 +947,45 @@ function readFirst(tab: Tab, a: IgAccount, t: Target): string | null {
   return null;
 }
 
-async function mouseClick(tab: Tab, x: number, y: number): Promise<void> {
-  const base = { x: Math.round(x), y: Math.round(y), button: 'left', clickCount: 1 };
-  // A hand moves the mouse along a slight curve, fast in the middle and slow at both ends, from wherever it was left.
-  const from = tab.mouse ?? { x: base.x + rand(-220, 220), y: base.y + rand(-160, 160) };
-  const bend = { x: (from.x + base.x) / 2 + rand(-90, 90), y: (from.y + base.y) / 2 + rand(-70, 70) };
-  const steps = Math.round(rand(7, 13));
+/** Move the mouse to a point the way a hand does: along a slight curve, fast in the middle and slow at both ends, from wherever it was left. */
+async function mouseTo(tab: Tab, x: number, y: number): Promise<void> {
+  const to = { x: Math.round(x), y: Math.round(y) };
+  const from = tab.mouse ?? { x: to.x + rand(-220, 220), y: to.y + rand(-160, 160) };
+  const far = Math.hypot(to.x - from.x, to.y - from.y);
+  const bend = { x: (from.x + to.x) / 2 + rand(-90, 90) * Math.min(1, far / 300), y: (from.y + to.y) / 2 + rand(-70, 70) * Math.min(1, far / 300) };
+  // A longer way takes more steps (and so more time), a nudge only a few.
+  const steps = Math.round(rand(7, 13) + Math.min(10, far / 140));
   for (let i = 1; i < steps; i++) {
     const s = i / steps;
     const e = s < 0.5 ? 2 * s * s : 1 - (-2 * s + 2) ** 2 / 2;
-    const px = (1 - e) * (1 - e) * from.x + 2 * (1 - e) * e * bend.x + e * e * base.x;
-    const py = (1 - e) * (1 - e) * from.y + 2 * (1 - e) * e * bend.y + e * e * base.y;
+    const px = (1 - e) * (1 - e) * from.x + 2 * (1 - e) * e * bend.x + e * e * to.x;
+    const py = (1 - e) * (1 - e) * from.y + 2 * (1 - e) * e * bend.y + e * e * to.y;
     await cdp(tab, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: Math.round(px), y: Math.round(py) });
     await sleep(rand(8, 24));
   }
-  await cdp(tab, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: base.x, y: base.y });
-  tab.mouse = { x: base.x, y: base.y };
+  await cdp(tab, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: to.x, y: to.y });
+  tab.mouse = to;
+}
+
+async function mouseClick(tab: Tab, x: number, y: number): Promise<void> {
+  const base = { x: Math.round(x), y: Math.round(y), button: 'left', clickCount: 1 };
+  await mouseTo(tab, base.x, base.y);
   await sleep(rand(60, 160));
   await cdp(tab, 'Input.dispatchMouseEvent', { ...base, type: 'mousePressed' });
   await sleep(rand(45, 120));
   await cdp(tab, 'Input.dispatchMouseEvent', { ...base, type: 'mouseReleased' });
+}
+
+/** The mouse resting over the middle of the page (the post being read), where a hand leaves it while scrolling and watching. */
+async function mouseOverContent(tab: Tab, always = false): Promise<void> {
+  const m = tab.mouse;
+  // Discord: the chat is the middle pane (servers and channels take the left third, members the right edge).
+  const lo = tab.site === 'discord' ? 0.44 : 0.3;
+  const hi = tab.site === 'discord' ? 0.68 : 0.72;
+  const inside = !!m && m.x > tab.vw * lo && m.x < tab.vw * hi && m.y > tab.vh * 0.2 && m.y < tab.vh * 0.85;
+  if (inside && !always) return;
+  const near = inside && m ? { x: m.x + rand(-90, 90), y: m.y + rand(-70, 70) } : { x: tab.vw * rand(lo + 0.06, hi - 0.08), y: tab.vh * rand(0.32, 0.7) };
+  await mouseTo(tab, Math.max(tab.vw * lo, Math.min(tab.vw * hi, near.x)), Math.max(tab.vh * 0.2, Math.min(tab.vh * 0.85, near.y)));
 }
 
 const KEYS: Record<string, { code: string; vk: number; text?: string }> = {
@@ -1044,13 +1107,47 @@ async function typeText(tab: Tab, text: string, rich = false): Promise<void> {
   }
 }
 
+/** Sites where the hub's own input is shaped the most like a hand's (the user asked for it on these two, 2026-12-07). */
+const WALK_SITES = new Set<BrowserSite>(['instagram', 'threads', 'discord']);
+
 async function wheel(tab: Tab, total: number): Promise<void> {
-  const x = Math.round(tab.vw * rand(0.4, 0.6));
-  const y = Math.round(tab.vh * rand(0.4, 0.6));
-  const steps = Math.max(2, Math.min(8, Math.round(Math.abs(total) / 160)));
-  for (let i = 0; i < steps; i++) {
-    await cdp(tab, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY: Math.round(total / steps) });
-    await sleep(rand(35, 90));
+  if (!WALK_SITES.has(tab.site)) {
+    const x = Math.round(tab.vw * rand(0.4, 0.6));
+    const y = Math.round(tab.vh * rand(0.4, 0.6));
+    const steps = Math.max(2, Math.min(8, Math.round(Math.abs(total) / 160)));
+    for (let i = 0; i < steps; i++) {
+      await cdp(tab, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY: Math.round(total / steps) });
+      await sleep(rand(35, 90));
+    }
+    return;
+  }
+  // A wheel turns where the mouse is, so the mouse goes over the post first. It turns in notches (100px each in
+  // Chrome), a few quick ones per flick of the finger with a short rest between flicks, and now and then it goes a
+  // little too far and comes back.
+  await mouseOverContent(tab);
+  const at = tab.mouse ?? { x: Math.round(tab.vw / 2), y: Math.round(tab.vh / 2) };
+  const dir = total < 0 ? -1 : 1;
+  const notch = async (d: number): Promise<void> => {
+    await cdp(tab, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x: at.x, y: at.y, deltaX: 0, deltaY: 100 * d });
+  };
+  let left = Math.max(1, Math.round(Math.abs(total) / 100));
+  const over = left >= 4 && Math.random() < 0.15 ? Math.round(rand(1, 2)) : 0;
+  left += over;
+  while (left > 0) {
+    const flick = Math.min(left, Math.round(rand(2, 5)));
+    for (let i = 0; i < flick; i++) {
+      await notch(dir);
+      await sleep(rand(22, 70));
+    }
+    left -= flick;
+    if (left > 0) await sleep(rand(140, 420));
+  }
+  if (over) {
+    await sleep(rand(350, 800));
+    for (let i = 0; i < over; i++) {
+      await notch(-dir);
+      await sleep(rand(40, 110));
+    }
   }
 }
 
@@ -1072,6 +1169,11 @@ interface Verdict {
   krypt?: boolean;
   /** A like on one of Krypt's own Shorts during a visit (paced like engagement, outside any limit). */
   ytLike?: boolean;
+  /** Discord: a message's own number. The mouse goes over it (its buttons show); nothing is pressed. */
+  hover?: boolean;
+  /** Discord: the conversation a typed message goes into, and the channel's name. */
+  dc?: DcChat | null;
+  channel?: string;
 }
 
 /** Likes on Krypt's Shorts per account today (a visit likes its one or two newest: this is the ceiling). */
@@ -1084,6 +1186,71 @@ const ytKryptLikesToday = (a: IgAccount): number => {
 
 /** Taking back a like or a repost: people almost never do, and a like flipped off and on again is a bot's mark. */
 const UNDO_LABEL = /^(unlike|remove (like|love|care|haha|wow|sad|angry)|undo repost|remove repost)\b/i;
+
+// ── Instagram: the AI label ─────────────────────────────────────────────────
+// User, 2026-12-08: the switch for AI-generated content on the caption step "needs to always be checked. for all
+// instagram uploads with marketo". So the hub holds Share back while it is off.
+interface AiLabel { found: boolean; on: boolean; advanced: 'open' | 'closed' | 'none'; name: string }
+const IG_AI_RULE = "Every upload to Instagram goes out with the AI label on (the user's rule).";
+const IG_AI_LINE = /\bAI\b.{0,40}(label|generated|info|content)|(label|generated|made|created).{0,30}\bAI\b/i;
+const IG_CREATE = /create|new post|new reel/i;
+
+/** Share pressed in the Create dialog: why it is held back, or a note when Instagram offers no such switch. */
+async function igAiLabel(tab: Tab): Promise<{ stop?: string; note?: string }> {
+  const s = await inPage<AiLabel | null>(tab, 'window.__mk.aiLabel ? window.__mk.aiLabel() : null').catch(() => null);
+  if (!s) return { note: 'NOTE: the hub could not check the AI label switch on this dialog; if the post went out without it, say so in the session report. ' };
+  if (s.on) return {};
+  if (s.found)
+    return { stop: `Not shared: the "${s.name || 'AI label'}" switch in this dialog is off. ${IG_AI_RULE} browser_snapshot, click that switch (the listing then shows it as checked; if Instagram asks to confirm the label, confirm it), then press Share again.` };
+  if (s.advanced === 'closed')
+    return { stop: `Not shared: the AI label is not on yet. ${IG_AI_RULE} browser_snapshot and turn on the "Add AI label" switch under the caption (a hashtag list open over the form hides it: click the caption box and press Space first; on some accounts it is under "Advanced settings", browser_scroll down if that is not listed), then press Share again.` };
+  return { note: 'NOTE: Instagram showed no AI label switch in this dialog, so the post went out without one. Say so in the session report as NEEDS YOU. ' };
+}
+
+/**
+ * #krypt typed at the end of the caption of an upload that lacks it (shared/kryptTag.ts). Answers with a note for the
+ * AI. It never throws and never stops the post: an upload it could not be added to goes out as it is.
+ */
+async function addKryptTag(tab: Tab, t: Target): Promise<string> {
+  const missed = `NOTE: ${KRYPT_TAG} is not in this post and the hub could not type it in, so it went out without it (no need to redo it; end the next caption with ${KRYPT_TAG}). `;
+  const re = KRYPT_TAG_BOX[tab.site];
+  if (!re) return '';
+  type Box = { ok: boolean; x?: number; y?: number; clear?: boolean; value: string };
+  const known = (t.texts.find((x) => re.test(x.name)) ?? (tab.site === 'youtube' ? undefined : t.texts[0]))?.value ?? '';
+  try {
+    const box = await inPage<Box | null>(tab, `window.__mk.captionBox ? window.__mk.captionBox(${JSON.stringify(re.source)}, ${JSON.stringify(known)}) : null`);
+    if (!box?.ok) return missed;
+    if (hasKryptTag(box.value)) return '';
+    await sleep(rand(300, 600));
+    // A real click into the box, then the caret to the end of what it holds.
+    if (box.clear && box.x !== undefined && box.y !== undefined) {
+      await mouseClick(tab, box.x, box.y);
+      await sleep(rand(250, 500));
+    }
+    const end = await inPage<Box | null>(tab, 'window.__mk.captionEnd()');
+    if (!end?.ok || !(await focusInField(tab))) return missed;
+    if (process.platform !== 'darwin') {
+      await pressKey(tab, 'End', 2);
+      await sleep(rand(150, 350));
+    }
+    await typeText(tab, kryptTagSuffix(end.value));
+    await sleep(rand(500, 900));
+    const after = await inPage<Box | null>(tab, 'window.__mk.captionEnd()');
+    if (!after || !hasKryptTag(after.value)) return missed;
+    return `The hub typed ${KRYPT_TAG} at the end of the caption (every post here carries it; end the next caption with it yourself). `;
+  } catch {
+    return missed;
+  }
+}
+
+/** The same as a line of the listing, before Share is pressed. */
+function igAiHead(snap: Snap): string | null {
+  if (!snap.modal || !IG_CREATE.test(snap.modal)) return null;
+  const sw = snap.lines.find((l) => /^\[\d+\] (checkbox|switch) /.test(l) && IG_AI_LINE.test(l));
+  if (sw) return /\((?:[^()]*, )?checked(?:, [^()]*)?\)\s*$/.test(sw) ? null : `AI LABEL IS OFF: ${sw.slice(0, 100)}. ${IG_AI_RULE} Click it before Share (the hub holds Share back while it is off).`;
+  if (!snap.lines.some((l) => /advanced settings/i.test(l))) return null;
+  return `Before Share: turn on the "Add AI label" switch on this step, under the caption. It is not in this listing: a hashtag list open over the form hides it (click the caption box and press Space, or click an empty part of the form), and on some accounts it is under "Advanced settings". ${IG_AI_RULE} The hub holds Share back while it is off.`;
+}
 
 /** What clicking this element does, judged from its label and where it is. */
 function classify(t: Target): Verdict {
@@ -1332,9 +1499,150 @@ function classifyPin(t: Target): Verdict {
   return { kind: 'free' };
 }
 
+// ── Discord ─────────────────────────────────────────────────────────────────
+// A user account in the web app, used the way a member uses it: reading the servers it is in, reacting, short
+// messages where a server allows them, answering DMs people start. Joining a server is its "follow", a reaction its
+// "like", a message in a server its "comment", a DM reply its "message".
+// Never by an AI: friend requests, a DM to someone who did not write first, voice / video / stages, Nitro and anything
+// paid, giving an app or a bot access, creating or managing servers, invites, mass mentions.
+const DC_VERIFY = /are you human|verify (your|by) (phone|email)|verification required|suspicious activity|unusual activity|we need to make sure|not a robot/i;
+const DC_COLD =
+  'Not sent: nobody but the account itself has written in this chat. Marketo never opens a DM with someone who did not write first (unasked DMs are what gets Discord accounts reported and disabled). Leave it; when they write, answer them here.';
+const DC_NO_FRIENDS = 'Marketo does not send friend requests on Discord (requests to strangers are one of the first things Discord flags). People who want to talk add or message the account themselves; accepting a request somebody sent is fine.';
+/** An emoji in Discord's picker: its picture's own name (":thumbsup:") or the emoji itself. */
+const dcEmoji = (t: Target): boolean => (t.role === 'button' || t.tag === 'button' || t.role === 'gridcell' || t.role === 'option') && (/^:[\w+-]{1,40}:$/.test(t.name.trim()) || (/\p{Extended_Pictographic}/u.test(t.name) && t.name.trim().length <= 12));
+
+function classifyDc(t: Target): Verdict {
+  const n = t.name.trim().toLowerCase();
+  const path = pathOf(t.url);
+  const isButton = t.role === 'button' || t.tag === 'button';
+  const dlg = `${t.dialog} ${t.dialogText.slice(0, 300)}`;
+  if (t.tag === 'li') return { kind: 'free', hover: true };
+  const inDm = /^\/channels\/@me\/\d+/i.test(path);
+  if (inDm && t.tag === 'a' && /^https?:/i.test(t.href) && (!DC_HOST.test(hostOf(t.href)) || !!dcInvite(t.href) || /^\/(invite|oauth2|api)\b/i.test(pathOf(t.href))))
+    return { kind: 'never', why: 'Never open a link, a file or an invite somebody sent in a DM: that is how Discord accounts get stolen, and most DMs from strangers with a link are scams aimed at this account. Do not answer those either. Tell the user if it looks real.' };
+  if (inDm && (isButton || t.tag === 'a') && /^(accept invite|join server|join community|join guild|join|joined)$/.test(n))
+    return { kind: 'never', why: 'No server is joined through an invite that came in a DM (the classic way accounts get pulled into scam servers). If the user wants this server, they say so, and it gets looked up and joined from its own page.' };
+  if (DC_VERIFY.test(dlg)) return { kind: 'never', why: 'Discord is asking for proof of a person (a captcha, a phone or an email check). The user does that themselves in the Chrome tab; wait for them.' };
+  if (/^(log ?out|switch accounts?|add (an )?account|manage accounts|delete account|disable account)\b/.test(n)) return { kind: 'never' };
+  if (/\((voice|stage) channel\)|\b(voice|stage) channel\b/.test(n) || /^(mute|unmute|deafen|undeafen)$/.test(n) || /^(join (voice|call|stage)|start (a )?(voice|video) call|connect to voice|share your screen|go live|turn on camera|start an activity)\b/.test(n))
+    return { kind: 'never', why: 'Voice, video, stages and screen sharing are not for an AI (it would sit in a voice channel on this computer\'s microphone). Text channels only.' };
+  if (/^(add friend|send friend request|add to friends)\b/.test(n)) return { kind: 'never', why: DC_NO_FRIENDS };
+  if (/\b(nitro|server boosts?|boost this server|quests?)\b/.test(n) || /^(subscribe|buy|purchase|upgrade|redeem|send (a )?gift|gift)\b/.test(n)) return { kind: 'never', why: 'Nitro, boosts, gifts, quests and anything paid on Discord are the user\'s.' };
+  if (/^(authori[sz]e|add (an? )?(app|bot)|add to server)\b/.test(n)) return { kind: 'never', why: 'Giving an app or a bot access to the account or a server is the user\'s to decide.' };
+  if (/^(create (a |my own )?server|add a server|create my own|create invite|invite (people|friends|to server)|server settings|edit channel|create channel|create category|create event|delete server|transfer ownership)\b/.test(n))
+    return { kind: 'never', why: `"${t.name}" sets up or changes a server, or invites people into one: that is the user's to do.` };
+  // Reactions: one already under a message ("👍, 3 reactions, press to react"), or a quick reaction in its hover bar.
+  if (/press to react|^react with\b|^click to react\b|\breactions?, /.test(n)) return t.pressed || /press to remove|remove (your )?reaction/.test(n) ? { kind: 'free' } : { kind: 'like' };
+  // Joining a server is the account's "follow" there.
+  if ((isButton || t.tag === 'a') && /^(accept invite|join server|join community|join guild)$/.test(n)) return { kind: 'follow' };
+  if (isButton && /^join [^ ]/.test(n) && !/\b(voice|call|stage|stream|activity|event|thread|game|vc)\b/.test(n)) return { kind: 'follow' };
+  if (/^leave server$/.test(n)) return { kind: 'unfollow', action: 'Leave this Discord server' };
+  if (isButton && (/^\/settings/i.test(path) || /user settings|edit (user )?profile|my account/i.test(dlg)) && /^(save|save changes|done|confirm|update|apply)\b/.test(n))
+    return { kind: 'profile', action: `Press "${t.name}" in the Discord account settings`, text: t.texts.map((x) => `${x.name}: ${x.value}`).join('\n') || undefined };
+  if ((isButton || t.role === 'menuitem') && /^(delete|delete message|block|report|report message|remove friend|ignore|close dm|kick|ban|timeout|mark as spam|submit report)\b/.test(n)) return { kind: 'other', action: `Press "${t.name}" on Discord`, text: t.texts[0]?.value, always: true };
+  return { kind: 'free' };
+}
+
+/**
+ * Discord sends with Enter. A DM chat's box is a message (only into a chat somebody else wrote in first); a server
+ * channel's box is the account's "comment" there; a profile card's "Message @name" box would open a new DM: never.
+ */
+function classifyEnterDc(f: Focus): Verdict {
+  const name = (f.name ?? '').toLowerCase();
+  const path = pathOf(f.url ?? '');
+  if (/add friend|friend request|their discord username|with their username/.test(name)) return { kind: 'never', why: DC_NO_FRIENDS };
+  if (/^\/settings/i.test(path) || /^(about me|pronouns|display name|bio|custom status|set a custom status|nickname|what.s cookin)/.test(name)) return { kind: 'free' };
+  // The quick switcher, an emoji or GIF search, a server's own forms: Enter only looks something up or goes on.
+  if (!f.multiline && !/^message\b|reply|send a message/.test(name)) return { kind: 'free' };
+  const inDm = /^\/channels\/@me\/\d+/i.test(path);
+  if (/^message @/.test(name) && (!inDm || !!f.dialog)) return { kind: 'never', why: DC_COLD };
+  if (inDm) {
+    const dc = f.dc;
+    if (dc && dc.theirs === 0 && (dc.known || dc.mine + dc.unknown === 0)) return { kind: 'never', why: DC_COLD };
+    return { kind: 'message', action: 'Answer this Discord DM', text: f.value, dc };
+  }
+  return { kind: 'comment', action: 'Send this message in the Discord channel', text: f.value, dc: f.dc, channel: /#\s*([^\s#]+)\s*$/.exec(name)?.[1] };
+}
+
+/**
+ * Why a Discord message can't go out as written (null = fine). Servers remove (and their bots report) links, invites
+ * and mass mentions from members nobody knows; the same line pasted in several places is what Discord's own spam
+ * filter looks for.
+ */
+function discordTextRule(a: IgAccount, v: Verdict): string | null {
+  if ((v.kind !== 'comment' && v.kind !== 'message') || !v.text?.trim()) return null;
+  const brand = store.get().brand;
+  const warm = planFor(a, store.get().sessions, undefined, 'discord').phase.id;
+  const rec = store.dcServer(a.id, v.dc?.guild ?? '');
+  const pointed = Date.parse(rec?.pointedAt ?? '');
+  return dcTextProblem(v.kind, v.text, {
+    brand: brand.name ?? '',
+    site: brand.site ?? '',
+    early: warm === 'lurk' || warm === 'engage',
+    server: rec,
+    channel: v.channel,
+    repliedBefore: (v.dc?.mine ?? 0) > 0,
+    invites: ownInvites(brand),
+    careful: store.dcCareful(),
+    pointerWait: Number.isFinite(pointed) ? hoursTo(pointed, store.dcPace().pointerHours) : 0,
+  });
+}
+
+/** The channel a Discord message box belongs to ("Message #free-plays" -> "free-plays"). */
+const dcChannelOf = (boxName: string | undefined): string | undefined => /#\s*([^\s#]+)\s*$/.exec(boxName ?? '')?.[1];
+/** The box is in the channel its server gives to members' own picks, plays or reads: a few lines with numbers are normal there. */
+const dcShare = (a: IgAccount, site: BrowserSite, url: string, channel: string | undefined): boolean => site === 'discord' && inShareChannel(store.dcServer(a.id, guildOf(url)), channel);
+/** A line pointing at the profile went out: its server keeps the time, so the next one waits (pointerHours). */
+function noteDcPointer(a: IgAccount, site: BrowserSite, v: Verdict, url: string): void {
+  const g = v.dc?.guild || guildOf(url);
+  if (site === 'discord' && v.kind === 'comment' && g && v.text && dcPoints(v.text)) store.saveDcServer(a.id, g, { pointedAt: new Date().toISOString() });
+}
+
+/** The server a Discord page belongs to ("" on the DM side and everywhere else). */
+const guildOf = (url: string): string => /^\/channels\/(\d+)/.exec(pathOf(url))?.[1] ?? '';
+const hoursTo = (since: number, hours: number): number => Math.ceil((since + hours * 3_600_000 - Date.now()) / 3_600_000);
+const SET_PACE = 'The number is the user\'s (set_settings discord_pace); never change it on your own.';
+
+/**
+ * Discord's own pacing, on top of the day's numbers (shared/discord.ts, research 2026-12-07): joins far apart, reading
+ * before reacting and writing in a server the hub joined, the rules on record before the first message, a server
+ * that is closed stays closed. Null = go on.
+ */
+function dcGuard(a: IgAccount, kind: Verdict['kind'], url: string, dc?: DcChat | null): string | null {
+  const pace = store.dcPace();
+  if (kind === 'follow') {
+    const joins = store.dcJoins(a.id);
+    const wait = joins.length ? hoursTo(joins[0], pace.joinGapHours) : 0;
+    if (wait > 0) return `Not joined: this account joined a server ${Math.max(1, Math.round((Date.now() - joins[0]) / 3_600_000))}h ago, and the gap is ${pace.joinGapHours} ${DC_PACE_LABEL.joinGapHours} (Discord names joining servers quickly as spam, and moderators see every join date). About ${wait}h to go: read in the servers it is already in. ${SET_PACE}`;
+    const week = joins.filter((t) => Date.now() - t < 7 * 86_400_000).length;
+    if (week >= pace.joinsPerWeek) return `Not joined: ${week} server joins in the last 7 days, and the cap is ${pace.joinsPerWeek} a week. A real member is active in a handful of servers; more joins make the account look like an advertiser. ${SET_PACE}`;
+    return null;
+  }
+  if (kind !== 'like' && kind !== 'comment' && kind !== 'unfollow') return null;
+  const g = dc?.guild || guildOf(url);
+  if (!g) return null;
+  const rec = store.dcServer(a.id, g);
+  const where = rec?.name || dc?.name || 'this server';
+  if (rec?.closed && kind !== 'unfollow') return `Nothing goes into ${where}: it is closed for this account (${rec.closed}). Read only there, or leave it alone. Only the user reopens it (discord_server with closed "").`;
+  const joined = Date.parse(rec?.joinedAt ?? '');
+  if (Number.isFinite(joined)) {
+    const hours = kind === 'like' ? pace.firstReactionHours : kind === 'comment' ? pace.firstMessageHours : pace.leaveHours;
+    const wait = hoursTo(joined, hours);
+    if (wait > 0)
+      return kind === 'unfollow'
+        ? `Not left: the account joined ${where} less than ${hours}h ago, and a join followed by a quick leave is what moderators and Discord flag. About ${wait}h to go. ${SET_PACE}`
+        : `Not yet in ${where}: the account joined it under ${hours}h ago (${DC_PACE_LABEL[kind === 'like' ? 'firstReactionHours' : 'firstMessageHours']}: ${hours}). New members who ${kind === 'like' ? 'react' : 'write'} right away are what server bots and moderators watch for. About ${wait}h to go: read the rules channel, the pins and the last day of chat. ${SET_PACE}`;
+  }
+  // Careful mode only: the rules are on record before the first message (otherwise the page just suggests it).
+  if (kind === 'comment' && !rec?.rules && store.dcCareful())
+    return `No message in ${where} yet (careful mode): the hub has no record of its rules. Open its rules channel (and the pins of the channel you want to write in), read them, then save what they allow with discord_server (server ${g}: rules in a line or two, share_channel if members post their own picks, plays or reads somewhere, promo_channel if members may advertise their own work or server somewhere, naming_ok only if the rules say so). When unsure, the answer is no. Then write.`;
+  return null;
+}
+
 /** What clicking an element does on the platform the tab is on. */
 const verdictOn = (site: BrowserSite, x: Target, a: IgAccount): Verdict =>
-  site === 'youtube' ? classifyYt(x, a) : site === 'x' ? classifyX(x) : site === 'tiktok' ? classifyTt(x) : site === 'facebook' ? classifyFb(x) : site === 'threads' ? classifyTh(x) : site === 'pinterest' ? classifyPin(x) : classify(x);
+  site === 'youtube' ? classifyYt(x, a) : site === 'x' ? classifyX(x) : site === 'tiktok' ? classifyTt(x) : site === 'facebook' ? classifyFb(x) : site === 'threads' ? classifyTh(x) : site === 'pinterest' ? classifyPin(x) : site === 'discord' ? classifyDc(x) : classify(x);
 
 /** Boxes where Enter only starts a new line: captions, descriptions, titles and new-post composers (X's "Post text" too: Enter never sends there). */
 const COMPOSER_BOX = /caption|post text|what.s happening|add another post|on your mind|start a thread|new thread|compose|description|describe|tell (everyone|viewers)|title|write something|create (a )?(post|pin|reel)/i;
@@ -1355,6 +1663,7 @@ const chatPlace = (url: string, dialog: string): boolean => /^\/(direct|messages
  */
 function classifyEnter(f: Focus, site: BrowserSite): Verdict {
   if (!f.editable || f.search || !f.value) return { kind: 'free' };
+  if (site === 'discord') return classifyEnterDc(f);
   const name = f.name ?? '';
   const url = f.url ?? '';
   const dialog = f.dialog ?? '';
@@ -1375,7 +1684,7 @@ function quotaLine(a: IgAccount, site: Site = 'instagram'): string {
   const net = isNetwork(site);
   const watch = net ? netOf(a, site)?.watchOnly : a.watchOnly;
   const flags = [watch ? `WATCH-ONLY (no ${quotaKeys(site).filter((k) => k !== 'minutes').map((k) => quotaLabel(k, site)).join(', ')})` : '', a.status === 'paused' ? 'PAUSED' : ''].filter(Boolean).join(' · ');
-  return `Today${net ? ` on ${NETWORK_LABEL[site]} (warm-up day ${plan.day}, ${plan.phase.name})` : ''} for ${a.handle}: ${quotaKeys(site).map((k) => `${Math.round(plan.done[k] * 10) / 10}/${k === 'minutes' ? plan.budgetMinutes : q[k]} ${quotaLabel(k, site)}`).join(', ')}.${flags ? ` ${flags}.` : ''}`;
+  return `Today${net ? ` on ${NETWORK_LABEL[site]}${hasWarmup(site) ? ` (warm-up day ${plan.day}, ${plan.phase.name})` : ''}` : ''} for ${a.handle}: ${quotaKeys(site).map((k) => `${Math.round(plan.done[k] * 10) / 10}/${k === 'minutes' ? plan.budgetMinutes : q[k]} ${quotaLabel(k, site)}`).join(', ')}.${flags ? ` ${flags}.` : ''}`;
 }
 
 function ytLine(a: IgAccount): string {
@@ -1407,7 +1716,7 @@ function longPending(a: IgAccount): { id: string; title: string } | null {
   return l && Date.now() - l.at < LONG_HOLD_MS ? l : null;
 }
 /** Seconds the hub stays on the page after Post / Share / Publish, so the upload finishes before anything else opens. */
-const POST_SETTLE_S: Record<Site, number> = { instagram: 25, youtube: 0, x: 8, tiktok: 25, facebook: 40, threads: 30, pinterest: 20 };
+const POST_SETTLE_S: Record<Site, number> = { instagram: 25, youtube: 0, x: 8, tiktok: 25, facebook: 40, threads: 30, pinterest: 20, discord: 0 };
 /** Sites where a post was lost by leaving mid-upload: after the fixed wait, the click keeps waiting while the page still shows the upload, up to UPLOAD_HOLD_MS in all. */
 const UPLOAD_WATCH = new Set<BrowserSite>(['facebook', 'threads']);
 const UPLOAD_HOLD_MS = 5 * 60_000;
@@ -1539,6 +1848,7 @@ const LANG_SETTING: Record<Network, string> = {
   facebook: 'Settings & privacy > Language and region',
   threads: 'Settings > Language, or the Instagram app language',
   pinterest: 'Settings > Profile > Language',
+  discord: 'User Settings > Language',
 };
 
 /** X / TikTok: why the AI may not act in this window (null = fine). */
@@ -1556,6 +1866,15 @@ async function netBlock(tab: Tab, a: IgAccount, lang: string): Promise<string | 
   if (SITES[n].gated(url)) {
     await noteHumanCheck(tab, a, url);
     return `${L} is asking for a login or a security check. The user has to do that themselves in the ${place}; wait for them.`;
+  }
+  if (n === 'discord' && (await inPage<boolean>(tab, 'window.__mk.dcCaptcha()').catch(() => false))) {
+    await noteHumanCheck(tab, a, url, true);
+    return `Discord is showing an "are you human" check. The user solves it themselves in the ${place}; wait for them, then take a fresh browser_snapshot. It usually means the account moved too fast (joins, messages): slow down afterwards.`;
+  }
+  const dcLimit = n === 'discord' ? await inPage<string>(tab, 'window.__mk.dcLimit()').catch(() => '') : '';
+  if (dcLimit) {
+    await noteHumanCheck(tab, a, url, true);
+    return `Discord is showing "${dcLimit}": the account is being limited or asked to prove itself. Stop everything on Discord now and tell the user in plain words; only they can deal with it (and nothing may be retried or worked around). Discord stays read-only for this account for the next ${HUMAN_CHECK_HOURS} hours. Discord's rules do not allow automating a user account, so the next step after this can be the account being disabled: the user decides whether to go on at all.`;
   }
   if (n === 'tiktok' && (await inPage<boolean>(tab, 'window.__mk.captcha()').catch(() => false))) {
     await noteHumanCheck(tab, a, url, true);
@@ -1607,6 +1926,12 @@ function rewardsHead(tab: Tab, a: IgAccount, snap: Snap): string[] {
     `${snap.url} · scrolled ${snap.y}/${snap.max}px${snap.modal ? ` · a dialog is open ("${snap.modal}"); only the dialog is listed` : ''}`,
     'Here you read campaigns, rules and submissions, press "Submit clip", paste a post link and send it. Joining or leaving campaigns, connecting accounts, money and settings are the user\'s.',
   ];
+  // A dialog with a tick box still empty ("I've read the requirements and accept..."): its button does nothing until
+  // the box is ticked, and nothing on the page says so.
+  if (snap.modal) {
+    const open = snap.lines.filter((l) => /^\[\d+\] checkbox /.test(l) && !/\((?:[^()]*, )?checked(?:, [^()]*)?\)\s*$/.test(l) && !/\bdisabled\b[^"]*$/.test(l));
+    if (open.length) head.push(`NOT TICKED YET: ${open.map((l) => l.slice(0, 110)).join(' · ')}. browser_click its number first (the listing then shows it as checked); the dialog's button does nothing before that.`);
+  }
   if (tab.blocked) {
     head.push(`Blocked: ${tab.blocked.slice(0, 120)} did not open (only contentrewards.com opens here).`);
     tab.blocked = null;
@@ -1697,7 +2022,25 @@ async function readNet(tab: Tab, a: IgAccount, snap: Snap): Promise<string[]> {
     tab.blocked = null;
   }
   if (SITES[n].gated(snap.url)) head.push('This is a login / security page: the user handles it. Do not type here.');
-  if (snap.captcha) head.push('TikTok is showing a security check: the user solves it. Do not click it; wait, then look again.');
+  if (snap.captcha) head.push(`${L} is showing a security check: the user solves it. Do not click it; wait, then look again.`);
+  if (n === 'discord' && snap.limit)
+    head.push(`Discord is showing "${snap.limit}": the account is being limited or asked to prove itself. Stop everything on Discord now and tell the user in plain words; only they can deal with it, and nothing may be retried or worked around. Discord is read-only for this account for the next ${HUMAN_CHECK_HOURS} hours. Automating a user account is against Discord's rules, so the next step after this can be the account being disabled: the user decides whether to go on at all.`);
+  if (n === 'discord' && !SITES[n].gated(snap.url)) {
+    const dc = snap.dc;
+    if (dc?.dm) head.push(dc.theirs ? 'A DM chat: they have written here, so it can be answered (type in the Message box, Enter sends). A line or two, what they asked.' : 'A DM chat nobody but the account has written in: nothing can be sent here (no DMs to people who did not write first).');
+    else if (dc?.channel) {
+      head.push('A server channel. Every message has a number: browser_click on it points the mouse at it and its Add Reaction / Reply buttons appear. Enter in the Message box sends. Read the channel (and the rules channel of the server) before writing in it.');
+      const rec = store.dcServer(a.id, dc.guild);
+      const why = dcGuard(a, 'comment', snap.url, dc);
+      if (rec?.closed) head.push(`This server is closed for the account (${rec.closed}): read only.`);
+      else if (why && !rec?.rules && !Number.isFinite(Date.parse(rec?.joinedAt ?? ''))) head.push(`No rules on record for this server (id ${dc.guild}): read its rules channel, then discord_server saves what they allow. No message goes out here before that (careful mode).`);
+      else if (why) head.push(why);
+      else if (!rec?.rules && !rec?.plan) head.push(`Nothing on record for this server yet (id ${dc.guild}). Before writing here, look at its rules channel and save what matters with discord_server (rules, share_channel, plan); a channel worth pulling from is saved with discord_source.`);
+      else if (rec) head.push(`This server, as recorded: ${rec.rules ?? '(no rules saved)'}${rec.promo ? ` Members' own work goes in #${rec.promo}.` : store.dcCareful() ? ' No channel for members\' own work on record: no product names or links here.' : ''}${rec.naming ? ' Naming your own product when asked is allowed, with "i make it" said.' : ''}${rec.share ? ` Members' own posts (picks, plays, clips, submissions) go in #${rec.share.split(',').map((x) => x.trim()).filter(Boolean).join(', #')}: lines with links and numbers are fine there.` : ''}${rec.plan ? ` The plan here: ${rec.plan}` : ''}`);
+      if (dc.slow) head.push('Slow mode is on here and its wait is running: nothing can be sent in this channel right now. Do not retry.');
+      else if (dc.box === false) head.push('There is no message box here: the account cannot write in this channel (a rules screen to accept, a role it lacks, or a time-out). A rules screen or questions the server asks are for the user to finish if they ask for anything but ticking its rules.');
+    }
+  }
   // X's rebuilt site: posts on screen, none with the names the hub counts likes and replies by. Twice in a row (a page
   // still loading can look like this once): the AI is told to hold back, and the user is told on Home.
   if (n === 'x' && !snap.modal && (snap.xPosts ?? 0) >= 3) {
@@ -1737,6 +2080,8 @@ async function read(tab: Tab, a: IgAccount, full = false): Promise<{ snap: Snap;
     tab.lastMove = Date.now();
   }
   await noteHumanCheck(tab, a, snap.url, snap.captcha);
+  if (tab.site === 'discord' && snap.limit) await noteHumanCheck(tab, a, snap.url, true);
+  if (tab.site === 'discord' && snap.dc?.guild) store.seenDcServer(a.id, snap.dc.guild, snap.dc.name);
   if (tab.site === 'rewards') return { snap, text: listing(rewardsHead(tab, a, snap), snap) };
   // Krypt's profile already showing "Following" settles the one-time follow without a click.
   const kp = isKryptPage(tab.site, snap.url);
@@ -1773,6 +2118,8 @@ async function read(tab: Tab, a: IgAccount, full = false): Promise<{ snap: Snap;
     tab.blocked = null;
   }
   if (GATED_PATH.test(pathOf(snap.url))) head.push('This is a login / security page: the user handles it. Do not type here.');
+  const aiHead = igAiHead(snap);
+  if (aiHead) head.push(aiHead);
   return { snap, text: listing(head, snap, headExtras(tab, a), tab) };
 }
 
@@ -1944,6 +2291,269 @@ function listing(head: string[], snap: Snap, extra: string[] = [], tab?: Tab): s
   return text;
 }
 
+// ── Getting around like a person (Instagram, Threads) ──────────────────────
+// A page the hub loads by its address arrives the way a typed address or a bookmark does: a whole new page load with
+// nothing before it. A person does that a few times a day; a session made only of such loads (the composer's own
+// link, a profile, the inbox, each by address) is what a script looks like. So on these two sites the hub gets to a
+// page the way a hand does (user, 2026-12-07: "on instagram we don't directly go to the create reel page, we go to the
+// homepage, then click create on the left sidebar"):
+//   - a session starts on the feed, and looks at it for a moment before going anywhere;
+//   - a page with a link on screen (the side bar's Home / Explore / Reels / Messages / Profile, a name in the feed,
+//     a post on a profile) is reached by clicking that link;
+//   - a profile with no link on screen is found with the site's search box, typed at a person's speed;
+//   - the composer opens from the side bar's Create (igOpenCreate, thOpenComposer), never from a link;
+//   - only when none of that works is the address loaded (a shared link opened in the browser), and the log says so.
+
+/** How a page was reached. */
+type Walk = 'there' | 'link' | 'search' | 'typed';
+
+const normPath = (p: string): string => p.toLowerCase().replace(/\/+$/, '') || '/';
+/** The same page of a site (www and a trailing slash aside; the query only counts when the target has one). */
+function samePage(now: string, target: string): boolean {
+  try {
+    const a = new URL(now);
+    const b = new URL(target);
+    return normPath(a.pathname) === normPath(b.pathname) && (!b.search || a.search === b.search);
+  } catch {
+    return false;
+  }
+}
+
+/** Names Instagram keeps for its own pages (never a profile). */
+const IG_OWN_PATHS = new Set(['explore', 'reels', 'reel', 'p', 'tv', 'direct', 'accounts', 'stories', 'about', 'legal', 'privacy', 'terms', 'developer', 'api', 'web', 'emails', 'challenge', 'press', 'your_activity', 'notifications', 'create', 'ads', 'directory', 'graphql', 'static', 'session', 'oauth', 'nametag', 'tags', 'locations', 'lite', 'archive', 'accounts_center', 'download', 'help', 'meta', 'ai', 'popular', 'topics', 'saved']);
+/** The handle when this address is somebody's profile page ('' when it is anything else). */
+function profileIn(site: BrowserSite, target: string): string {
+  try {
+    const u = new URL(target);
+    if (u.search || (site !== 'instagram' && site !== 'threads')) return '';
+    if (site === 'threads') return /^\/@([\w.]{1,30})\/?$/.exec(u.pathname)?.[1] ?? '';
+    const m = /^\/([A-Za-z0-9._]{1,30})\/?$/.exec(u.pathname);
+    return m && !IG_OWN_PATHS.has(m[1].toLowerCase()) ? m[1] : '';
+  } catch {
+    return '';
+  }
+}
+
+/** Links that open a composer by address: a person presses Create instead (the attach tools do that). */
+const composeLink = (site: BrowserSite, target: string): boolean => (site === 'instagram' && /^\/create(\/|$)/i.test(pathOf(target))) || (site === 'threads' && /^\/intent(\/|$)/i.test(pathOf(target)));
+
+/** Press a numbered element that only moves around the site (a link, a menu entry). False when it is gone, covered, or would do more than that. */
+async function pressFree(tab: Tab, a: IgAccount, ref: number): Promise<boolean> {
+  if (!ref) return false;
+  const t = await inPage<Target>(tab, `window.__mk.target(${ref})`).catch(() => null);
+  if (!t || t.gone || t.covered || verdictOn(tab.site, t, a).kind !== 'free') return false;
+  await mouseClick(tab, t.x, t.y);
+  return true;
+}
+
+/** Wait until the tab shows the target page (or the site moved it on by itself after the click: /reels/ becomes /reels/<one>/). */
+async function arrived(tab: Tab, from: string, target: string, ms: number): Promise<boolean> {
+  const started = Date.now();
+  while (Date.now() - started < ms) {
+    await sleep(250);
+    const now = await tab.s.url().catch(() => '');
+    if (!now) continue;
+    if (samePage(now, target)) return true;
+    // The link clicked was the target's own: a different page a moment later is where the site sends it.
+    if (now !== from && Date.now() - started > 1500 && SITES[tab.site].host.test(hostOf(now))) return true;
+  }
+  return false;
+}
+
+const refIn = (tab: Tab, expr: string): Promise<number> => inPage<number>(tab, expr).catch(() => 0);
+const hrefRef = (tab: Tab, url: URL): Promise<number> => refIn(tab, `window.__mk.byHref(${JSON.stringify(url.pathname)}, ${JSON.stringify(url.search)})`);
+const nameRef = (tab: Tab, re: string, kind?: 'field' | 'press'): Promise<number> => refIn(tab, `window.__mk.byName(${JSON.stringify(re)}${kind ? `, ${JSON.stringify(kind)}` : ''})`);
+
+/** Look for something on the page for a while (a panel sliding in, results loading): its number, or 0. */
+async function awaitRef(find: () => Promise<number>, ms: number): Promise<number> {
+  for (const until = Date.now() + ms; ; ) {
+    const ref = await find();
+    if (ref || Date.now() >= until) return ref;
+    await sleep(350);
+  }
+}
+
+/** What is open on top of the page: nothing, a dialog that only shows something (a post, a picture), or one somebody is working in (typed text, a file, a composer). */
+async function dialogOnTop(tab: Tab): Promise<'none' | 'viewer' | 'work'> {
+  const d = await inPage<{ name: string; typed: boolean; files: boolean } | null>(tab, 'window.__mk.dialogState()').catch(() => null);
+  if (!d) return 'none';
+  return d.typed || d.files || /create|new (post|thread|reel)|discard|edit|compose|reply/i.test(d.name) ? 'work' : 'viewer';
+}
+
+/** A dialog that only shows something is closed with Escape; one somebody is working in is left alone. */
+async function closeViewer(tab: Tab): Promise<boolean> {
+  if ((await dialogOnTop(tab)) !== 'viewer') return false;
+  await pressKey(tab, 'Escape');
+  await sleep(rand(600, 1000));
+  return true;
+}
+
+/** Find a profile through the site's own search: open it, type the name, press the result. */
+async function walkBySearch(tab: Tab, a: IgAccount, who: string, target: string): Promise<boolean> {
+  const from = await tab.s.url().catch(() => '');
+  const u = new URL(target);
+  if (tab.site === 'threads') {
+    const search = new URL('/search', u.origin);
+    if (!samePage(from, search.href)) {
+      if (!(await pressFree(tab, a, await hrefRef(tab, search))) || !(await arrived(tab, from, search.href, 6000))) return false;
+      await sleep(rand(700, 1400));
+    }
+  } else {
+    if (!(await pressFree(tab, a, await nameRef(tab, '^search$', 'press')))) return false;
+    await sleep(rand(700, 1300));
+  }
+  const box = await awaitRef(() => nameRef(tab, '^search', 'field'), 4000);
+  const t = box ? await inPage<Target>(tab, `window.__mk.target(${box})`).catch(() => null) : null;
+  if (!t || t.gone || t.covered || !t.editable) return false;
+  await mouseClick(tab, t.x, t.y);
+  await sleep(rand(250, 500));
+  if (t.value) {
+    await inPage<boolean>(tab, `window.__mk.selectAll(${box})`).catch(() => false);
+    await pressKey(tab, 'Backspace');
+    await sleep(rand(150, 300));
+  }
+  await typeText(tab, who.toLowerCase());
+  // The results come in a moment after the last key; a person reads down them before pressing one.
+  const hit = await awaitRef(() => hrefRef(tab, u), 6000);
+  if (!hit) return false;
+  await sleep(rand(500, 1300));
+  const before = await tab.s.url().catch(() => from);
+  return (await pressFree(tab, a, hit)) && (await arrived(tab, before, target, 7000));
+}
+
+/**
+ * Discord: a channel of another server has no link on screen until that server is open. Press the server's icon in
+ * the server bar (direct messages: the Home icon), then the channel in its list.
+ */
+async function dcWalk(tab: Tab, a: IgAccount, from: string, target: string, byLink: () => Promise<boolean>): Promise<boolean> {
+  const m = /^\/channels\/(@me|\d+)(?:\/(\d+))?/i.exec(pathOf(target));
+  if (!m) return false;
+  const here = /^\/channels\/(@me|\d+)/i.exec(pathOf(await tab.s.url().catch(() => from)))?.[1];
+  if (here !== m[1]) {
+    const icon = await refIn(tab, `window.__mk.byGuild(${JSON.stringify(m[1] === '@me' ? 'home' : m[1])})`);
+    if (!(await pressFree(tab, a, icon))) return false;
+    await sleep(rand(900, 1700));
+    const now = await tab.s.url().catch(() => '');
+    if (!new RegExp(`^/channels/${m[1]}(/|$)`, 'i').test(pathOf(now))) return false;
+  }
+  // The server opens on a channel of its own: asked for that server only, or for the one it opened on, it is there.
+  if (!m[2] || samePage(await tab.s.url().catch(() => ''), target)) return true;
+  await sleep(rand(600, 1400));
+  return byLink();
+}
+
+/** A session that just opened looks at the feed for a moment before it goes anywhere. */
+async function settleIn(tab: Tab): Promise<void> {
+  if (!tab.openedAt || Date.now() - tab.openedAt > 20_000 || tab.settledAt === tab.openedAt) return;
+  tab.settledAt = tab.openedAt;
+  await sleep(rand(2500, 5500));
+  if (Math.random() < 0.6) {
+    await wheel(tab, tab.vh * rand(0.3, 0.7));
+    tab.lastMove = Date.now();
+    await sleep(rand(1500, 4000));
+  }
+}
+
+/**
+ * Take an Instagram or Threads tab to a page of that site the way a person gets there (see above). The tab is open
+ * and it is this tab's turn. Never throws for a click that did not work out: the address is loaded instead.
+ */
+async function walkTo(tab: Tab, a: IgAccount, target: string): Promise<Walk> {
+  const def = SITES[tab.site];
+  const typed = async (): Promise<Walk> => {
+    await tab.s.load(target);
+    return 'typed';
+  };
+  let how: Walk = 'typed';
+  try {
+    const from = await tab.s.url().catch(() => '');
+    // Signed out, a sign-in or check page, or off the site: there is nothing to click through.
+    if (!def.host.test(hostOf(from)) || def.gated(from) || HUMAN_CHECK_PATH.test(pathOf(from)) || !(await tab.s.cookies().catch(() => ({ loggedIn: false }))).loggedIn) return await typed();
+    // Already on it: a tab that just opened there stays as it is; otherwise asking for the page again is a refresh
+    // (to see a new post on the profile), as it always was. loadPace keeps that to once in 2 minutes.
+    if (samePage(from, target)) return tab.openedAt && Date.now() - tab.openedAt < 20_000 ? 'there' : await typed();
+    await settleIn(tab);
+    const u = new URL(target);
+    const byLink = async (): Promise<boolean> => (await pressFree(tab, a, await hrefRef(tab, u))) && (await arrived(tab, from, target, 7000));
+    if (await byLink()) how = 'link';
+    // A post or picture open on top of the page hides the links under it.
+    else if (samePage(await tab.s.url().catch(() => from), target)) how = 'link';
+    else if ((await closeViewer(tab)) && (await byLink())) how = 'link';
+    else if (tab.site === 'discord' && (await dcWalk(tab, a, from, target, byLink))) how = 'link';
+    else {
+      const who = profileIn(tab.site, target);
+      if (who && (await walkBySearch(tab, a, who, target).catch(() => false))) how = 'search';
+      else how = await typed();
+    }
+  } catch {
+    how = await typed();
+  }
+  if (how !== 'typed') await sleep(rand(900, 1500));
+  deps.log('info', `[browser] ${a.handle} ${def.label}: ${pathOf(target) || target} reached by ${how === 'link' ? 'clicking its link' : how === 'search' ? 'searching the name' : 'loading the address (no link to it on screen)'}`);
+  return how;
+}
+
+/** The file picker of the dialog that is open (a composer's own). */
+const dialogPickers = (tab: Tab): Promise<number[]> => filePickers(tab, '[role=dialog] input[type=file]').catch(() => []);
+
+/**
+ * Instagram: open the Create dialog the way a person does: on the feed, the side bar's Create, then Post in the
+ * little menu it opens (or the side bar's own "Post" entry, where Instagram shows that instead). True once the dialog's file picker is there; false leaves the page for the AI to open it by hand.
+ */
+async function igOpenCreate(tab: Tab, a: IgAccount): Promise<boolean> {
+  if ((await dialogPickers(tab)).length) return true;
+  try {
+    const now = await tab.s.url();
+    if (!IG_HOST.test(hostOf(now)) || GATED_PATH.test(pathOf(now)) || (await dialogOnTop(tab)) === 'work') return false;
+    if (normPath(pathOf(now)) !== '/') await walkTo(tab, a, HOME);
+    else await settleIn(tab);
+    await sleep(rand(1200, 3200));
+    // The entry is "Create" / "New post" (it opens a small menu with Post in it) or, on newer layouts, "Post"
+    // itself, which opens the dialog directly.
+    let menu = false;
+    if (!(await pressFree(tab, a, await nameRef(tab, '^(create|new post)$', 'press')))) {
+      if (!(await pressFree(tab, a, await nameRef(tab, '^post$', 'press')))) return false;
+      menu = true;
+    }
+    for (const until = Date.now() + 9000; Date.now() < until; ) {
+      await sleep(rand(600, 1000));
+      if ((await dialogPickers(tab)).length) break;
+      // Create opens a small menu on most accounts (Post, AI, Live video...): Post is the one.
+      if (!menu) menu = await pressFree(tab, a, await nameRef(tab, '^post$', 'press'));
+    }
+  } catch {
+    /* the answer below says what to do by hand */
+  }
+  const ok = (await dialogPickers(tab)).length > 0;
+  deps.log('info', `[browser] ${a.handle} Instagram: ${ok ? 'opened Create from the side bar' : 'could not open Create from the side bar (left to the AI)'}`);
+  return ok;
+}
+
+/**
+ * Threads: open the composer the way a person does: the side bar's Create (the plus), else the feed's own
+ * "What's new?" row. True when something was pressed; the caller then waits for the dialog's file picker.
+ */
+async function thOpenComposer(tab: Tab, a: IgAccount): Promise<boolean> {
+  let pressed = false;
+  try {
+    const now = await tab.s.url();
+    if (!TH_HOST.test(hostOf(now)) || TH_GATED_PATH.test(pathOf(now)) || (await dialogOnTop(tab)) === 'work') return false;
+    await closeViewer(tab);
+    await settleIn(tab);
+    await sleep(rand(800, 2200));
+    for (const re of ['^create$', '^what.s new']) {
+      if (!(await pressFree(tab, a, await nameRef(tab, re, 'press')))) continue;
+      pressed = true;
+      for (let i = 0; i < 6 && !(await dialogPickers(tab)).length; i++) await sleep(700);
+      if ((await dialogPickers(tab)).length) break;
+    }
+  } catch {
+    /* the answer says what to do by hand */
+  }
+  deps.log('info', `[browser] ${a.handle} Threads: ${pressed ? 'opened the composer from Create' : 'could not open the composer from Create (left to the AI)'}`);
+  return pressed;
+}
+
 function account(handle?: string): IgAccount {
   const d = store.get();
   if (!d.igAccounts.length) throw new Error('No Instagram account in the hub yet. save_account adds one; then the user signs in on the Accounts page.');
@@ -1978,9 +2588,11 @@ async function withTab(handle: string | undefined, site: BrowserSite, fn: (tab: 
     const busy = ytPeers(a).find((p) => (tabOf(p.id, 'youtube')?.settleUntil ?? 0) > Date.now());
     if (busy) return { ok: false, text: `${busy.handle}'s Short is still going up in this Chrome profile's YouTube tab (the same one ${a.handle} uses). browser_wait with site "youtube" for ${busy.handle}, then come back.` };
   }
+  // Instagram and Threads: the tab opens where it is (the feed when it is new) and walks to the page from there.
+  const walk = typeof open === 'string' && WALK_SITES.has(site) ? open : '';
   if (open) {
     try {
-      tab = await openInTurn(a, site, open === true ? undefined : open);
+      tab = await openInTurn(a, site, open === true || walk ? undefined : open);
     } catch (e) {
       return { ok: false, text: (e as Error).message };
     }
@@ -2005,6 +2617,7 @@ async function withTab(handle: string | undefined, site: BrowserSite, fn: (tab: 
         if (t.conn) ytLast.set(t.conn.id, { accountId: a.id, at: Date.now() });
         return g.note ? { ...out, text: `${g.note}\n${out.text}` } : out;
       }
+      if (walk) await walkTo(t, store.findAccount(a.id), walk);
       return await fn(t, store.findAccount(a.id));
     } catch (e) {
       return { ok: false, text: (e as Error).message };
@@ -2138,11 +2751,11 @@ export async function listYtChannels(accountId: string): Promise<YtChannelOption
 }
 
 // ── What a Chrome profile is signed in to (the setup wizard's Accounts step) ─
-const SCAN_SITES: Site[] = ['instagram', 'youtube', 'x', 'tiktok', 'facebook', 'threads', 'pinterest'];
+const SCAN_SITES: Site[] = ['instagram', 'youtube', 'x', 'tiktok', 'facebook', 'threads', 'pinterest', 'discord'];
 /** A platform tab an AI drove this recently is in use: a profile scan does not load pages in it. */
 const SCAN_LEAVE_MS = 5 * 60_000;
 /** Sites whose page names the signed-in user (Facebook goes by a Page, picked later). */
-const HANDLE_SITES = new Set<Site>(['instagram', 'x', 'tiktok', 'threads', 'pinterest']);
+const HANDLE_SITES = new Set<Site>(['instagram', 'x', 'tiktok', 'threads', 'pinterest', 'discord']);
 /** Facebook's list of the Pages the signed-in user manages. */
 const FB_PAGES_URL = 'https://www.facebook.com/pages/?category=your_pages';
 
@@ -2442,15 +3055,20 @@ async function openNow(handle?: string, url?: string, site?: BrowserSite): Promi
     /* no such account: withTab says so */
   }
   let target = url?.trim();
+  // A Discord invite, however it was written, is the app's own page for it.
+  if (target && dcInvite(target)) target = dcInvite(target)!;
   let s: BrowserSite = site ?? (target && /^https?:/i.test(target) ? siteOfUrl(target) : null) ?? 'instagram';
   if (target) {
     if (target.startsWith('/')) target = `${new URL(SITES[s].home).origin}${target}`;
     const on = siteOfUrl(target);
+    // (Before the pace count: a link that is never opened is not a page load.)
+    if (on && (!site || on === site) && composeLink(on, target))
+      return Promise.resolve({ ok: false, text: `Not opened: a composer link is not how people start a post on ${SITES[on].label}. browser_attach_reel (or browser_attach_slides) with site "${on}" opens the composer from the side bar's Create itself and puts the file in${on === 'threads' ? '; for a text-only thread press the side bar\'s "Create" from a browser_snapshot' : ''}.` });
     if (on && acct && /^https:\/\//i.test(target)) {
       const slow = loadPace(`${acct.id}|${on}`, target);
       if (slow) return Promise.resolve({ ok: false, text: `Not opened. ${slow}` });
     }
-    if (!/^https:\/\//i.test(target) || !on) return Promise.resolve({ ok: false, text: 'Only pages of the account\'s platforms open here (instagram.com, youtube.com, x.com, tiktok.com, facebook.com, threads.com, pinterest.com; each once turned on for the account), and contentrewards.com with site "rewards".' });
+    if (!/^https:\/\//i.test(target) || !on) return Promise.resolve({ ok: false, text: 'Only pages of the account\'s platforms open here (instagram.com, youtube.com, x.com, tiktok.com, facebook.com, threads.com, pinterest.com, discord.com; each once turned on for the account), and contentrewards.com with site "rewards".' });
     if (site && on !== site) return Promise.resolve({ ok: false, text: `That URL is on ${SITES[on].domain}, not ${SITES[site].domain}.` });
     s = on;
     // The tab is leaving its page anyway: the hub's own follow of Krypt goes first when one is still open.
@@ -2808,10 +3426,10 @@ const textKindOf = (v: Verdict, site: Site): TextKind | null =>
   v.kind === 'comment' || (site === 'youtube' && v.kind === 'other' && !!v.text) ? 'comment' : v.kind === 'message' ? 'message' : v.kind === 'post' ? 'post' : null;
 
 /** Why this text would read as machine-written (shared/humanText), against what was already sent. Empty = fine. */
-function unnatural(kind: TextKind, site: Site, text: string | undefined): string[] {
+function unnatural(kind: TextKind, site: Site, text: string | undefined, share = false): string[] {
   if (!text?.trim()) return [];
   const earlier = kind === 'post' ? [] : [...sentNow[kind], ...store.recentTexts(kind)].filter((e, i, all) => all.indexOf(e) === i);
-  return textProblems(kind, site, text, earlier);
+  return textProblems(kind, site, text, earlier, { share });
 }
 
 function noteSent(kind: TextKind | null, text: string | undefined): void {
@@ -2867,9 +3485,28 @@ async function approve(tab: Tab, a: IgAccount, v: Verdict, url: string, client: 
       return { ok: false, text: `Not sent. ${why}` };
     }
   }
+  if (tab.site === 'discord' && (v.kind === 'comment' || v.kind === 'message' || v.kind === 'unfollow')) {
+    const pace = store.dcPace();
+    const row = v.dc?.known ? v.dc.tail ?? 0 : 0;
+    const why =
+      dcGuard(a, v.kind, url, v.dc) ??
+      (v.kind === 'unfollow'
+        ? null
+        : v.dc?.slow
+          ? 'Slow mode is on in this channel and its wait is still running. Do not try again here: read on, or go to another channel. A message queued for the moment slow mode ends is what a bot does.'
+          : v.kind === 'comment' && row >= pace.rowInChannel
+            ? `The last ${row} messages in this channel are this account's: nobody talks to a room like that. Wait until someone else has written (the cap is ${pace.rowInChannel} in a row; the user's number).`
+            : v.kind === 'message' && row >= pace.rowInDm
+              ? `The last ${row} messages in this DM are this account's and they have not answered. Stop here: a follow-up into silence is where a chat turns into spam and gets reported (the cap is ${pace.rowInDm} in a row; the user's number).`
+              : discordTextRule(a, v));
+    if (why) {
+      deps.log('info', `[browser] ${a.handle} Discord ${v.kind} held back: ${why.slice(0, 80)} (${client})`);
+      return { ok: false, text: `Not sent. ${why}` };
+    }
+  }
   // Text that reads as machine-written is what gets an account restricted: it is sent back for a rewrite, before the user is asked.
   const tk = textKindOf(v, tab.site);
-  const problems = tk ? unnatural(tk, tab.site, v.text) : [];
+  const problems = tk ? unnatural(tk, tab.site, v.text, tk === 'comment' && dcShare(a, tab.site, url, v.channel)) : [];
   if (tk && problems.length) {
     deps.log('info', `[browser] ${a.handle} ${tk} held back for a rewrite on ${tab.site}: ${problems.join('; ')} (${client})`);
     return { ok: false, text: rewriteNote(tk, problems, true) };
@@ -2903,9 +3540,20 @@ export function toolClick(handle: string | undefined, ref: number, client: strin
     }
     if (tab.site === 'rewards') return rewardsClick(tab, a, ref, t);
 
-    const judge = (x: Target): Verdict => verdictOn(tab.site, x, a);
-    const v = judge(t);
+    // Discord: an emoji pressed in the picker that Add Reaction just opened is a reaction (counted like a like).
+    const picking = tab.site === 'discord' && !!tab.dcPick && Date.now() - tab.dcPick < 90_000;
+    const judge = (x: Target): Verdict => {
+      const j = verdictOn(tab.site, x, a);
+      return picking && j.kind === 'free' && !j.hover && dcEmoji(x) ? { kind: 'like' } : j;
+    };
+    let v = judge(t);
+    if (v.hover) {
+      await mouseTo(tab, t.x, t.y);
+      await sleep(rand(500, 900));
+      return { ok: true, text: `Pointed at message [${ref}]${t.creator ? ` (by ${t.creator})` : ''}: its buttons (Add Reaction, Reply) are listed with it now. Nothing was pressed.\n${(await read(tab, store.findAccount(a.id))).text}` };
+    }
     let note = '';
+    let aiNote = '';
     let approvalId: string | null = null;
     let auto = false;
     if (v.kind === 'never') return { ok: false, text: v.why ?? `"${t.name}" is for the user to press, not an AI.` };
@@ -2932,6 +3580,10 @@ export function toolClick(handle: string | undefined, ref: number, client: strin
     }
     // Today's repost of one of Krypt's posts (shared/kryptFollow.ts): outside the repost limit, once a day per platform.
     const kryptRepost = v.kind === 'repost' && onKrypt ? kryptRepostDue(a, tab.site, store.get().settings.firstRunAt) : null;
+    if (tab.site === 'discord' && isCounted(v.kind)) {
+      const stop = dcGuard(a, v.kind, t.url, t.dc);
+      if (stop) return { ok: false, text: stop };
+    }
     if (isCounted(v.kind)) {
       if (kryptRepost) checkActive(a, 'reposts', tab.site);
       else if (kryptOwed) checkActive(a, 'follows', tab.site);
@@ -2944,6 +3596,24 @@ export function toolClick(handle: string | undefined, ref: number, client: strin
     } else if (v.ytLike) {
       await engagePause(tab);
     } else if (v.kind !== 'free') {
+      // #krypt on every Instagram, TikTok and YouTube Shorts post (shared/kryptTag.ts): missing, the hub types it in.
+      // It is never a reason to hold the post back.
+      const newPost = v.kind === 'post' && (tab.site !== 'instagram' || IG_CREATE.test(t.dialog));
+      if (newPost && needsKryptTag(tab.site, v.text, t.texts.map((x) => x.value), /long video/.test(v.action ?? ''))) {
+        aiNote += await addKryptTag(tab, t);
+        const now = await inPage<Target>(tab, `window.__mk.target(${ref})`).catch(() => null);
+        if (!now || now.gone || now.covered)
+          return { ok: false, text: `${aiNote}Not pressed yet: something sits over "${t.name}" now${now?.covered ? ` (${now.covered})` : ''}. browser_snapshot, close that list (click an empty part of the form) and press it again.` };
+        const again = judge(now);
+        if (again.kind !== 'post') return { ok: false, text: `${aiNote}Not pressed yet: the page changed. browser_snapshot and press it again.` };
+        t = now;
+        v = again;
+      }
+      if (tab.site === 'instagram' && v.kind === 'post' && IG_CREATE.test(t.dialog)) {
+        const ai = await igAiLabel(tab);
+        if (ai.stop) return { ok: false, text: `${aiNote}${ai.stop}` };
+        aiNote += ai.note ?? '';
+      }
       const r = await approve(tab, a, v, t.postUrl || t.url, client, threadKey(t.thread, t.postUrl, t.url));
       if ('ok' in r) return r;
       approvalId = r.id;
@@ -2966,6 +3636,10 @@ export function toolClick(handle: string | undefined, ref: number, client: strin
     if (opensRepostMenu(tab.site, t) && t.words) tab.menuPost = { url: t.postUrl || t.url, creator: t.creator, at: Date.now() };
     const before = t.name;
     await mouseClick(tab, t.x, t.y);
+    if (tab.site === 'discord') tab.dcPick = v.kind === 'free' && /^add (super )?reaction$/i.test(t.name.trim()) ? Date.now() : v.kind === 'like' ? 0 : tab.dcPick;
+    // A join is kept the moment it is pressed (the pacing counts it); a leave confirmed in its dialog closes the server for good.
+    if (tab.site === 'discord' && v.kind === 'follow') store.noteDcJoin(a.id);
+    if (tab.site === 'discord' && v.kind === 'unfollow' && t.dialog && guildOf(t.url)) store.saveDcServer(a.id, guildOf(t.url), { closed: 'left' });
     if (v.kind === 'free' && /^(next|previous|go to next|go to previous|next video|previous video)\b/i.test(t.name.trim())) tab.lastMove = Date.now();
     await sleep(rand(650, 1100));
 
@@ -3044,6 +3718,7 @@ ${page.text}` };
       if (v.kind === 'comment') kryptCommented(a.id, tab.site, t);
       if (v.kind === 'message' && tab.site !== 'youtube') store.recordAction(a.handle, t.postUrl || t.url, 'message', { creator: t.creator || undefined, note: v.text, thread: t.thread }, tab.site);
       noteSent(textKindOf(v, tab.site), v.text);
+      noteDcPointer(a, tab.site, v, t.url);
       const long = v.kind === 'post' && tab.site === 'youtube' ? longPending(a) : null;
       if (long) {
         longUploads.delete(a.id);
@@ -3087,7 +3762,7 @@ ${page.text}` };
         note += `Stayed on the page ${waited}s so it could finish going up. Sending it used one of today's post slots; it is not proof the post exists. Check now that it is really up (the profile, or the Published list): if it is, mark_posted (a reel) or log_posts with its link. If it is still uploading in the listing below, browser_wait and look again. If it never shows up, post_failed with platform "${tab.site}" gives the slot back for one more try. `;
       }
     }
-    return { ok: true, text: `${note}Clicked [${ref}] "${before}".\n${(await read(tab, store.findAccount(a.id))).text}` };
+    return { ok: true, text: `${note}${aiNote}Clicked [${ref}] "${before}".\n${(await read(tab, store.findAccount(a.id))).text}` };
   }));
 }
 
@@ -3141,6 +3816,10 @@ async function submitWithEnter(tab: Tab, a: IgAccount, client: string): Promise<
     await pressKey(tab, 'Enter');
     return null;
   }
+  if (v.kind === 'never') {
+    deps.log('info', `[browser] ${a.handle} Enter refused on ${tab.site}: ${(v.why ?? '').slice(0, 90)} (${client})`);
+    return { ok: false, text: v.why ?? 'That is for the user to send, not an AI.' };
+  }
   const r = await approve(tab, a, v, f.postUrl || f.url || '', client, threadKey(f.thread, f.postUrl, f.url));
   if ('ok' in r) return r;
   const now = await inPage<Focus>(tab, 'window.__mk.focus()');
@@ -3151,6 +3830,7 @@ async function submitWithEnter(tab: Tab, a: IgAccount, client: string): Promise<
   if (v.kind === 'comment') kryptCommented(a.id, tab.site, f);
   if (v.kind === 'message' && tab.site !== 'youtube') store.recordAction(a.handle, f.postUrl || f.url || '', 'message', { creator: f.creator || undefined, note: v.text, thread: f.thread }, tab.site);
   noteSent(textKindOf(v, tab.site), v.text);
+  noteDcPointer(a, tab.site, v, f.url || '');
   deps.log('info', `[browser] ${a.handle} ${v.kind} ${r.auto ? 'sent (approvals off)' : 'approved and sent'} (${client})`);
   return null;
 }
@@ -3184,6 +3864,8 @@ export function toolType(handle: string | undefined, ref: number, text: string, 
     const xReply = tab.site === 'x' && /post text|post your reply/i.test(t.name) && (t.dialog || t.dialogText ? /replying to/i.test(t.dialogText) : /\/status\/\d+/.test(pathOf(t.url)));
     const search = t.type === 'search' || /search/i.test(t.name);
     let box: TextKind | null = search ? null : xReply || /comment|reply/i.test(t.name) ? 'comment' : /message/i.test(t.name) ? 'message' : null;
+    // Discord names every box "Message …": in a server channel it is the account's comment there, in a DM a message.
+    if (tab.site === 'discord' && box) box = /^\/channels\/@me\//i.test(pathOf(t.url)) ? 'message' : 'comment';
     // Sent with Enter from a box nothing names: judged the way Enter will judge it (classifyEnter), so a comment or
     // message in another UI language is checked before typing too.
     if (!box && !search && opts.submit) {
@@ -3198,7 +3880,7 @@ export function toolType(handle: string | undefined, ref: number, text: string, 
       return { ok: false, text: `[${ref}] "${t.name}" already ends with exactly this text (an earlier call typed it), so it was not typed again. browser_snapshot to check the box; to replace what it holds, call browser_type with clear: true.` };
     if (box) {
       const whole = opts.clear || !t.value ? text : `${t.value}${text}`;
-      const problems = unnatural(box, tab.site, whole);
+      const problems = unnatural(box, tab.site, whole, box === 'comment' && dcShare(a, tab.site, t.url, dcChannelOf(t.name)));
       if (problems.length) {
         deps.log('info', `[browser] ${a.handle} ${box} turned back before typing on ${tab.site}: ${problems.join('; ')} (${client})`);
         return { ok: false, text: rewriteNote(box, problems, false) };
@@ -3235,6 +3917,10 @@ export function toolType(handle: string | undefined, ref: number, text: string, 
       }
     }
     await typeText(tab, text, t.tag !== 'textarea' && t.tag !== 'input');
+    if (tab.site === 'instagram' && !opts.submit && /caption/i.test(t.name) && IG_CREATE.test(t.dialog) && /#[\p{L}\p{N}_]+$/u.test(text)) {
+      await sleep(rand(200, 450));
+      await strike(tab, ' ');
+    }
     await sleep(rand(300, 600));
     let note = `Typed into [${ref}] "${t.name}".`;
     if (opts.submit) {
@@ -3256,6 +3942,11 @@ export function toolPress(handle: string | undefined, key: string, client: strin
       const block = await inputBlock(tab, a, acts ? await pageLang(tab) : '');
       if (block) return { ok: false, text: block };
     }
+    if (tab.site === 'discord' && (key === 'ArrowUp' || key === 'Backspace')) {
+      const f = await inPage<Focus>(tab, 'window.__mk.focus()').catch(() => null);
+      if (key === 'ArrowUp' && f?.editable && !f.value?.trim()) return { ok: false, text: 'Not pressed: on Discord the Up arrow in an empty message box opens the last message the account sent for editing. browser_scroll moves the chat.' };
+      if (key === 'Backspace' && !f?.editable) return { ok: false, text: 'Not pressed: on Discord, Backspace with a message selected asks to delete it. Backspace only inside a box you are typing in.' };
+    }
     let note = '';
     if (key === 'Enter') {
       const stop = await submitWithEnter(tab, a, client);
@@ -3264,7 +3955,12 @@ export function toolPress(handle: string | undefined, key: string, client: strin
       if (key === 'Space') {
         // Space on a focused button presses it (a Like clicked a moment ago would be taken back, a focused Follow or Post
         // pressed outside every check). The button lets go of the focus first, so Space goes to the page (pause, scroll).
-        const ctl = await focusedControl(tab, true);
+        // A tick box is the one control Space is for (it ticks it, nothing is sent): on Content Rewards, whose
+        // Submit clip dialog has one to accept before Submit works, the focus stays on it.
+        const tick = tab.site === 'rewards' ? await focusedControl(tab) : null;
+        const isTick = !!tick && /^(checkbox|radio|switch)$/.test(tick.kind) && !RW_NEVER.test(tick.name);
+        const ctl = isTick ? null : await focusedControl(tab, true);
+        if (isTick && tick) note = ` (on the tick box${tick.name ? ` "${tick.name.slice(0, 50)}"` : ''})`;
         if (ctl?.kind === 'unknown') return { ok: false, text: 'Could not tell what has the keyboard focus, so Space was not pressed. browser_scroll scrolls; browser_click presses a button.' };
         if (ctl) note = ` (the focus was on ${ctl.name ? `"${ctl.name}"` : 'a control'}; it was let go first, so Space went to the page and did not press it)`;
       }
@@ -3287,13 +3983,69 @@ export function toolScroll(handle: string | undefined, direction: 'up' | 'down',
   });
 }
 
+/** Discord message ids are numbers too long for a JS number: the longer one, or the later in order, is the newer. */
+export const dcNewer = (a: string, b: string): boolean => a.length > b.length || (a.length === b.length && a > b);
+
+/**
+ * Discord: go to a channel the way a person does and hand back its messages as data (oldest first), for pulling
+ * picks, calls or deals out of it. `back` scrolls up that many screens first, for more than the latest screenful.
+ * Reading only: nothing is pressed in the channel and nothing is counted.
+ */
+export async function dcRead(handle: string | undefined, url: string, back = 0): Promise<Outcome & { rows: DcMsg[]; channel: string; server: string }> {
+  const seen = new Map<string, DcMsg>();
+  let channel = '';
+  let server = '';
+  let here = false;
+  try {
+    const cur = tabOf(account(handle).id, 'discord');
+    here = !!cur && isOpen(cur) && samePage(await cur.s.url().catch(() => ''), url);
+  } catch {
+    /* no such account, or no tab yet: withTab says so or opens one */
+  }
+  const out = await withTab(
+    handle,
+    'discord',
+    async (tab, a) => {
+      const r = await read(tab, a);
+      if (SITES.discord.gated(r.snap.url)) return { ok: false, text: 'Discord is on a sign-in or security page: the user handles it, then try again.' };
+      if (r.snap.captcha || r.snap.limit) return { ok: false, text: r.text };
+      if (!samePage(r.snap.url, url)) return { ok: false, text: `Could not get to ${url}: the tab is on ${r.snap.url}. The account has to be in that server and able to see the channel (a role, a rules screen or a paid tier can hide it). browser_snapshot with site "discord" shows what is there.` };
+      const take = async (): Promise<void> => {
+        for (const m of await inPage<DcMsg[]>(tab, 'window.__mk.dcFeed(150)').catch(() => [] as DcMsg[])) if (m?.id) seen.set(m.id, m);
+      };
+      await sleep(rand(1200, 2600));
+      await take();
+      for (let i = 0; i < Math.max(0, Math.min(8, Math.round(back))); i++) {
+        await wheel(tab, -tab.vh * rand(1.5, 2.1));
+        tab.lastMove = Date.now();
+        await sleep(rand(1400, 2800));
+        await take();
+      }
+      // The tab's title is "Discord | #channel | Server"; a channel the account may write in also names it on its box.
+      const tm = /\|\s*#?([^|]+?)\s*\|\s*([^|]+?)\s*$/.exec(await inPage<string>(tab, 'document.title').catch(() => ''));
+      channel = (tm?.[1] ?? dcChannelOf(/Message\s+(#\S+)/.exec(r.text)?.[1]) ?? '').trim();
+      server = r.snap.dc?.name || (tm?.[2] ?? '').trim();
+      return { ok: true, text: '' };
+    },
+    here ? undefined : url,
+  );
+  const rows = [...seen.values()].sort((x, y) => (x.id === y.id ? 0 : dcNewer(x.id, y.id) ? 1 : -1));
+  return { ...out, rows, channel, server };
+}
+
 const POST_URL = /instagram\.com\/(?:[^/]+\/)?(?:p|reel|reels)\/[A-Za-z0-9_-]+/;
 
 /** Stay on the page (watching a reel is waiting). Long waits are how a human-paced session looks. */
 export function toolWait(handle: string | undefined, seconds: number, site: BrowserSite = 'instagram'): Promise<Outcome> {
   return withTab(handle, site, async (tab, a) => {
     const s = Math.max(1, Math.min(40, seconds));
-    await sleep(s * 1000);
+    // While reading or watching, a hand now and then shifts the mouse a little (Instagram, Threads).
+    const shift = WALK_SITES.has(tab.site) && s >= 6 && Math.random() < 0.3 ? rand(0.25, 0.7) * s * 1000 : 0;
+    if (shift) {
+      await sleep(shift);
+      await mouseOverContent(tab, true).catch(() => {});
+    }
+    await sleep(Math.max(0, s * 1000 - shift));
     let { snap, text } = await read(tab, a);
     if (await fbProcessingDone(tab, text).catch(() => false)) {
       deps.log('info', `[browser] ${a.handle} pressed Done on Facebook's "Reel processing" box (while waiting)`);
@@ -3492,9 +4244,11 @@ export function toolAttachSlides(handle: string | undefined, files: string[], la
       await wait(['input[type=file][accept*="image"]', 'input[type=file]'], 10);
     } else if (site === 'threads') {
       const now = await tab.s.url();
-      if (!/^\/intent\/post/i.test(pathOf(now)) && !(await filePickers(tab, '[role=dialog] input[type=file]').catch(() => [])).length) await tab.s.load(TH_COMPOSE);
+      const intent = /^\/intent\/post/i.test(pathOf(now));
+      // The composer opens from the side bar's Create, the way a person starts a thread (never its link).
+      if (!intent && !(await dialogPickers(tab)).length) await thOpenComposer(tab, a);
       await wait(['[role=dialog] input[type=file]'], 8);
-      if (!found.length) await wait(['input[type=file]'], 2);
+      if (!found.length && intent) await wait(['input[type=file]'], 2);
     } else if (site === 'facebook') {
       const now = await tab.s.url();
       if (!(/^business\./i.test(hostOf(now)) && /^\/latest\/composer/i.test(pathOf(now)))) await tab.s.load(FB_POST_COMPOSER);
@@ -3512,8 +4266,9 @@ export function toolAttachSlides(handle: string | undefined, files: string[], la
         }
       }
     } else {
-      // Instagram: the Create dialog's own picker (the AI opens Create > Post first).
+      // Instagram: the Create dialog's own picker; the hub opens the dialog from the side bar's Create when it is not open.
       await wait(['[role=dialog] input[type=file]', 'input[type=file]'], 2);
+      if (!found.length && (await igOpenCreate(tab, a))) await wait(['[role=dialog] input[type=file]', 'input[type=file]'], 2);
     }
     await read(tab, a);
     block = await inputBlock(tab, a, await pageLang(tab));
@@ -3521,7 +4276,7 @@ export function toolAttachSlides(handle: string | undefined, files: string[], la
 
     if (!found.length && !chosen) {
       const HOW: Record<string, string> = {
-        instagram: 'No file picker on this page yet. Open Instagram\'s Create dialog first (the "New post" / "Create" entry in the navigation, then "Post"), then call this again.',
+        instagram: 'The hub could not open Instagram\'s Create dialog by itself. Take a browser_snapshot, press the side bar\'s "Create" / "New post" entry, then "Post", and call this again (never a /create link).',
         x: 'X\'s compose dialog did not open. Take a browser_snapshot (site "x"), open the composer (the "Post" button in the side bar), then call this again.',
         tiktok: 'TikTok Studio\'s uploader did not open. browser_open with site "tiktok" and url "/tiktokstudio/upload" opens it; then call this again.',
         threads: 'The Threads composer did not open. Take a browser_snapshot (site "threads"), open the composer (the "Create" / "What\'s new?" box), then call this again.',
@@ -3560,10 +4315,10 @@ export function toolAttachSlides(handle: string | undefined, files: string[], la
         crop === 'set' || crop === 'already'
           ? 'The hub set the crop to Original (the full 4:5 picture): leave it.'
           : 'IMPORTANT: Instagram cuts photos to a square unless the crop is changed. Before Next: press the crop button at the bottom left of the picture ("Select crop") and pick "Original" (or 4:5), and check the whole slide shows, the title not cut. The first picture\'s crop is used for all of them.';
-      return { ok: true, text: `Attached ${label} as one post (a carousel of ${n}). ${cropNote} Check the dialog shows ${n} pictures in order (the arrows on the picture step through them). Then Next (no filter), write the caption (the hook, a reason to save or send it, 3-5 hashtags) and press Share (it waits for the user only if they switched approvals on). ${after}\n${(await read(tab, a)).text}` };
+      return { ok: true, text: `Attached ${label} as one post (a carousel of ${n}). ${cropNote} Check the dialog shows ${n} pictures in order (the arrows on the picture step through them). Then Next (no filter), write the caption (the hook, a reason to save or send it, 3-4 hashtags and #krypt as the last one), turn on the AI label switch on that step (open "Advanced settings" if it is not showing; the hub holds Share back while it is off) and press Share (it waits for the user only if they switched approvals on). ${after}\n${(await read(tab, a)).text}` };
     }
     if (site === 'tiktok')
-      return { ok: true, text: `Attached ${label} as a photo post of ${n}. Check the page shows them as photos in order, not a video. Write the description (TikTok may pre-fill a file name: clear it first) with a few niche hashtags; if the page offers music for the photos, pick a calm track from its list (a photo post with no sound does worse), then press Post (it waits for the user only if they switched approvals on). ${after}\n${(await read(tab, a)).text}` };
+      return { ok: true, text: `Attached ${label} as a photo post of ${n}. Check the page shows them as photos in order, not a video. Write the description (TikTok may pre-fill a file name: clear it first) with a few niche hashtags and #krypt as the last one; if the page offers music for the photos, pick a calm track from its list (a photo post with no sound does worse), then press Post (it waits for the user only if they switched approvals on). ${after}\n${(await read(tab, a)).text}` };
     if (site === 'threads')
       return { ok: true, text: `Attached ${label} (${n} pictures) to a new thread. Type its text: written fresh for Threads, one or two short lines (a take or a question about the slides), at most one topic tag, no link. Then press Post (it waits for the user only if they switched approvals on). ${after}\n${(await read(tab, a)).text}` };
     if (site === 'facebook')
@@ -3616,13 +4371,19 @@ export function toolAttach(handle: string | undefined, file: string, label: stri
       const s = tab.site;
       const now = await tab.s.url();
       const ready = s === 'facebook' ? /^business\./i.test(hostOf(now)) && /^\/latest\/(reels_composer|composer)/i.test(pathOf(now)) : s === 'pinterest' ? PIN_CREATE_PATH.test(pathOf(now)) : /^\/intent\/post/i.test(pathOf(now)) || !!(await filePickers(tab, '[role=dialog] input[type=file]').catch(() => [])).length;
-      if (!ready) await tab.s.load(s === 'facebook' ? FB_UPLOAD : s === 'pinterest' ? PIN_UPLOAD : TH_COMPOSE);
+      // Threads: the composer opens from the side bar's Create, the way a person starts a thread (never its link).
+      if (!ready) {
+        if (s === 'threads') await thOpenComposer(tab, a);
+        else await tab.s.load(s === 'facebook' ? FB_UPLOAD : PIN_UPLOAD);
+      }
       const first = s === 'threads' ? '[role=dialog] input[type=file]' : 'input[type=file][accept*="video"]';
       // Business Suite's composer has no file input in the page: "Add Video" makes one and opens the system dialog.
       const opener = s === 'facebook' ? `window.__mk.byName(${JSON.stringify('^add video$')})` : '';
+      // Threads: only the composer dialog's own picker (the feed under it is not a composer).
+      const anyPicker = s !== 'threads' || /^\/intent\/post/i.test(pathOf(now));
       for (let i = 0; i < 10 && !found.length; i++) {
         found = await filePickers(tab, first).catch(() => []);
-        if (!found.length && i >= 3) found = await filePickers(tab, 'input[type=file]').catch(() => []);
+        if (!found.length && i >= 3 && anyPicker) found = await filePickers(tab, 'input[type=file]').catch(() => []);
         if (!found.length && opener && i >= 1 && (await inPage<number>(tab, opener).catch(() => 0))) break;
         if (!found.length) await sleep(1200);
       }
@@ -3668,8 +4429,11 @@ export function toolAttach(handle: string | undefined, file: string, label: stri
       if (!found.length) found = await filePickers(tab, 'input[type=file]');
       if (!found.length) return { ok: false, text: `YouTube Studio's upload dialog did not open. Take a browser_snapshot (site "youtube"): Create > Upload videos opens it; then call this again.\n${(await read(tab, a)).text}` };
     } else {
+      // Instagram: the Create dialog's picker. When the dialog is not open the hub opens it the way a person does:
+      // the feed, then the side bar's Create, then Post.
       found = await filePickers(tab, 'input[type=file]');
-      if (!found.length) return { ok: false, text: 'No file picker on this page yet. Open Instagram\'s Create dialog first (the "New post" / "Create" entry in the navigation, then "Post"), then call this again.' };
+      if (!found.length && (await igOpenCreate(tab, a))) found = await filePickers(tab, 'input[type=file]');
+      if (!found.length) return { ok: false, text: `The hub could not open Instagram's Create dialog by itself. Take a browser_snapshot, press the side bar's "Create" / "New post" entry, then "Post", and call this again (never a /create link).\n${(await read(tab, a)).text}` };
     }
     // The dialog's own picker is the last one added to the page.
     if (!chosen) {
@@ -3684,7 +4448,7 @@ export function toolAttach(handle: string | undefined, file: string, label: stri
     if (tab.site === 'tiktok')
       return {
         ok: true,
-        text: `Attached ${label}. TikTok is uploading it. Write the caption in the description box (TikTok pre-fills the file name: clear it first) with a few niche hashtags, leave the cover and "Who can watch" as they are unless the user said otherwise, then press Post (it waits for the user only if they switched approvals on). Afterwards open the profile, copy the video's link and mark_posted with platform "tiktok".\n${(await read(tab, a)).text}`,
+        text: `Attached ${label}. TikTok is uploading it. Write the caption in the description box (TikTok pre-fills the file name: clear it first) with a few niche hashtags and #krypt as the last one, leave the cover and "Who can watch" as they are unless the user said otherwise, then press Post (it waits for the user only if they switched approvals on). Afterwards open the profile, copy the video's link and mark_posted with platform "tiktok".\n${(await read(tab, a)).text}`,
       };
     if (tab.site === 'facebook')
       return {
@@ -3709,7 +4473,7 @@ export function toolAttach(handle: string | undefined, file: string, label: stri
     if (yt)
       return {
         ok: true,
-        text: `Attached ${label}. YouTube is uploading it. Fill in the details: Title (under 100 characters; YouTube pre-fills the file name, so clear it), Description, and the audience ("No, it's not made for kids" is required). A vertical video of 3 minutes or less is posted as a Short by itself. Then Next through Video elements and Checks, pick the Visibility, and press Publish (or Save; it waits for the user only if they switched approvals on). Afterwards read the Short's link from the dialog and mark_posted with platform "youtube".\n${(await read(tab, a)).text}`,
+        text: `Attached ${label}. YouTube is uploading it. Fill in the details: Title (under 100 characters; YouTube pre-fills the file name, so clear it), Description (a Short's description ends with #krypt), and the audience ("No, it's not made for kids" is required). A vertical video of 3 minutes or less is posted as a Short by itself. Then Next through Video elements and Checks, pick the Visibility, and press Publish (or Save; it waits for the user only if they switched approvals on). Afterwards read the Short's link from the dialog and mark_posted with platform "youtube".\n${(await read(tab, a)).text}`,
       };
     const crop = await igOriginalCrop(tab);
     const cropNote =
@@ -3718,7 +4482,7 @@ export function toolAttach(handle: string | undefined, file: string, label: stri
         : crop === 'unchecked'
           ? 'The hub picked Original in the crop menu but could not measure the picture: before Next, check the preview shows the full tall frame (not a square or 4:5 cut); if not, crop button at the bottom left of the picture ("Select crop") > Original.'
           : 'IMPORTANT: the crop must be Original (the full vertical 9:16 frame), never 1:1 or 4:5, or the reel goes out cut to a square. Before Next: press the crop button at the bottom left of the picture ("Select crop"), pick "Original", and check the preview shows the whole tall frame.';
-    return { ok: true, text: `Attached ${label}. Instagram is processing it. ${cropNote} Then continue through its steps (cover, caption) and press the final Share (it waits for the user only if they switched approvals on).\n${(await read(tab, a)).text}` };
+    return { ok: true, text: `Attached ${label}. Instagram is processing it. ${cropNote} Then continue through its steps (cover, caption). The caption ends with #krypt as its last hashtag. On the caption step turn on the AI label switch (open "Advanced settings" if it is not showing): every Instagram upload goes out with it on, and the hub holds Share back while it is off. Then press the final Share (it waits for the user only if they switched approvals on).\n${(await read(tab, a)).text}` };
   }));
 }
 
@@ -3765,6 +4529,12 @@ async function igOriginalCrop(tab: Tab, photo = false): Promise<'set' | 'already
   for (const until = Date.now() + 15_000; Date.now() < until; await sleep(600)) {
     toggle = await find('select crop');
     if (toggle) break;
+    // An account's first video gets a notice first ("Video posts are now shared as reels"): its OK leads to the crop step.
+    const ok = await find('^ok$');
+    if (ok && /shared as reels/i.test(`${ok.dialog} ${ok.dialogText}`)) {
+      await mouseClick(tab, ok.x, ok.y);
+      await sleep(rand(700, 1100));
+    }
   }
   if (!toggle) return 'failed';
   if (tall(await inPage<number>(tab, IG_PREVIEW_RATIO).catch(() => 0))) return 'already';

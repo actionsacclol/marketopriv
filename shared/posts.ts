@@ -98,7 +98,7 @@ export function similarPosts(text: string, posts: PostLog[], limit = 5): PostLog
     .map((x) => x.p);
 }
 
-const LABEL: Record<Site, string> = { instagram: 'Instagram', youtube: 'YouTube', x: 'X', tiktok: 'TikTok', facebook: 'Facebook', threads: 'Threads', pinterest: 'Pinterest' };
+const LABEL: Record<Site, string> = { instagram: 'Instagram', youtube: 'YouTube', x: 'X', tiktok: 'TikTok', facebook: 'Facebook', threads: 'Threads', pinterest: 'Pinterest', discord: 'Discord' };
 
 /** Recent posts grouped by story (one reel on six platforms is one line), short, for get_today. list_posts has them in full. */
 export function postGroups(posts: PostLog[], max: number): string[] {

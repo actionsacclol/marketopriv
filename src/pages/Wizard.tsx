@@ -54,7 +54,9 @@ const stepsFor = (mode: Mode | null): Array<{ id: StepId; label: string }> =>
 /** The three lines of the setup checklist that are done here in the wizard. */
 const SETUP_KEYS = ['chrome', 'account', 'ai'] as const;
 
-const SITE_ICON: Record<Site, typeof AtSign> = { instagram: Instagram, tiktok: Music2, youtube: Youtube, x: AtSign, facebook: Facebook, threads: MessageCircle, pinterest: Pin };
+const SITE_ICON: Record<Site, typeof AtSign> = { instagram: Instagram, tiktok: Music2, youtube: Youtube, x: AtSign, facebook: Facebook, threads: MessageCircle, pinterest: Pin, discord: MessageCircle };
+/** The platforms the wizard offers. Discord is turned on later, on the Accounts page (it is not a place reels go, and it carries its own risk). */
+const WIZ_SITES: Site[] = SITES.filter((s) => s !== 'discord');
 const SITE_ABOUT: Record<Site, string> = {
   instagram: 'Reels, comments and DMs, with a slow warm-up for new accounts.',
   tiktok: 'Videos from the same reels. Mostly watching the feed at first so TikTok learns your niche.',
@@ -63,9 +65,10 @@ const SITE_ABOUT: Record<Site, string> = {
   facebook: 'The same reels as Facebook Reels on your Page, plus comments and Page messages.',
   threads: 'Video and text threads, and replies in your niche. Signs in with Instagram.',
   pinterest: 'Video Pins with your link that keep getting found in search for months. Best for products, how-tos and visual niches.',
+  discord: 'Pull picks, calls or deals from channels you name, post where you tell it to, and answer the DMs people start. Turned on from the Accounts page.',
 };
 /** Where people sign in. */
-const SIGNIN_URL: Record<Site, string> = { instagram: 'instagram.com', tiktok: 'tiktok.com', youtube: 'studio.youtube.com', x: 'x.com', facebook: 'facebook.com, then switch to your Page', threads: 'threads.com', pinterest: 'pinterest.com' };
+const SIGNIN_URL: Record<Site, string> = { instagram: 'instagram.com', tiktok: 'tiktok.com', youtube: 'studio.youtube.com', x: 'x.com', facebook: 'facebook.com, then switch to your Page', threads: 'threads.com', pinterest: 'pinterest.com', discord: 'discord.com' };
 
 const cleanHandle = (h: string): string | undefined => {
   const raw = h.trim().replace(/^@+/, '').toLowerCase();
@@ -480,7 +483,7 @@ export default function Wizard() {
             {CREATOR_PITCH} Everything about every krypt.cc tool is already filled in, so this is the fastest start.
           </Choice>
           <Choice on={mode === 'own'} onClick={() => pickMode('own')} icon={<Briefcase className="h-4 w-4" />} title="My own business or product">
-            A shop, an app, a service, a creator page. You describe it next.
+            A shop, an app, a service, a creator page, a paid Discord group. You describe it next. A group with picks, calls or deals: add its channels on the Setup page afterwards and Marketo makes videos from what is posted there.
           </Choice>
           <Choice on={mode === 'clips'} onClick={() => pickMode('clips')} icon={<Scissors className="h-4 w-4" />} title="Clip streamers">
             A clip channel. Pick Twitch or Kick streamers, and every day their most-viewed clips become captioned videos that name the streamer. Works without an AI app too.
@@ -656,7 +659,7 @@ export default function Wizard() {
             : 'Pick any. One is fine; you can add the others later on the Accounts page. Every platform keeps its own daily limits.'}
         </p>
         <div className="mt-5 grid gap-3 md:grid-cols-2">
-          {SITES.map((s) => {
+          {WIZ_SITES.map((s) => {
             const Icon = SITE_ICON[s];
             return (
               <Choice
@@ -774,7 +777,7 @@ export default function Wizard() {
             ) : (
               <>
                 <div className="mt-3 grid gap-x-4 gap-y-2 sm:grid-cols-2">
-                  {SITES.map((s) => {
+                  {WIZ_SITES.map((s) => {
                     const r = scan!.sites[s];
                     const Icon = SITE_ICON[s];
                     const n = r?.channels?.length ?? 0;

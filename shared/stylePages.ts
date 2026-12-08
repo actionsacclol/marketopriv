@@ -282,6 +282,17 @@ export const STYLE_PAGES: Record<string, StylePage> = {
     hooks: ['"This man wants to dig up a whole landfill."', '"He paid 10,000 bitcoin for two pizzas."', '"She found $400 in a jacket. It was hers."'],
     structure: ['The worst moment, present tense', 'Who, and what they wanted', 'The turn, acted out with the thing it is about', 'The twist, a number on a big prop', 'One closing line, close up'],
   },
+  town: {
+    length: '60-90s stories, 60-75s loops, about 2 min long stories',
+    benefits: [
+      "The \"In this town\" rule story is one of the most-watched formats on Shorts and TikTok right now, and people stay to the end for the twist.",
+      'The hub draws all of it: the town, the people, the crowd, the creature, the camera and the one-word captions. The AI only writes the story.',
+      'One town and one kid per account turn single videos into a series people come back for.',
+      'Three lengths from one style: a one-minute story, a comedy loop, a two-minute story with a creature.',
+    ],
+    hooks: ["\"In this town, the statue points at a different house every morning.\"", "\"In this town, your umbrella opens by itself right before you get embarrassed.\"", "\"In this town, there is a giant who will carry anything you cannot.\""],
+    structure: ['The rule in the first words, then a short sting', 'Three pictures of the town living with it', 'Who I am, and who tried before me', 'A countdown, three ideas that fail, the real one', 'In front of the whole town', 'A last line that pays off something planted early'],
+  },
   blox: {
     length: '7-12s dances, 12-25s skits, 25-45s rants',
     benefits: [
@@ -321,6 +332,17 @@ export const STYLE_PAGES: Record<string, StylePage> = {
     benefits: ["Seeing under the ground is something people never get to see, so they stop scrolling.","Every line adds something that stays, so the picture keeps getting fuller and people wait for the next build.","A running total in the corner turns it into a \"how much?\" game that people argue about in the comments.","Nothing to film: the hub builds the 3D yard, digs every build and moves the camera."],
     hooks: ["\"You just bought a house with a big backyard.\"","\"This is what a $200,000 backyard looks like.\"","\"How deep can you dig under your house?\""],
     structure: ["The setup","A small, normal build first","Bigger and stranger, one a line, each with its cost","The biggest, close up","\"Would you build this?\""],
+  },
+  group: {
+    length: '20-40s; deals as a slideshow',
+    benefits: [
+      'Your group already makes the content every day: picks, calls or deals. Nothing extra to write or film.',
+      'One real item with its numbers shows people what they get inside, which sells a group better than a pitch.',
+      'A post is only used while it is still good, and a video made from a pick is never posted after its time is up.',
+      'Three shapes take turns (one pick by its numbers, a deals slideshow, the idea behind the group), so the account does not look stamped out.',
+    ],
+    hooks: ['"Same player. Two different lines."', '"6 deals that save over $1,300 today"', '"You win more than half your picks. So why is your balance going down?"', '"The price says 53%. The model says 65%."'],
+    structure: ['The number that makes people stop', 'The one item, exactly as the group posted it', 'Why it stands out, in numbers', 'How many more are in the group today', 'The honest line: estimates, some of them lose', 'The group: "in the Discord, link in bio"'],
   },
   diorama: {
     length: '25-45s',

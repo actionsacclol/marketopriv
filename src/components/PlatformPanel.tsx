@@ -117,11 +117,12 @@ function PanelBody({ a, s, home, onPick, onClose }: { a: IgAccount; s: SiteState
           <section className="space-y-2">
             <h3 className="text-xs font-semibold uppercase tracking-[0.18em] text-krypt-muted">Today</h3>
             <div className="grid grid-cols-3 gap-2">
-              <Mini label="posts" m={{ done: s.posts.done, cap: s.posts.target }} />
-              {showEngagement && <Mini label={site === 'pinterest' ? 'reactions' : 'likes'} m={s.likes} />}
-              {showEngagement && <Mini label="follows" m={s.follows} />}
+              {site !== 'discord' && <Mini label="posts" m={{ done: s.posts.done, cap: s.posts.target }} />}
+              {showEngagement && <Mini label={quotaLabel('likes', site)} m={s.likes} />}
+              {showEngagement && <Mini label={site === 'discord' ? 'server joins' : 'follows'} m={s.follows} />}
               {showEngagement && <Mini label={quotaLabel('saves', site)} m={s.saves} />}
               {showEngagement && <Mini label={quotaLabel('comments', site)} m={s.comments} />}
+              {showEngagement && site === 'discord' && <Mini label="DM replies" m={s.messages} />}
               {showEngagement && <Mini label="minutes" m={s.minutes} />}
             </div>
             {s.day ? <p className="text-xs text-krypt-muted">Warm-up day {s.day} · {s.phase}</p> : null}
@@ -220,6 +221,7 @@ const PLACEHOLDER: Record<Site, string> = {
   facebook: 'e.g. Post reels to the Page only, never to groups.',
   threads: 'e.g. Short text threads between reels, one question each.',
   pinterest: 'e.g. Save to the Trading tools board. Keywords first in every title.',
+  discord: 'e.g. Pull the free pick from #free-plays in my server every morning and make a reel of it. After each clip is posted, paste its link in #submissions in the campaign server.',
 };
 
 /** YouTube: the channels of the Google sign-in in this account's Chrome profile (click one to see it here), and adding another. */

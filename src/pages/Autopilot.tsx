@@ -139,7 +139,7 @@ export default function Autopilot() {
     const out: string[] = [];
     if (a.instagram !== false && !b.loggedIn) out.push(`${a.handle} Instagram`);
     if (a.youtube?.enabled && b.youtube && !b.youtube.loggedIn) out.push(`${a.handle} YouTube`);
-    for (const n of ['x', 'tiktok', 'facebook', 'threads', 'pinterest'] as const) if (a[n]?.enabled && b[n] && !b[n]!.loggedIn) out.push(`${a.handle} ${n === 'x' ? 'X' : n[0].toUpperCase() + n.slice(1)}`);
+    for (const n of ['x', 'tiktok', 'facebook', 'threads', 'pinterest', 'discord'] as const) if (a[n]?.enabled && b[n] && !b[n]!.loggedIn) out.push(`${a.handle} ${n === 'x' ? 'X' : n[0].toUpperCase() + n.slice(1)}`);
     return out;
   });
   const changed = st.on && (st.ai !== ai || st.times.join() !== [...times].sort().join());
@@ -196,6 +196,15 @@ export default function Autopilot() {
                   <FolderOpen className="h-3.5 w-3.5" /> Files
                 </GhostButton>
               </div>
+              {pick.id === 'claude' && pick.found && pick.signedIn === false && (
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
+                  <CircleAlert className="h-3.5 w-3.5 shrink-0" />
+                  <span className="min-w-0 flex-1">Claude Code is not signed in on this computer, so every run stops at once ("Not logged in"). Being signed in to the Claude desktop app or claude.ai is not enough: it has its own sign-in.</span>
+                  <PrimaryButton disabled={busy} onClick={() => void act(() => window.marketo.autopilot.signIn('claude'), 'A sign-in window opened: sign in in the browser, then press Refresh here.')}>
+                    Sign in to Claude Code
+                  </PrimaryButton>
+                </div>
+              )}
               {!ready && !st.on && missing.length > 0 && (
                 <p className="flex items-start gap-1.5 text-xs text-amber-300">
                   <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />

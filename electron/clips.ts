@@ -500,8 +500,13 @@ export async function findYouTubeParts(url: string): Promise<YouTubeVideo> {
   return { ...v, short: v.short || yt.short };
 }
 
+/** The player on the page, in page code: the watch page's, or the Shorts player YouTube shows a Short in. */
+const YT_PLAYER = `(document.getElementById('movie_player') || document.getElementById('shorts-player') || document.querySelector('.html5-video-player'))`;
+/** Its video element. */
+const YT_VIDEO = `((${YT_PLAYER} && ${YT_PLAYER}.querySelector('video')) || document.querySelector('video'))`;
+
 /** True while YouTube plays an ad in the player (the video element plays the ad then). */
-const YT_AD = `(() => { const p = document.getElementById('movie_player'); return !!(p && (p.classList.contains('ad-showing') || p.classList.contains('ad-interrupting'))); })()`;
+const YT_AD = `(() => { const p = ${YT_PLAYER}; return !!(p && (p.classList.contains('ad-showing') || p.classList.contains('ad-interrupting'))); })()`;
 /** The ad's Skip button, where it sits (a real click: a script click is ignored). */
 const YT_SKIP = `(() => { const b = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern'); if (!b) return null; const r = b.getBoundingClientRect(); return r.width ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null; })()`;
 
@@ -535,8 +540,8 @@ async function pastAds(w: BrowserWindow): Promise<void> {
 const YT_RECORD = (start: number, seconds: number, light = false): string => `(async () => {
   const st = (window.__krec = { state: 'starting', err: '', t0: 0, t1: 0, w: 0, h: 0, mime: '', size: 0 });
   try {
-    const p = document.getElementById('movie_player');
-    const v = document.querySelector('#movie_player video') || document.querySelector('video');
+    const p = ${YT_PLAYER};
+    const v = ${YT_VIDEO};
     if (!p || !v) throw new Error('The player is not on the page.');
     try { p.setPlaybackQualityRange && p.setPlaybackQualityRange('${light ? 'hd720' : 'hd1080'}', '${light ? 'hd720' : 'hd1080'}'); } catch {}
     try { p.unMute && p.unMute(); p.setVolume && p.setVolume(100); } catch {}
@@ -570,8 +575,12 @@ const YT_RECORD = (start: number, seconds: number, light = false): string => `(a
     st.state = 'recording';
     const until = ${start} + ${seconds};
     const hardEnd = Date.now() + (${seconds} * 3 + 120) * 1000;
+    let far = now();
     while (Date.now() < hardEnd) {
       await new Promise((r) => setTimeout(r, 50));
+      // A Short starts over when it ends: that is the end of the part too.
+      if (!ad() && !v.seeking && now() < far - 2) break;
+      if (!ad()) far = Math.max(far, now());
       const holding = ad() || v.readyState < 3 || v.seeking || v.paused;
       if (holding && rec.state === 'recording') rec.pause();
       else if (!holding && rec.state === 'paused') rec.resume();
@@ -615,7 +624,7 @@ export async function recordYouTube(url: string, span: { start?: number; seconds
     const want = span.seconds ?? (yt.short || info.short ? length - askedStart : 30);
     const seconds = Math.max(3, Math.min(YT_MAX_SECONDS, want, length - askedStart));
     await pastAds(w);
-    const ok = await until(w, `!!document.querySelector('#movie_player video') && document.querySelector('#movie_player video').readyState >= 1`, 20_000);
+    const ok = await until(w, `!!${YT_VIDEO} && ${YT_VIDEO}.readyState >= 1`, 20_000);
     if (!ok) throw new Error('The YouTube player did not start. Try again.');
     // Light clips: the part at 720p, ~5 Mbps.
     await run(w, YT_RECORD(askedStart, seconds, perf.values().lightClips));

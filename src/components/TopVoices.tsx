@@ -106,7 +106,7 @@ export function TopVoices() {
         return toast('error', r.message ?? 'Could not add the voice.');
       }
     }
-    const s = await window.marketo.db.updateSettings({ voice: cleanTune({ voice: `el:${v.id}`, speed: 1 }) });
+    const s = await window.marketo.db.updateSettings({ voice: cleanTune({ voice: `el:${v.id}` }) });
     setBusy(null);
     if (!s.ok) return toast('error', s.message ?? 'Could not save.');
     toast('ok', `New story reels will be voiced by ${v.name.split(' - ')[0]}. Previews stay silent until you render.`);

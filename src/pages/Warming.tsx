@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { AlertTriangle, Check, Copy, ExternalLink, Flame, Users, Youtube } from 'lucide-react';
 import type { IgAccount, Site } from '@shared/types';
-import { POST_MINUTES, SITE_LABEL, localDate, phasesFor, planFor, quotaKeys, quotaLabel, sameHandle, totalsOn, warmupPrompt, watchOnlyOn, ytLimit, ytUploadsToday, type Phase, type Quota } from '@shared/warmup';
+import { POST_MINUTES, SITE_LABEL, hasWarmup, localDate, phasesFor, planFor, quotaKeys, quotaLabel, sameHandle, totalsOn, warmupPrompt, watchOnlyOn, ytLimit, ytUploadsToday, type Phase, type Quota } from '@shared/warmup';
 import { Card, Empty, GhostButton, Page, PrimaryButton, Section, Toggle } from '../components/ui';
 import { GlassSegmented } from '../components/glass/GlassSegmented';
 import { AccountStatusChip, SignInLine } from './Accounts';
@@ -162,7 +162,7 @@ function AccountWarmup({ a }: { a: IgAccount }) {
   const keys = quotaKeys(site);
   const ig = site === 'instagram';
   // Instagram's ladder follows the account's status; every other platform warms up on its own clock.
-  const warming = ig ? a.status === 'warming' : true;
+  const warming = ig ? a.status === 'warming' : hasWarmup(site);
   const start = ig ? a.warmupStart : (a[site as Exclude<Site, 'instagram' | 'youtube'>]?.warmupStart ?? localDate());
   const sessions = db.sessions.filter((s) => (s.site ?? 'instagram') === site && sameHandle(s.handle, a.handle));
   const watch = watchOnlyOn(a, site);
@@ -188,7 +188,7 @@ function AccountWarmup({ a }: { a: IgAccount }) {
         <div className="flex flex-wrap items-start gap-6">
           <div>
             <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-krypt-muted">{yt ? 'Shorts today' : warming ? 'Warm-up day' : 'Status'}</div>
-            <div className="mt-1 font-mono text-5xl font-semibold text-krypt-gradient">{yt ? `${ytUploadsToday(a)}/${ytLimit(a)}` : warming ? plan.day : a.status}</div>
+            <div className="mt-1 font-mono text-5xl font-semibold text-krypt-gradient">{yt ? `${ytUploadsToday(a)}/${ytLimit(a)}` : warming ? plan.day : ig ? a.status : 'steady'}</div>
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">

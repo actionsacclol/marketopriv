@@ -91,9 +91,9 @@ export async function search(query: string, count = 12): Promise<FoundImage[]> {
   }
 }
 
-async function bytes(url: string): Promise<Buffer | null> {
+async function bytes(url: string, referer = 'https://www.pinterest.com/'): Promise<Buffer | null> {
   try {
-    const r = await ses().fetch(url, { headers: { referer: 'https://www.pinterest.com/' } });
+    const r = await ses().fetch(url, { headers: { referer } });
     if (!r.ok) return null;
     const b = Buffer.from(await r.arrayBuffer());
     return b.length > 2000 ? b : null;
@@ -165,6 +165,39 @@ export async function save(ids: string[], folder?: string): Promise<{ saved: Sav
     note(root, { file: path.relative(root, file), pin: f.pin, query: f.query, savedAt: new Date().toISOString() });
   }
   return { saved, missing, failed };
+}
+
+/** Pictures Discord serves for a message (attachments and link previews). Nothing else is fetched by saveDiscord. */
+const DC_PICTURE = /^https:\/\/(cdn\.discordapp\.com|media\.discordapp\.net|images-ext-\d+\.discordapp\.net)\//i;
+
+/**
+ * Save pictures posted in a Discord channel the user pulls from (a slip, a chart, a deal photo) into
+ * Images/<folder>. `from` is the channel's link, kept beside them like a Pin is. The addresses are the public ones
+ * Discord serves; they are fetched here, signed out, never through the user's Chrome.
+ */
+export async function saveDiscord(urls: string[], folder: string, from: string): Promise<{ saved: Array<{ path: string; w: number; h: number; url: string }>; failed: string[] }> {
+  const saved: Array<{ path: string; w: number; h: number; url: string }> = [];
+  const failed: string[] = [];
+  const root = mediaFolders.folder('images');
+  const dir = path.join(root, slug(folder));
+  let n = 0;
+  for (const url of urls.slice(0, 20)) {
+    const data = DC_PICTURE.test(url) ? await bytes(url, 'https://discord.com/') : null;
+    const img = data ? nativeImage.createFromBuffer(data) : null;
+    if (!data || !img || img.isEmpty()) {
+      failed.push(url);
+      continue;
+    }
+    const ext = (/\.(png|jpe?g|webp|gif)(?:$|\?)/i.exec(url)?.[1] ?? 'png').toLowerCase().replace('jpeg', 'jpg');
+    const name = slug(decodeURIComponent(url.split('?')[0].split('/').pop() ?? '').replace(/\.\w+$/, '')).slice(0, 30);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${name || 'picture'}-${Date.now().toString(36)}${n++}.${ext}`);
+    fs.writeFileSync(file, data);
+    const { width, height } = img.getSize();
+    saved.push({ path: file, w: width, h: height, url });
+    note(root, { file: path.relative(root, file), pin: from, query: folder, savedAt: new Date().toISOString() });
+  }
+  return { saved, failed };
 }
 
 /** Where each saved picture came from, beside the pictures. */

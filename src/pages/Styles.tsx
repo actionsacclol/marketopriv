@@ -85,7 +85,8 @@ function StyleTile({ st, media, accounts, onOpen }: { st: ChannelStyle; media: M
   const on = accounts.length > 0 && running.length === accounts.length;
   const part = running.length > 0 && !on;
   // On, but something is missing before the AI can make it (streamers to clip, a Krypt tool to show).
-  const needs = running.map((a) => styleNeeds(st.id, a, brand)).find(Boolean) ?? '';
+  const groupSources = useApp((s) => s.db!.dcSources?.length ?? 0);
+  const needs = running.map((a) => styleNeeds(st.id, a, brand, groupSources)).find(Boolean) ?? '';
   const flip = async (want: boolean): Promise<void> => {
     setBusy(true);
     const r = await switchStyle(accounts, st.id, want);
@@ -257,7 +258,8 @@ function StylePageView({ st, media, accounts, onBack }: { st: ChannelStyle; medi
     if (r.kept.length) return toast('warn', `${a.handle} needs at least one style.`);
     toast('ok', on ? `${a.handle} stops making ${name} videos.` : `${a.handle} now runs ${name}. Set how often each is used under Style mix.`);
   };
-  const needs = accounts.filter((a) => stylesOf(a).includes(st.id)).map((a) => styleNeeds(st.id, a, brand)).find(Boolean) ?? '';
+  const groupSources = useApp((s) => s.db!.dcSources?.length ?? 0);
+  const needs = accounts.filter((a) => stylesOf(a).includes(st.id)).map((a) => styleNeeds(st.id, a, brand, groupSources)).find(Boolean) ?? '';
 
   return (
     <div className="space-y-5">

@@ -1,4 +1,4 @@
-import { AtSign, ExternalLink, Facebook, Instagram, Lightbulb, MessageCircle, Music2, Pin, Trash2, TrendingUp, Youtube } from 'lucide-react';
+import { MessagesSquare, AtSign, ExternalLink, Facebook, Instagram, Lightbulb, MessageCircle, Music2, Pin, Trash2, TrendingUp, Youtube } from 'lucide-react';
 import type { IgAccount, Reel, Site } from '@shared/types';
 import { hookGroups, hookLine, pct, resultOf, type ReelResult } from '@shared/score';
 import { SITES, SITE_LABEL, linkOn, localDate, netOf, postTarget, sameHandle, siteOn } from '@shared/warmup';
@@ -13,7 +13,7 @@ import { cls, fmtDate, fmtNum } from '../lib/format';
 // reads the same numbers back with get_performance.
 
 // ── Accounts by platform ───────────────────────────────────────────────────
-const PLATFORM_ICON: Record<Site, typeof AtSign> = { instagram: Instagram, youtube: Youtube, x: AtSign, tiktok: Music2, facebook: Facebook, threads: MessageCircle, pinterest: Pin };
+const PLATFORM_ICON: Record<Site, typeof AtSign> = { instagram: Instagram, youtube: Youtube, x: AtSign, tiktok: Music2, facebook: Facebook, threads: MessageCircle, pinterest: Pin, discord: MessagesSquare };
 const PLATFORMS: Site[] = SITES;
 const onSite = siteOn;
 const nameOn = (a: IgAccount, s: Site): string =>

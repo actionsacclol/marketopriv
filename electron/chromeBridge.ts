@@ -241,6 +241,18 @@ export function comingUp(a: IgAccount): boolean {
 
 type Live = ChromeConn & { onLine(m: Record<string, unknown>): void; onClose(): void };
 
+/** Whether a Discord address says the account is signed in (null = it says nothing). */
+function dcSignedIn(url: string): boolean | null {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  if (!/^(www\.|canary\.|ptb\.)?discord\.com$/i.test(u.hostname)) return null;
+  return /^\/(login|register)(\/|$)/i.test(u.pathname) ? false : /^\/channels\//i.test(u.pathname) ? true : null;
+}
+
 function accept(sock: net.Socket, d: Deps): Live {
   const pending = new Map<number, { resolve(v: unknown): void; reject(e: Error): void; timer: NodeJS.Timeout }>();
   let nextId = 1;
@@ -284,6 +296,12 @@ function accept(sock: net.Socket, d: Deps): Live {
     } else if (NETWORKS.includes(t?.site as Network)) {
       conn.net[t!.site as Network].tabOpen = !!t!.open;
       conn.net[t!.site as Network].tabUrl = url;
+      // Discord keeps its sign-in out of cookies: where its app sends the tab says it (the app itself only opens
+      // signed in, its login page only signed out).
+      if (t!.site === 'discord' && t!.open) {
+        const said = dcSignedIn(url);
+        if (said !== null) conn.net.discord.loggedIn = said;
+      }
     } else {
       conn.tabOpen = !!t?.open;
       conn.tabUrl = url;
@@ -302,6 +320,8 @@ function accept(sock: net.Socket, d: Deps): Live {
     // Version 0.5 sends the newer networks together: { facebook: { loggedIn, userId }, … }.
     const nets = (m.nets && typeof m.nets === 'object' ? m.nets : {}) as Record<string, { loggedIn?: unknown; userId?: unknown } | undefined>;
     for (const n of ['facebook', 'threads', 'pinterest'] as Network[]) setNet(conn.net[n], nets[n]?.loggedIn, nets[n]?.userId);
+    // Discord: only what the extension knows for sure (an older extension says nothing: what the tab showed stays).
+    if (nets.discord && typeof nets.discord.loggedIn === 'boolean' && !conn.net.discord.tabOpen) conn.net.discord.loggedIn = nets.discord.loggedIn;
     const userId = typeof m.userId === 'string' && /^\d+$/.test(m.userId) ? m.userId : undefined;
     // Another account signed in there: what we knew about the handle no longer holds.
     if (userId !== conn.userId) conn.me = undefined;

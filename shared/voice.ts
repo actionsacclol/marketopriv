@@ -45,6 +45,11 @@ export const ELEVEN_KEYS_URL = 'https://elevenlabs.io/app/settings/api-keys';
 export const ELEVEN_AFFILIATE_NOTE = 'Krypt may earn a commission if you sign up through it';
 /** ElevenLabs takes 0.7..1.2 (1 = the voice's natural pace). */
 export const ELEVEN_SPEED = { min: 0.7, max: 1.2 } as const;
+/**
+ * The pace ElevenLabs narration starts at: 15% faster than the voice's natural pace (user, 2026-12-07: at 1x the
+ * videos talk too slowly). A reel's voice_speed field or a saved voice still sets its own.
+ */
+export const ELEVEN_DEFAULT_SPEED = 1.15;
 const elNames = new Map<string, string>();
 /** The account's voices by id, so names read well and the AI can pick one by name (set from settings). */
 export function setElevenNames(list: Array<{ id: string; name: string }>): void {
@@ -121,12 +126,35 @@ export function cleanTune(t: Partial<VoiceTune> | undefined): VoiceTune {
     blend: on ? second! : '',
     blendAmount: on ? amount : 0,
     // ElevenLabs: its own speed range, and no pitch shifting (the voice is the voice).
-    speed: el ? clampTo(t?.speed, ELEVEN_SPEED, 1) : clampTo(t?.speed, TUNE_RANGE.speed, DEFAULT_TUNE.speed),
+    speed: el ? clampTo(t?.speed, ELEVEN_SPEED, ELEVEN_DEFAULT_SPEED) : clampTo(t?.speed, TUNE_RANGE.speed, DEFAULT_TUNE.speed),
     pitch: el ? 0 : clampTo(t?.pitch, TUNE_RANGE.pitch, 0),
     warmth: clampTo(t?.warmth, TUNE_RANGE.warmth, 0),
     clarity: clampTo(t?.clarity, TUNE_RANGE.clarity, 0),
   };
 }
+
+/** How far an ElevenLabs voice can be lifted (semitones). */
+export const ELEVEN_RISE = { min: 0, max: 6, step: 0.5 } as const;
+
+/** A reel's voice_rise: the sped-up sound of story Shorts, for ElevenLabs voices. The line is read slower and
+ *  played back faster, so the pitch rises (4.5 = the usual 1.3x speed-up) while the pace stays the reel's own
+ *  voice_speed. 0 = the voice as it is. */
+export function elevenRise(f: Fields): number {
+  const n = Number(f.voice_rise ?? 0);
+  return Number.isFinite(n) ? Math.round(Math.min(ELEVEN_RISE.max, Math.max(ELEVEN_RISE.min, n)) * 2) / 2 : 0;
+}
+
+/** The pace an ElevenLabs reel is heard at: its voice_speed. With a rise it may go past ElevenLabs' own top speed,
+ *  because the line is read at speed / rise factor and only that has to fit ElevenLabs' range (a slow voice such
+ *  as Adam needs about 1.4 with a rise of 4.5 to keep up with Jarnathan at 1.15). */
+export function elevenPace(f: Fields): number {
+  const factor = Math.pow(2, elevenRise(f) / 12);
+  const n = Number(f.voice_speed ?? ELEVEN_DEFAULT_SPEED);
+  return Math.min(ELEVEN_SPEED.max * factor, Math.max(ELEVEN_SPEED.min * factor, Number.isFinite(n) ? n : ELEVEN_DEFAULT_SPEED));
+}
+
+/** The reel's ElevenLabs voice with its rise (kept in pitch, so a lifted line is its own clip). */
+export const withRise = (t: VoiceTune, f: Fields): VoiceTune => (isEleven(t.voice) && elevenRise(f) ? { ...t, pitch: elevenRise(f) } : t);
 
 /** The voice a story reel's fields ask for. */
 export function tuneFromFields(f: Fields): VoiceTune {
@@ -159,8 +187,10 @@ export function clipKey(t: VoiceTune, speed: number, say: string): string {
 
 /** The voice cache field: generated clips by key, and the mixed track for the current timing. */
 export interface VoiceCache {
-  /** words = when each spoken word starts in the clip (ElevenLabs lines, from its timings). */
-  clips: Record<string, { file: string; dur: number; words?: number[] }>;
+  /** words = when each spoken word starts in the clip (ElevenLabs lines, from its timings).
+   *  take = cut out of a longer take: it plays straight after the line before it, with no gap added, at the take's
+   *  own level (gain) so the loudness does not jump from sentence to sentence. */
+  clips: Record<string, { file: string; dur: number; words?: number[]; take?: 1; gain?: number }>;
   track?: string;
   sig?: string;
 }

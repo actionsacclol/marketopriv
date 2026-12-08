@@ -43,6 +43,9 @@ function Meter({ label, m }: { label: string; m?: { done: number; cap: number } 
 export function PlatformTile({ s, accountId, compact, onSelect }: { s: SiteState; accountId: string; compact?: boolean; onSelect?: () => void }) {
   const Icon = SITE_ICON[s.site];
   const color = SITE_COLOR[s.site];
+  // Discord has no posts: its ring counts the messages it wrote in servers today.
+  const dc = s.site === 'discord';
+  const ring = dc && s.comments ? { done: s.comments.done, target: s.comments.cap } : s.posts;
   return (
     <button
       onClick={() => (onSelect ? onSelect() : void openSite(accountId, s.site))}
@@ -67,18 +70,18 @@ export function PlatformTile({ s, accountId, compact, onSelect }: { s: SiteState
         <div className="flex items-center justify-between text-[11px]">
           <span className={TONE_TEXT[s.tone]}>{s.state}</span>
           <span className="font-mono text-krypt-muted">
-            {s.posts.done}/{s.posts.target} posts{s.day ? ` · day ${s.day}` : ''}
+            {ring.done}/{ring.target} {dc ? 'messages' : 'posts'}{s.day ? ` · day ${s.day}` : ''}
           </span>
         </div>
       ) : (
         <>
           <div className="flex items-center gap-3">
-            <Ring done={s.posts.done} target={s.posts.target} color={color} />
+            <Ring done={ring.done} target={ring.target} color={color} />
             <div className="min-w-0 flex-1 space-y-1.5">
-              <Meter label={s.site === 'pinterest' ? 'reactions' : 'likes'} m={s.likes} />
-              <Meter label="follows" m={s.follows} />
+              <Meter label={quotaLabel('likes', s.site)} m={s.likes} />
+              <Meter label={dc ? 'joins' : 'follows'} m={s.follows} />
               <Meter label={quotaLabel('saves', s.site)} m={s.saves} />
-              <Meter label={quotaLabel('comments', s.site)} m={s.comments} />
+              <Meter label={dc ? 'DM replies' : quotaLabel('comments', s.site)} m={dc ? s.messages : s.comments} />
             </div>
           </div>
           <div className="flex items-center justify-between text-[11px]">

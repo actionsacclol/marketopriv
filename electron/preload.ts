@@ -66,6 +66,8 @@ const api: MarketoApi = {
     setNextRun: (text) => ipcRenderer.invoke('db:setNextRun', text),
     saveKeywordDm: (rule) => ipcRenderer.invoke('db:saveKeywordDm', rule),
     deleteKeywordDm: (id) => ipcRenderer.invoke('db:deleteKeywordDm', id),
+    saveDcSource: (input) => ipcRenderer.invoke('db:saveDcSource', input),
+    removeDcSource: (account, guild, channel) => ipcRenderer.invoke('db:removeDcSource', account, guild, channel),
     saveStyle: (input) => ipcRenderer.invoke('db:saveStyle', input),
     deleteStyle: (id) => ipcRenderer.invoke('db:deleteStyle', id),
     queueRun: (text) => ipcRenderer.invoke('db:queueRun', text),
@@ -132,6 +134,7 @@ const api: MarketoApi = {
     runNow: (ai) => ipcRenderer.invoke('autopilot:runNow', ai),
     stop: () => ipcRenderer.invoke('autopilot:stop'),
     openFolder: () => ipcRenderer.invoke('autopilot:openFolder'),
+    signIn: (ai) => ipcRenderer.invoke('autopilot:signIn', ai),
   },
   proxy: {
     list: () => ipcRenderer.invoke('proxy:list'),
@@ -203,6 +206,11 @@ const api: MarketoApi = {
     sources: () => ipcRenderer.invoke('screen:sources'),
     launch: (target) => ipcRenderer.invoke('screen:launch', target),
     save: (bytes, name) => ipcRenderer.invoke('screen:save', bytes, name),
+  },
+  webhook: {
+    status: () => ipcRenderer.invoke('webhook:status'),
+    save: (input) => ipcRenderer.invoke('webhook:save', input),
+    test: () => ipcRenderer.invoke('webhook:test'),
   },
   eleven: {
     status: (refresh) => ipcRenderer.invoke('eleven:status', refresh),
