@@ -1,7 +1,11 @@
 import * as THREE from 'three';
+import { makeWater } from './kit/water';
 import type { TownMood, TownPlace } from '@shared/town';
 import { canvasTex, hash } from './blox3d';
 import type { Batch, Mood, Tex } from './town3d';
+import { SPIKE_WORLDS } from './townSpikes';
+import { BALLOON_WORLDS } from './townBalloons';
+import { FLAT_WORLDS } from './flatWorlds';
 
 // The places beyond the town: each is a world of its own, far from the town's map and from each other, built the
 // first time a story goes there and hidden the rest of the time. The same rules as the town hold: the camera stands
@@ -63,6 +67,9 @@ export interface WorldEnv {
   farX?: number;
   farZ?: number;
   farSink?: number;
+  /** The edge of the drop nearest the spot (from the spot) and which way is out over it: where people hang, step
+   *  off and fall. */
+  lip?: { x: number; z: number; ox: number; oz: number };
   /** A wall that can be climbed: its face from the spot, and how high it is. */
   climb?: { z: number; top: number; x: number };
   /** The light of this world, on top of the hour's. */
@@ -72,7 +79,21 @@ export interface WorldEnv {
 const SEA_DAY: Partial<Mood> = { top: '#8FE9E2', mid: '#2E9CB8', low: '#155F80', fog: '#1F7896', fogNear: 5, fogFar: 58, sun: '#C5F6F0', sunPower: 1.5, sunAt: [-3, 14, 4], hemiSky: '#A5E8EA', hemiGround: '#3A7F86', hemi: 1.05, fill: 0.32, fillColor: '#CFFBF7', glow: 0.75, env: 0.3 };
 const SEA_NIGHT: Partial<Mood> = { top: '#103C60', mid: '#0A2644', low: '#061630', fog: '#081E38', fogNear: 4, fogFar: 42, sun: '#7FB4E8', sunPower: 0.8, sunAt: [-3, 14, 4], hemiSky: '#5F9BD8', hemiGround: '#0C2238', hemi: 0.75, fill: 0.55, fillColor: '#9FD0F5', glow: 1, env: 0.15 };
 
+// The spike town: high, bright air with the far spires fading into it (the void below is the same haze).
+const HIGH_AIR = (mood: TownMood): Partial<Mood> =>
+  mood === 'night' ? { fogNear: 60, fogFar: 330, hemiGround: '#2A3A6A' } : mood === 'sunset' ? { fogNear: 70, fogFar: 380, hemiGround: '#8A6A78' } : mood === 'day' ? { top: '#2A6FD6', mid: '#7DB8EF', low: '#DDEBF7', fog: '#CFE2F4', fogNear: 80, fogFar: 430, hemiGround: '#A9B8C6', sunPower: 2.9 } : {};
+
+// The balloon world: air clear enough that each town can see the other one 300 up.
+const CLEAR_AIR = (mood: TownMood): Partial<Mood> =>
+  mood === 'night' ? { fogNear: 140, fogFar: 620 } : mood === 'sunset' ? { fogNear: 160, fogFar: 700 } : mood === 'day' ? { top: '#1E66D0', mid: '#6FB0EE', low: '#D4E8FA', fog: '#CFE4F7', fogNear: 180, fogFar: 820, sunPower: 2.9 } : { fogNear: 90, fogFar: 420 };
+
 export const WORLD_ENV: Partial<Record<TownPlace, WorldEnv>> = {
+  balloons: { ground: 'own', mood: CLEAR_AIR },
+  sky: { ground: 'own', farX: 12, farZ: -50, farSink: 0, mood: CLEAR_AIR },
+  upside: { ground: 'own', mood: CLEAR_AIR },
+  spikes: { ground: 'own', farX: 10, farZ: -70, farSink: 60, mood: HIGH_AIR, lip: { x: -14.9, z: 0, ox: -1, oz: 0 } },
+  bridge: { ground: 'own', farX: 12, farZ: -60, farSink: 60, mood: HIGH_AIR, lip: { x: -5, z: 1.55, ox: 0, oz: 1 } },
+  void: { ground: 'own', farX: 14, farZ: -60, farSink: 80, mood: HIGH_AIR, lip: { x: 9.2, z: 0, ox: 1, oz: 0 } },
   road: {},
   farm: {},
   graveyard: {
@@ -92,7 +113,7 @@ export const WORLD_ENV: Partial<Record<TownPlace, WorldEnv>> = {
     mood: (mood) => (mood === 'night' ? SEA_NIGHT : mood === 'sunset' ? { ...SEA_DAY, top: '#F2C9A2', mid: '#3B8FA6', low: '#17506E', fog: '#2A6F86', sun: '#FFD2A8' } : SEA_DAY),
   },
   desert: { ground: 'own', mood: (mood) => (mood === 'day' ? { low: '#F6E3BC', fog: '#F0DDB4', hemiGround: '#C9A66B', sunPower: 3 } : {}) },
-  cliff: { ground: 'own', farX: 8, farZ: -22, farSink: 15 },
+  cliff: { ground: 'own', farX: 8, farZ: -22, farSink: 15, lip: { x: -5, z: -9.9, ox: 0, oz: -1 } },
   cave: {
     ground: 'own',
     noWeather: true,
@@ -102,6 +123,9 @@ export const WORLD_ENV: Partial<Record<TownPlace, WorldEnv>> = {
     farSink: 7,
     mood: (mood) => ({ top: '#07060C', mid: '#07060C', low: '#07060C', fog: '#0A0911', fogNear: 16, fogFar: 82, sun: '#9DA8E0', sunPower: mood === 'night' ? 0.7 : 1.15, sunAt: [3, 12, 9], hemiSky: '#8A90C4', hemiGround: '#4A4258', hemi: mood === 'night' ? 0.75 : 1.1, fill: 0.9, fillColor: '#FFD9A8', glow: 1, env: 0.1 }),
   },
+  rail: { ground: 'own', farX: 10, farZ: -40, mood: (mood) => (mood === 'day' ? { low: '#F4E6C8', fog: '#EADCC0', fogNear: 60, fogFar: 260, sunPower: 2.8 } : {}) },
+  trench: { ground: 'own', farZ: -40, mood: (mood) => (mood === 'day' ? { top: '#7F8B96', mid: '#AEB6BA', low: '#D4CFC2', fog: '#C4BEB0', fogNear: 30, fogFar: 170, sun: '#FFF1D8', sunPower: 1.7, hemi: 1.15 } : mood === 'sunset' ? { fog: '#B98A6A', fogNear: 30, fogFar: 170 } : {}) },
+  airfield: { ground: 'own', farX: 12, farZ: -50 },
   ice: { ground: 'own', mood: (mood) => (mood === 'night' ? { hemiGround: '#3A4A78' } : { hemiGround: '#C9D6E4' }) },
   moon: {
     ground: 'own',
@@ -146,7 +170,7 @@ function deadTree(b: Batch, k: WorldKit, x: number, z: number, s: number): void 
   ([[1.3, 5.2, 0, 0.9, 3.2], [-1.2, 5.6, 0.3, -0.8, 2.8], [0.5, 6.6, -0.6, 0.35, 2.4], [-0.5, 4.4, 0.5, -1.15, 2], [1.9, 6.6, 0.3, 0.3, 1.6]] as number[][]).forEach(([dx, y, dz, rz, len]) => b.box(0.3 * s, len * s, 0.3 * s, bare, x + dx * s, y * s, z + dz * s, 0, 0, -rz));
 }
 
-function palm(b: Batch, k: WorldKit, x: number, z: number, h: number, lean: number): void {
+export function palm(b: Batch, k: WorldKit, x: number, z: number, h: number, lean: number): void {
   const trunk = k.tmat('bark', '#8A6A47');
   const n = 6;
   for (let i = 0; i < n; i++) b.cyl(0.2 - i * 0.012, 0.24 - i * 0.012, h / n + 0.05, 7, trunk, x + lean * (i / n) * (i / n) * 1.6, (i + 0.5) * (h / n), z);
@@ -202,29 +226,13 @@ function gulls(x: number, z: number): { g: THREE.Group; tick: (t: number) => voi
   };
 }
 
-/** The open sea from z0 back, with foam lines that drift. */
-function sea(extra: THREE.Object3D[], x: number, z0: number, y: number, deep = 760): (t: number) => void {
-  const water = new THREE.Mesh(new THREE.PlaneGeometry(760, deep), new THREE.MeshStandardMaterial({ color: '#2C80B8', roughness: 0.22, metalness: 0.12 }));
-  water.rotation.x = -Math.PI / 2;
-  water.position.set(x, y, z0 - deep / 2);
-  water.receiveShadow = true;
-  extra.push(water);
-  const foam = new THREE.MeshBasicMaterial({ color: '#EAF6FF', transparent: true, opacity: 0.55 });
-  const lines = Array.from({ length: 18 }, (_, i) => {
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(5 + hash(i * 3) * 9, 0.16), foam);
-    m.rotation.x = -Math.PI / 2;
-    const zz = z0 - 3 - hash(i * 7 + 1) * hash(i * 7 + 1) * 120;
-    m.position.set(x - 60 + hash(i * 5 + 2) * 120, y + 0.02, zz);
-    extra.push(m);
-    return { m, x0: m.position.x, z0: zz };
-  });
-  return (t) => {
-    for (let i = 0; i < lines.length; i++) {
-      const o = lines[i];
-      o.m.position.x = o.x0 + Math.sin(t * 0.25 + i) * 2.2;
-      o.m.position.z = o.z0 + Math.sin(t * 0.5 + i * 1.3) * 0.5;
-    }
-  };
+/** The open sea from z0 back: the shared water (kit/water.ts), rolling waves, glints, foam on the crests and a wash
+ *  of foam along the beach at z0 (line = false: no straight shore, an island has its own surf ring). */
+function sea(extra: THREE.Object3D[], x: number, z0: number, y: number, deep = 760, line = true): (t: number) => void {
+  const water = makeWater({ kind: 'sea', w: 760, d: deep, detail: 480, ...(line ? { shore: { dir: [0, -1] as [number, number], at: -z0 } } : {}) });
+  water.mesh.position.set(x, y, z0 - deep / 2);
+  extra.push(water.mesh);
+  return () => undefined;
 }
 
 /** A rowboat as one group (its bow towards +z). */
@@ -256,6 +264,9 @@ function mountains(b: Batch, k: WorldKit, x: number, color: string, at: Array<[n
 
 // ── The worlds ──────────────────────────────────────────────────────────────
 export const WORLDS: Partial<Record<TownPlace, (k: WorldKit, X: number) => World>> = {
+  ...SPIKE_WORLDS,
+  ...BALLOON_WORLDS,
+  ...FLAT_WORLDS,
   // The road out of town: straight to the horizon.
   road: (k, X) =>
     make(k, (b, flat, extra) => {
@@ -723,7 +734,7 @@ export const WORLDS: Partial<Record<TownPlace, (k: WorldKit, X: number) => World
     make(k, (b, _flat, extra) => {
       const CZ = -4;
       const sand = k.tmat('sand', '#E8D5A4');
-      const waves = sea(extra, X, 330, -0.3);
+      const waves = sea(extra, X, 330, -0.3, 760, false);
       b.add(new THREE.CylinderGeometry(17.5, 22, 1.3, 44), sand, X, -0.65, CZ);
       b.add(new THREE.CylinderGeometry(22, 27, 1, 44), k.mat('#CDBE8E', 0.95), X, -1.1, CZ);
       const surf = new THREE.Mesh(new THREE.RingGeometry(21.4, 22.3, 56), new THREE.MeshBasicMaterial({ color: '#F6FBFF', transparent: true, opacity: 0.8 }));

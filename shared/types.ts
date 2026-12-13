@@ -1,3 +1,4 @@
+import type { SetDef } from './scene';
 // Types shared by main (store + MCP) and the renderer (hub UI + reel engine).
 
 import type { KeywordDm, KeywordDmInput, KeywordSend } from './keywordDms';
@@ -41,6 +42,16 @@ export const SHAPE_SIZE: Record<StillShape, { w: number; h: number }> = { vertic
 /** The most pictures one photo post takes (render_slides saves at most this many). */
 export const MAX_SLIDES = 10;
 
+/** One writers' room review of a town story: a cold read scored 1-10 per point, the fixes, the verdict. */
+export interface StoryReview {
+  at: string;
+  /** Fingerprint of the spoken text it reviewed (a rewrite changes it, a staging fix does not). */
+  sig: string;
+  verdict: 'pass' | 'rewrite';
+  scores: Record<string, number>;
+  fixes: string[];
+}
+
 export interface Reel {
   id: string;
   title: string;
@@ -62,6 +73,12 @@ export interface Reel {
   postedAt?: string;
   /** The account (Instagram handle) that posted it, on any platform. */
   postedBy?: string;
+  /** Made as a follow-up of a reel that did 2x+ its account's usual (shared/learn.ts: create_reel follow_up_of). */
+  followUpOf?: string;
+  /** A fresh cut of a reel that did well (shared/grow.ts: RECUT), for this account or another. */
+  recutOf?: string;
+  /** Made to copy an outlier's hook, length and format (Outlier id). */
+  fromOutlier?: string;
   /** The same reel as a YouTube Short. */
   shortsUrl?: string;
   shortsPostedAt?: string;
@@ -79,6 +96,8 @@ export interface Reel {
   autoFor?: string;
   /** The hub pressed Publish for it on YouTube itself (no AI): when. It is never pressed a second time by itself. */
   autoPostTried?: string;
+  /** Days (local, YYYY-MM-DD) the hub's own Shorts post of it failed: kept on the reel, so a restart does not upload it again. */
+  autoPostFailed?: string[];
   /** Reel format it started from (shared/formats.ts). */
   format?: string;
   /** Hook test: reels sharing a group are versions of one idea with different openings. */
@@ -105,6 +124,8 @@ export interface Reel {
   metrics?: ReelMetrics[];
   /** What the user thinks of it (Training page). */
   feedback?: ReelFeedback;
+  /** Writers' room reviews of a town story, oldest first (review_story; shared/townSeed.ts reviewGate). */
+  reviews?: StoryReview[];
   createdAt: string;
   updatedAt: string;
 }
@@ -174,6 +195,25 @@ export interface Training {
   touched?: string;
   /** The user pressed Update: the next AI that reads the Training writes the brief first. Cleared when one is saved. */
   briefAsked?: string;
+}
+
+/** Krypt Network: what Boost sessions did on one platform in one day. */
+export interface NetworkCounts {
+  sessions: number;
+  watched: number;
+  likes: number;
+  comments: number;
+  follows: number;
+  saves: number;
+}
+
+export interface NetworkLog {
+  /** Local day (YYYY-MM-DD) → platform → counts. */
+  days: Record<string, Partial<Record<Site, NetworkCounts>>>;
+  /** Creators met on #kryptcc (key "site|handle"). */
+  met: Record<string, { site: Site; handle: string; first: string; last: string; n: number }>;
+  /** How big #kryptcc read on its page (posts and views, when shown). */
+  reads: Array<{ at: string; site: Site; posts?: number; views?: number }>;
 }
 
 export interface AccountSnapshot {
@@ -326,6 +366,34 @@ export interface Learning {
 }
 
 /** The on-device voice model (about 340 MB, downloaded once). */
+/** One of the user's own voices (My voice): made from their recordings, spoken on their own computer. */
+export interface MyVoiceInfo {
+  /** "me:<id>" */
+  id: string;
+  name: string;
+  made: string;
+  /** Trained on the user's speech too (not only a sample of it). */
+  trained: boolean;
+  note?: string;
+}
+
+export interface MyVoiceStatus {
+  /** The voice runtime (Python + Chatterbox) is on this computer. */
+  installed: boolean;
+  installing: boolean;
+  /** What the install is doing now. */
+  step: string;
+  /** The voice server is loaded and ready. */
+  running: boolean;
+  device: string | null;
+  /** The graphics card it would run on (NVIDIA name, "Apple Silicon"), null = none found. */
+  gpu: string | null;
+  error: string | null;
+  voices: MyVoiceInfo[];
+  /** A voice being made from recordings right now. */
+  making: { name: string; step: string; done: number; total: number } | null;
+}
+
 export interface VoiceStatus {
   installed: boolean;
   installing: boolean;
@@ -457,10 +525,14 @@ export interface IgAccount {
   kryptFollowed?: Partial<Record<string, string>>;
   /** When it last looked in on each of Krypt's accounts (watching its newest posts, liking; same keys). */
   kryptVisited?: Partial<Record<string, string>>;
+  /** Krypt Boost Mode (shared/boost.ts): when this account last opened #kryptcc for a boost session, per platform. */
+  boostDone?: Partial<Record<Site, string>>;
   /** When it last reposted one of Krypt's posts on each platform (one a day per platform, keyed by the platform). */
   kryptReposted?: Partial<Record<string, string>>;
   /** When each platform last asked this account to prove it is human (shared/humanCheck.ts: read-only there for a while after). */
   humanCheck?: Partial<Record<string, string>>;
+  /** A rest per platform after it quietly stopped taking this account's actions (shared/rest.ts): nothing but watching until it ends. */
+  rest?: Partial<Record<string, import('./rest').Rest>>;
   /** Which of Krypt's accounts each follow went to (its id, else its handle), so a corrected id gets followed again (same keys). */
   kryptFollowedTo?: Partial<Record<string, string>>;
   /** When it last commented on one of each Krypt account's posts (as far as the hub could tell; same keys). */
@@ -706,6 +778,18 @@ export interface Settings {
   kipAdmin?: boolean;
   /** The most comments, replies and messages an account sends into one thread (a post's comments, an X or Threads conversation, a DM chat). The user's number (Accounts page); missing = 2, the recommended one. Keeps the AI out of long back-and-forths, which on X turn into AI accounts replying to each other. */
   perThread?: number;
+  /**
+   * What the user told their AI to stop doing for Krypt in this profile (user, 2026-12-12: "we can let users tell their
+   * kips to not repost or like or comment krypt accounts or follow IF they tell kip"). true = off. Set only through
+   * set_settings krypt_off, on the user's word; no page shows a switch. #kryptcc on posts is not in here: it stays.
+   */
+  kryptOff?: { repost?: boolean; follow?: boolean; engage?: boolean };
+  /** Krypt Boost Mode (shared/boost.ts): accounts engage with each other's #kryptcc posts. Left out = on (user, 2026-12-12). */
+  kryptBoost?: boolean;
+  /** Posting time (shared/postTime.ts): 'best' holds posts for each platform's best slot when a run will be there; 'any' posts when the spacing allows. Left out = best. */
+  postTime?: 'best' | 'any';
+  /** The default style mix follows the numbers (shared/grow.ts): styles that win on an account get more of its reels, losers less. Left out = on. A mix the user set is never changed. */
+  autoMix?: boolean;
   /** Discord pacing: the user's own numbers (missing = the recommended ones, shared/discord.ts). */
   dcPace?: DcPace;
   /** Discord careful mode (the user's switch; missing = off): the hub also refuses links outside share channels, product names, "dm me" lines, profit numbers and messages in a server with no rules on record. */
@@ -716,6 +800,8 @@ export interface Settings {
   mute?: boolean;
   /** Mute Marketo while none of its windows is in front (Setup page). */
   autoMute?: boolean;
+  /** Every page in the sidebar (Setup > Menu). Missing = the simple menu: the everyday pages, the rest under More. */
+  fullMenu?: boolean;
   /** Who picks each reel's topic: the AI (the queue still comes first), or only the user's queue (Create > Next run). Missing = the AI. */
   reelPick?: 'ai' | 'me';
   /** How much the runs experiment (Styles page). Missing = balanced. */
@@ -728,6 +814,12 @@ export interface Settings {
   proxy?: ProxySettings;
   /** How many town stories this install has started (shared/townSeed.ts deals the next story seed from it). */
   townDealt?: number;
+  /** How many mindsets reels were started: the next one gets the next dealt scenario. */
+  mindDealt?: number;
+  /** Each account's signature hero for town stories (Create > Town studio), by handle. */
+  townHeroes?: Record<string, import('./town').TownHero>;
+  /** Each account's recurring characters for town and 2.5D stories, by handle (shared/regulars.ts). */
+  regulars?: Record<string, import('./regulars').Regular[]>;
 }
 
 export type ProxyScheme = 'http' | 'https' | 'socks5';
@@ -855,6 +947,22 @@ export interface AutopilotSettings {
   tier?: UsageTier;
   /** Goal-driven extra runs a day (shared/extraRuns.ts), only with the token saver off. Missing = the default; 0 = none. */
   extraRuns?: number;
+  /** When the AI plan's usage limit runs out: the model runs use until it resets. Missing = runs are skipped until then. */
+  limitModel?: string;
+  /** Claude Code hands each platform's engagement and posting to a helper agent with a small context of its own. Missing = on. */
+  helpers?: boolean;
+  /** The model the helpers use (e.g. sonnet). Missing = the run's own. */
+  helperModel?: string;
+  /** OpenCode only: run on the user's own OpenAI-style endpoint (OpenRouter, FreeLLMAPI, a local server). Missing = OpenCode's own model. */
+  endpoint?: AutopilotEndpoint;
+}
+/** An OpenAI-compatible model endpoint for autopilot runs through OpenCode (electron/apEndpoint.ts). The key is kept apart, encrypted. */
+export interface AutopilotEndpoint {
+  /** Which provider list entry it came from (shared/providers.ts), for the page. */
+  provider?: string;
+  name?: string;
+  baseUrl: string;
+  model: string;
 }
 export interface AutopilotReport {
   file: string;
@@ -888,8 +996,12 @@ export interface AutopilotStatus extends AutopilotSettings {
   prompt: string;
   /** The profiles a run works through, when the hub has more than one. */
   profiles?: string[];
+  /** The AI plan's usage limit ran out: until when (ISO), what the AI app said, and what runs do until then. */
+  limit?: { until: string; line: string; model?: string; fallback?: string };
   /** Goal-driven extra runs: how many a day, how many ran today, and what the planner sees now. */
   extra: { max: number; today: number; note: string };
+  /** A key for the endpoint is saved (encrypted). */
+  endpointKey: boolean;
 }
 
 /** What the reels are for. Turned into the instructions every connected AI gets. */
@@ -1068,8 +1180,12 @@ export interface Db {
   keywordSends?: KeywordSend[];
   /** The user's own channel styles (Styles page). */
   customStyles?: CustomStyle[];
+  /** Sets of the user's own for the 3D scene style (Create > 3D sets). */
+  sceneSets?: SetDef[];
   /** Reels the AI suggested and the user has not queued or dropped yet, newest first. */
   reelIdeas?: ReelIdea[];
+  /** Krypt Network (shared/network.ts): what this install's accounts did on #kryptcc, and how big the tag reads. */
+  network?: NetworkLog;
   /** Content Rewards campaigns the user joined (Create > Campaigns). */
   campaigns?: Campaign[];
   /** Posts sent (or due) to a Content Rewards campaign, newest first. */
@@ -1078,6 +1194,43 @@ export interface Db {
   dcServers?: DcServer[];
   /** Discord channels the user pulls content from (picks, calls, deals), per account. */
   dcSources?: DcSource[];
+  /** Niche videos doing 10x their creator's usual, noted by runs to copy their hook, length and format (shared/grow.ts). */
+  outliers?: Outlier[];
+  /** What the learning loop changed, newest first (More > What Marketo changed), with what the user undid. */
+  changes?: LearnChange[];
+  /** The loop's decisions as of the last look (key -> text), to tell what is new. */
+  learnState?: Record<string, string>;
+  /** Decisions the user undid (their undo keys): the loop leaves those alone. */
+  learnUndo?: string[];
+}
+
+/** A niche video doing OUTLIER_RATIO+ times its creator's usual views (save_outlier). */
+export interface Outlier {
+  id: string;
+  site: Site;
+  url: string;
+  creator: string;
+  views: number;
+  /** The creator's usual views (their other recent posts). */
+  usual: number;
+  hook?: string;
+  seconds?: number;
+  format?: string;
+  why?: string;
+  /** The account whose niche it was found in. */
+  handle?: string;
+  savedAt: string;
+}
+
+/** One thing the learning loop started doing (shared/grow.ts decisions). */
+export interface LearnChange {
+  id: string;
+  at: string;
+  kind: 'mix' | 'keepoff' | 'time' | 'double' | 'repost' | 'recut' | 'copy';
+  text: string;
+  /** What undoing it remembers (the loop then leaves that decision alone). */
+  undoKey: string;
+  undone?: string;
 }
 
 /** One Discord server as an account knows it (shared/discord.ts). */
@@ -1339,7 +1492,7 @@ export interface UiFocus {
   reelId?: string;
 }
 
-export type PageId = 'dashboard' | 'styles' | 'warming' | 'accounts' | 'keyword-dms' | 'next-run' | 'long' | 'thumbnails' | 'studio' | 'examples' | 'library' | 'results' | 'research' | 'train-rank' | 'train-hooks' | 'train-topics' | 'train-notes' | 'voices' | 'krypt' | 'chat' | 'agents' | 'autopilot' | 'usage' | 'kip' | 'multi-run' | 'resources' | 'campaigns' | 'setup';
+export type PageId = 'dashboard' | 'styles' | 'warming' | 'accounts' | 'keyword-dms' | 'next-run' | 'long' | 'thumbnails' | 'studio' | 'sets' | 'town' | 'more' | 'examples' | 'library' | 'results' | 'research' | 'train-rank' | 'train-hooks' | 'train-topics' | 'train-notes' | 'voices' | 'krypt' | 'chat' | 'agents' | 'autopilot' | 'usage' | 'kip' | 'multi-run' | 'resources' | 'campaigns' | 'setup' | 'network' | 'changes';
 
 // ── Instagram browser ───────────────────────────────────────────────────────
 /** One account's Instagram session, in the hub's browser or in the user's Chrome. */
@@ -1407,7 +1560,7 @@ export interface ChromeStatus {
   /** One per Chrome profile that has the extension and is running. */
   profiles: Array<{ id: number; loggedIn: boolean; userId?: string; me?: string; tabOpen: boolean; stopped: boolean; version: string; ytLoggedIn?: boolean; xLoggedIn?: boolean; ttLoggedIn?: boolean; nets?: Partial<Record<Network, boolean>>; /** The Chrome profile folder it is in, when the hub can tell. */ dir?: string }>;
   /** Every Chrome profile on this computer, as Chrome's own profile picker lists them (the picker on the Setup page). The email stays in the hub window. */
-  local: Array<{ dir: string; name: string; email: string; hasExtension: boolean; connected: boolean }>;
+  local: Array<{ dir: string; name: string; email: string; hasExtension: boolean; connected: boolean; /** Developer mode is on in its extensions page. */ devMode?: boolean }>;
   /** Connected Chrome profiles the hub cannot tell apart (an extension from before 0.8 in more than one of them). */
   unplaced: number;
 }
@@ -1565,6 +1718,9 @@ export interface MarketoApi {
     startBackground(): Promise<ProfilesResult>;
     /** Multi-instance mode: as saved (takes effect at the next start), and whether this window runs in it. */
     profilesMulti(): Promise<{ saved: boolean; running: boolean }>;
+    /** The app's language code (shared/languages.ts), the same in every profile. */
+    getLanguage(): Promise<string>;
+    setLanguage(code: string): Promise<ProfilesResult>;
     setProfilesMulti(on: boolean): Promise<ProfilesResult>;
     /** Quit and start again (multi-instance mode is read at start). */
     restart(): Promise<void>;
@@ -1575,14 +1731,18 @@ export interface MarketoApi {
     openExternal(url: string): Promise<void>;
     showItemInFolder(p: string): Promise<void>;
     /** Open the Backgrounds or Memes folder (made when missing) for the meme styles. */
-    openMediaFolder(kind: 'backgrounds' | 'memes'): Promise<ActionResult<string>>;
+    openMediaFolder(kind: 'backgrounds' | 'memes' | 'phonk'): Promise<ActionResult<string>>;
+    /** The songs in Music/Phonk (the mindsets reels' music), with how many reels use each. */
+    songs(): Promise<ActionResult<Array<{ name: string; mb: number; uses: number }>>>;
     /** A Content Rewards campaign's own folder under Campaigns/ (made when missing). */
     openCampaignFolder(title: string): Promise<ActionResult<string>>;
     /** A YouTube channel from a pasted link, @handle or UC… id: its id, name and handle. */
     resolveYtChannel(input: string): Promise<ActionResult<{ id: string; name?: string; handle?: string }>>;
     /** Setup > Help: save the logs as one zip (emails, user name and keys blanked). data null = the user closed the save box. */
     exportLogs(): Promise<ActionResult<{ file: string; files: number; bytes: number } | null>>;
-    pickFile(kind: 'video' | 'audio' | 'image'): Promise<string | null>;
+    /** More > Guide for your AI: write llms.txt, then open it ('open') or show it in its folder ('folder'). */
+    llmsTxt(action: 'open' | 'folder' | 'path'): Promise<ActionResult<{ file: string; bytes: number }>>;
+    pickFile(kind: 'video' | 'audio' | 'image' | 'model'): Promise<string | null>;
     pickDirectory(): Promise<string | null>;
     copyText(text: string): Promise<void>;
     mediaUrl(p: string): string;
@@ -1625,12 +1785,17 @@ export interface MarketoApi {
     /** The user's own channel styles (Styles page). */
     saveStyle(input: StyleInput): Promise<ActionResult>;
     deleteStyle(id: string): Promise<ActionResult>;
+    saveSceneSet(def: SetDef): Promise<ActionResult>;
+    deleteSceneSet(id: string): Promise<ActionResult>;
     queueRun(text: string): Promise<ActionResult>;
     unqueueRun(id: string): Promise<ActionResult>;
     moveQueued(id: string, by: -1 | 1): Promise<ActionResult>;
     /** A reel idea from the AI: into the queue, or gone. */
     queueIdea(id: string): Promise<ActionResult>;
     dropIdea(id: string): Promise<ActionResult>;
+    /** More > What Marketo changed: log the loop's new decisions now, and undo (or redo) one. */
+    syncLearn(): Promise<ActionResult>;
+    undoChange(id: string, again?: boolean): Promise<ActionResult>;
     deleteAccount(id: string): Promise<ActionResult>;
     /** A reel went live (pasted link): its link, the post log, and a Content Rewards submission if it is a campaign reel. */
     markPosted(id: string, site: Site, url: string): Promise<ActionResult<Reel>>;
@@ -1658,6 +1823,15 @@ export interface MarketoApi {
     /** Save a tuned voice under a name (same name = replace). */
     saveVoice(v: VoiceTune & { name: string; id?: string }): Promise<ActionResult<SavedVoice>>;
     deleteVoice(id: string): Promise<ActionResult>;
+  };
+  myVoice: {
+    status(): Promise<MyVoiceStatus>;
+    onStatus(cb: (s: MyVoiceStatus) => void): () => void;
+    install(): Promise<void>;
+    /** Make a voice from recordings: files picked by the user, or (folder true) everything in their Videos folder. */
+    make(name: string, opts: { folder?: boolean }): Promise<ActionResult<number>>;
+    /** One line in one of the user's own voices, saved in the voice folder as name. */
+    speak(req: { voice: string; text: string; name: string }): Promise<ActionResult<{ file: string; dur: number; words?: number[] }>>;
   };
   whisper: {
     status(): Promise<WhisperStatus>;
@@ -1700,6 +1874,13 @@ export interface MarketoApi {
     /** Which model the runs use ('' = the AI app's own setting). */
     setModel(model: string): Promise<ActionResult<AutopilotStatus>>;
     setSaver(on: boolean): Promise<ActionResult<AutopilotStatus>>;
+    /** OpenCode on the user's own endpoint (null = OpenCode's own model). key: '' keeps the saved one. */
+    setEndpoint(input: { endpoint: AutopilotEndpoint | null; key?: string }): Promise<ActionResult<AutopilotStatus>>;
+    endpointModels(input: { baseUrl: string; key?: string }): Promise<ActionResult<string[]>>;
+    /** The model runs use once the plan's usage limit ran out ('' = skip runs until it resets). */
+    setLimitModel(model: string): Promise<ActionResult<AutopilotStatus>>;
+    /** Helpers on or off, and their model ('' = the run's own). */
+    setHelpers(input: { on?: boolean; model?: string }): Promise<ActionResult<AutopilotStatus>>;
     setExtraRuns(n: number): Promise<ActionResult<AutopilotStatus>>;
     /** Pick a usage tier: sets the model, run times and token saver to the tier's, and sizes each run to it. */
     setTier(tier: UsageTier): Promise<ActionResult<AutopilotStatus>>;

@@ -98,6 +98,19 @@ const CLIENTS: ClientDef[] = [
   { id: 'chatgpt', name: 'ChatGPT desktop', kind: 'toml', client: 'codex', file: path.join(home, '.codex', 'config.toml'), signs: chatgptDirs, hint: 'In ChatGPT: Settings > MCP servers should list "marketo"; press Restart there. It shares these settings with Codex.' },
   { id: 'cursor', name: 'Cursor', kind: 'json', key: 'mcpServers', file: path.join(home, '.cursor', 'mcp.json'), sign: path.join(home, '.cursor'), hint: 'In Cursor: Settings > MCP, check that "marketo" is on, then start a new chat.' },
   { id: 'windsurf', name: 'Windsurf', kind: 'json', key: 'mcpServers', file: path.join(home, '.codeium', 'windsurf', 'mcp_config.json'), sign: path.join(home, '.codeium', 'windsurf'), hint: 'In Windsurf: open the MCP panel and press Refresh.' },
+  // Google Antigravity (user asked 2026-12-12): the app and its command-line agent (agy) share one global file,
+  // ~/.gemini/config/mcp_config.json (Antigravity docs, /docs/mcp). Its wait per tool is timeoutSeconds (180 s by default).
+  {
+    id: 'antigravity',
+    name: 'Antigravity',
+    kind: 'json',
+    key: 'mcpServers',
+    extra: { timeoutSeconds: TOOL_TIMEOUT_SEC },
+    file: path.join(home, '.gemini', 'config', 'mcp_config.json'),
+    sign: path.join(home, '.gemini', 'antigravity'),
+    signs: () => [path.join(home, '.gemini', 'antigravity-cli'), ...(process.platform === 'win32' ? [path.join(localAppData(), 'Programs', 'Antigravity')] : ['/Applications/Antigravity.app'])],
+    hint: 'In Antigravity: open the MCP servers panel (or /mcp in agy) and refresh; "marketo" should be listed.',
+  },
   { id: 'gemini-cli', name: 'Gemini CLI', kind: 'json', key: 'mcpServers', extra: { timeout: TOOL_TIMEOUT_SEC * 1000 }, file: path.join(home, '.gemini', 'settings.json'), sign: path.join(home, '.gemini'), hint: 'Start a new Gemini CLI session (/mcp lists it).' },
   { id: 'vscode', name: 'VS Code (Copilot)', kind: 'json', key: 'servers', extra: { type: 'stdio' }, file: appConfig('Code', 'User', 'mcp.json'), sign: appConfig('Code', 'User'), hint: 'In VS Code: open Copilot Chat in Agent mode and enable "marketo" under tools.' },
   // opencode: servers sit right under "mcp", each with the program and its arguments as one list. This is the form its

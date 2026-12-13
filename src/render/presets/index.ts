@@ -21,5 +21,7 @@ import './ps2';
 import './ink';
 import './pixel';
 import './town';
+import './scene';
 import './hose';
 import './tv';
+import './mind';

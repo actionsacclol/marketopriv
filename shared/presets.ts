@@ -1,6 +1,6 @@
 import { SAMPLE_FLAGS, isSampleFlag, type SampleFlag } from './sfxLib';
 import type { FieldValue, Fields } from './types';
-import { ELEVEN_DEFAULT_SPEED, ELEVEN_RISE, ELEVEN_SPEED, TUNE_RANGE, VOICE_IDS, cleanTune, clipKey, hashKey, isEleven, readVoiceCache, tuneFromFields, voiceId, voiceName, withRise, elevenPace, elevenRise, type VoiceTune } from './voice';
+import { ELEVEN_DEFAULT_SPEED, ELEVEN_RISE, ELEVEN_SPEED, TUNE_RANGE, VOICE_IDS, cleanTune, clipKey, hashKey, isEleven, isMine, readVoiceCache, tuneFromFields, voiceId, voiceName, withRise, elevenPace, elevenRise, type VoiceTune } from './voice';
 import { chatEnd, pollEnd, storySfx } from './sfx';
 import { ACTION_HELP, ARTS } from './character';
 import { STICK_FLAG, STICK_GEAR, STICK_HELP, STICK_SHIRTS, stickScreenStart } from './stickman';
@@ -11,9 +11,12 @@ import { LECTURE_FLAG, LECTURE_HELP } from './lecture';
 import { SPACE_FLAG, SPACE_HELP } from './space';
 import { CUT_FLAG, CUT_HELP } from './cutaway';
 import { PS2_CAST_NAMES, PS2_FLAG, PS2_HELP, PS2_SETS } from './ps2';
-import { TOWN_CAST_HELP, TOWN_FLAG, TOWN_HELP, TOWN_MOODS, TOWN_PLACES, TOWN_THINGS } from './town';
+import { FLAT_CAST_HELP, TOWN_CAST_HELP, TOWN_FLAG, TOWN_HELP, TOWN_MOODS, TOWN_PLACES, TOWN_THINGS } from './town';
+import { MADE_HELP } from './townWorld';
+import { SCENE_CAST_HELP, SCENE_FLAG, SCENE_GRADES, SCENE_HELP, SCENE_LIGHTS, SCENE_SETS } from './scene';
 import { INK_CAST_NAMES, INK_FLAG, INK_HELP, INK_PALETTES, INK_SETS } from './ink';
 import { TV_CAST_NAMES, TV_FLAG, TV_HELP, TV_PHOSPHORS, TV_SETS } from './tv';
+import { MIND_FLAG, MIND_HELP, MIND_PLACE_NAMES } from './mind';
 import { DIO_FLAG, DIO_GROUNDS, DIO_HELP } from './diorama';
 import { HOSE_CAST_NAMES, HOSE_FILMS, HOSE_FLAG, HOSE_HELP, HOSE_SETS } from './hose';
 import { PIXEL_CAST_NAMES, PIXEL_FLAG, PIXEL_HELP, PIXEL_SETS } from './pixel';
@@ -87,7 +90,13 @@ export function parseFx(tok: string): Fx | null {
 }
 
 /** Presets that speak their beats (the story engine's voice, effects and music). */
-export const VOICED_PRESETS = ['story', 'narrated', 'meme', 'stickman', 'blox', 'slides', 'duo', 'morph', 'lecture', 'space', 'cutaway', 'diorama', 'ps2', 'ink', 'tv', 'hose', 'pixel', 'town'];
+/**
+ * Presets read slower (or faster) than the user's own voice speed: a new reel starts at the user's speed times this.
+ * 2.5D stories: 10% slower (the user, 2026-12-12: "the 2.5 history animation stories can be slower talk").
+ */
+export const PRESET_PACE: Record<string, number> = { flat: 0.9 };
+
+export const VOICED_PRESETS = ['story', 'narrated', 'meme', 'stickman', 'blox', 'slides', 'duo', 'morph', 'lecture', 'space', 'cutaway', 'diorama', 'ps2', 'ink', 'tv', 'hose', 'pixel', 'town', 'flat', 'scene', 'mind'];
 export const isVoiced = (preset: string): boolean => VOICED_PRESETS.includes(preset);
 
 export const ACCENTS: Record<string, [string, string, string]> = {
@@ -108,6 +117,7 @@ const COMMON: PresetField[] = [
   { key: 'disclaimer', label: 'Footer disclaimer', type: 'text', default: '', help: 'Small print on every frame, e.g. "Not financial advice."' },
   { key: 'music', label: 'Music', type: 'file', fileKind: 'audio', default: '', help: 'Optional audio file, trimmed to the reel and faded out.' },
   { key: 'music_volume', label: 'Music volume', type: 'number', default: 0.8, min: 0, max: 1, step: 0.05 },
+  { key: 'music_start', label: 'Music starts at', type: 'number', default: 0, min: -1, max: 600, step: 0.5, help: 'Seconds into the song. -1 = where the beat comes in (skips a quiet intro).' },
 ];
 
 // Memes and Reddit stories carry no brand: no logo, no end card, no small print (the caller can still set them).
@@ -459,6 +469,43 @@ export const PRESETS: PresetMeta[] = [
     ],
   },
   {
+    id: 'scene',
+    name: '3D scene',
+    brandFree: true,
+    tagline: 'A narrated story acted out by real 3D people (rigged bodies, 88 motions, hair, clothes) in a real 3D place (a village square, a forest clearing, a photo studio, an endless floor, or a set made in the Studio), under a real sky with soft shadows and a film finish. One row is one sentence and one shot; the app stands everyone on the set, blends their moves and moves the camera, cutting on every row.',
+    inspiredBy: 'High-end animated story shorts (cinematic 3D, a narrator, a cut every two seconds): 45-120 s',
+    fields: [
+      {
+        key: 'beats',
+        label: 'Rows',
+        type: 'lines',
+        default: [
+          '1 | Every year, one kid in our village gets picked to open the old gate. | me:look, crowd:idle | | | | set=village crowd=10',
+          '1 | Nobody tells you what is behind it. | elder:talk, me:idle | | | | shot=over',
+          '1 | This year, they picked me. | me:shrug | ME | me:over=chosen',
+          '1 | My mom would not even look at me. | mom:arms:back, me:idle | | | | light=sunset',
+          '1 | So that night, I went early. | me:walk:left | | | | light=night',
+          '1 | The gate was already open. | me:scared | | me:exclaim | | shot=low push',
+          '1 | And everyone was waiting on the other side. | me:look, crowd:cheer | SURPRISE | | | set=forest light=day crowd=14',
+        ].join('\n'),
+        help: SCENE_HELP + FX_HELP,
+      },
+      { key: 'cast', label: 'Cast', type: 'lines', default: ['me | m;kid;skin=tan;hair=simpleparted:#2B1B10;outfit=peasant', 'mom | f;skin=tan;hair=long:#3B2416;outfit=peasant', 'elder | m;beard;hair=buzzed:#B9B4AA;outfit=ranger'].join('\n'), help: SCENE_CAST_HELP },
+      { key: 'set', label: 'Starts at', type: 'text', default: 'village', options: [...SCENE_SETS], help: 'Where the first row is: a built-in set or one made in the Studio; a row with set=... moves the story there.' },
+      { key: 'light', label: 'Light', type: 'select', default: 'day', options: [...SCENE_LIGHTS], help: 'The light the story starts in; light=... on a row changes it from there on.' },
+      { key: 'grade', label: 'Film look', type: 'select', default: 'film', options: [...SCENE_GRADES], help: 'The colour finish over everything: film = warm highlights, soft contrast, a little grain.' },
+      { key: 'highlight', label: 'Highlight colour', type: 'select', default: 'yellow', options: ['yellow', 'green', 'orange', 'red', 'cyan', 'white', 'accent'], help: 'A *starred* word in the captions, the big word, and what floats over heads.' },
+      { key: 'captions', label: 'Captions', type: 'select', default: 'one', options: ['one', 'words', 'line', 'off'], help: 'one = one lower-case white word at a time; words = 1-3 words popping in, the spoken one coloured; line = the whole sentence; off = none.' },
+      { key: 'gap', label: 'Pause between sentences (s)', type: 'number', default: 0.1, min: 0, max: 1.5, step: 0.02 },
+      ...VOICE_FIELDS.map((f) => (f.key === 'sfx_volume' ? { ...f, default: 0.45 } : f.key === 'bed_volume' ? { ...f, default: 0.22 } : f)),
+      { key: 'wps', label: 'Reading speed (words/s)', type: 'number', default: 3.4, min: 1.5, max: 8, step: 0.1, help: 'How fast the captions go when there is no voice.' },
+      { key: 'cast_seed', label: 'Townsfolk', type: 'text', default: '', help: 'Any word: it decides what the people nobody described look like. Keep one word per account.' },
+      { key: 'motion', label: 'Motion', type: 'select', default: 'calm', options: ['calm', 'kinetic'], hidden: true },
+      { key: 'toon', label: 'Look', type: 'text', default: 'scene', hidden: true },
+      ...BRAND_FREE,
+    ],
+  },
+  {
     id: 'town',
     name: 'In this town',
     brandFree: true,
@@ -482,6 +529,7 @@ export const PRESETS: PresetMeta[] = [
         help: TOWN_HELP + FX_HELP,
       },
       { key: 'cast', label: 'Cast', type: 'lines', default: ['me | kid;skin=tan;shirt=#E5484D;pants=#1F2937;hair=swoop:#2B1B10;hat=cap:#E5484D', 'mom | skin=tan;shirt=#3B82F6;pants=#374151;hair=long:#2B1B10;item=apron'].join('\n'), help: TOWN_CAST_HELP },
+      { key: 'world', label: 'World', type: 'lines', default: '', help: MADE_HELP },
       { key: 'set', label: 'Starts at', type: 'select', default: 'street', options: [...TOWN_PLACES], help: 'Where the first row is; a row with set=... moves the story there.' },
       { key: 'time', label: 'Light', type: 'select', default: 'day', options: [...TOWN_MOODS], help: 'The light the story starts in; a row with day, sunset, night or rain in its flags changes it from there on. Most of a story is a bright sunny day: night and rain are for the turn.' },
       { key: 'thing', label: 'Creature', type: 'select', default: 'none', options: [...TOWN_THINGS], help: 'The thing the town lives with, for rows that name "it": shade = very tall, black and ragged, two white eyes that glow (one bigger than the other), cracks of light across its face, and a mouth that opens on a white glare behind black teeth; pale = bone white and starved (ribs, a long neck, fingers to its knees), two black holes for eyes that weep black down its face, a thin mouth that drops open far too low on needle teeth; grin = hunched and grey with spines down its back, tiny red eyes far apart, and a head that is mostly a grin of far too many long teeth, never shut; giant = as tall as four houses, bark and moss, antlers, burning amber eyes, embers in its cracks, stone teeth, seen over the roofs (outdoors only). None of them is built from the blocks the people are. When the story describes it, describe THIS one (never eyes or a mouth it does not have).' },
@@ -492,6 +540,45 @@ export const PRESETS: PresetMeta[] = [
       { key: 'wps', label: 'Reading speed (words/s)', type: 'number', default: 3.4, min: 1.5, max: 8, step: 0.1, help: 'How fast the captions go when there is no voice.' },
       { key: 'cast_seed', label: 'Townsfolk', type: 'text', default: '', help: 'Any word: it decides what the people nobody described look like. Keep one word per account, so its town always has the same faces and no other account has them.' },
       { key: 'motion', label: 'Motion', type: 'select', default: 'calm', options: ['calm', 'kinetic'], hidden: true },
+      { key: 'toon', label: 'Look', type: 'text', default: 'town', hidden: true },
+      ...BRAND_FREE,
+    ],
+  },
+  {
+    id: 'flat',
+    name: '2.5D story',
+    brandFree: true,
+    tagline: 'A narrated true story in 30 to 60 seconds, in a 2.5D cartoon look: flat outlined people with big expressive faces, standing in a warm low-poly 3D world (a railway valley, a battlefield, a lab, an airfield, the town, the sea). One row is one sentence and one shot; the camera always moves, the background is soft behind the people, one bold word of caption at a time.',
+    inspiredBy: '2.5D history and fact shorts ("Why every train carries sand", "The jar that hid two Nobel prizes"): flat cartoon people in a 3D world, a calm narrator, a cut every two seconds, 30-60 s',
+    fields: [
+      {
+        key: 'beats',
+        label: 'Rows',
+        type: 'lines',
+        default: [
+          '1 | Almost every train carries a box of sand. | driver:idle:smile | | | | set=rail shot=aerial',
+          '1 | Not for the passengers. | driver:point:smirk | SAND | | | shot=mid',
+          '1 | Steel wheels on steel rails barely grip. | driver:shock:wide | | | | shot=low',
+          '1 | Rain or leaves on the track, and the wheels just spin. | driver:scared:sweat | | | | rain',
+          '1 | So the driver pulls a lever. | driver:pull:angry:rope | | | | shot=close',
+          '1 | Sand pours onto the rail, right under the wheel. | driver:cheer:happy | GRIP | | | day',
+          '1 | And thousands of tonnes start moving again. | driver:wave:grin, crowd:cheer | | | | crowd=12 shot=wide flash',
+        ].join('\n'),
+        help: TOWN_HELP + FX_HELP,
+      },
+      { key: 'cast', label: 'Cast', type: 'lines', default: ['driver | skin=light;hair=short:#3A2A1E;item=conductor+mustache'].join('\n'), help: FLAT_CAST_HELP },
+      { key: 'set', label: 'Starts at', type: 'select', default: 'rail', options: [...TOWN_PLACES], help: 'Where the first row is; a row with set=... moves the story there.' },
+      { key: 'world', label: 'World', type: 'lines', default: '', help: MADE_HELP },
+      { key: 'time', label: 'Light', type: 'select', default: 'day', options: [...TOWN_MOODS], help: 'The light the story starts in; a row with day, sunset, night or rain in its flags changes it from there on.' },
+      { key: 'thing', label: 'Creature', type: 'select', default: 'none', options: [...TOWN_THINGS], hidden: true },
+      { key: 'highlight', label: 'Highlight colour', type: 'select', default: 'yellow', options: ['yellow', 'green', 'orange', 'red', 'cyan', 'white', 'accent'], help: 'A *starred* word in the captions and the big word.' },
+      { key: 'captions', label: 'Captions', type: 'select', default: 'one', options: ['one', 'words', 'line', 'off'], help: 'one = one bold word at a time (the look of this format); words = 1-3 words popping in; line = the whole sentence; off = none.' },
+      { key: 'gap', label: 'Pause between sentences (s)', type: 'number', default: 0.18, min: 0, max: 1.5, step: 0.02 },
+      ...VOICE_FIELDS.map((f) => (f.key === 'sfx_volume' ? { ...f, default: 0.4 } : f.key === 'bed' ? { ...f, default: 'ambient' } : f.key === 'bed_volume' ? { ...f, default: 0.3 } : f)),
+      { key: 'wps', label: 'Reading speed (words/s)', type: 'number', default: 3.2, min: 1.5, max: 8, step: 0.1, help: 'How fast the captions go when there is no voice.' },
+      { key: 'cast_seed', label: 'Background people', type: 'text', default: '', help: 'Any word: it decides what the people nobody described look like. Keep one word per account.' },
+      { key: 'motion', label: 'Motion', type: 'select', default: 'calm', options: ['calm', 'kinetic'], hidden: true },
+      { key: 'people', label: 'People', type: 'text', default: 'flat', hidden: true },
       { key: 'toon', label: 'Look', type: 'text', default: 'town', hidden: true },
       ...BRAND_FREE,
     ],
@@ -949,11 +1036,53 @@ export const PRESETS: PresetMeta[] = [
       ...COMMON.map((f) => (f.key === 'cta_seconds' ? { ...f, default: 0 } : f)),
     ],
   },
+  {
+    id: 'mind',
+    name: 'Stickman mindsets',
+    tagline: 'Up to four glowing stick figures, each a mindset in its own neon colour and its own lane, all trapped in the same place at once (a flooding cell, a falling elevator, a burning floor) or facing the same challenge: the danger rises row by row, some quit and turn grey, one gets out. A title over the lanes asks who makes it.',
+    inspiredBy: '"Motivation vs Discipline vs Obsession vs Madness: who escapes?" stickman shorts: stacked lanes, neon figures, a rising danger, 15-40 s',
+    fields: [
+      {
+        key: 'beats',
+        label: 'Lines',
+        type: 'lines',
+        default: [
+          '1.6 | Same cell. Same rising water. | think/dig/panic/run>0.72 | | b:pickaxe | | water=0.1',
+          '1.8 | Motivation charges the bars. | search>0.84/dig/climb>0.66^0.4/push>0.86 | | b:pickaxe | | water=0.2',
+          '1.8 | Discipline tests every bar. One moves. | pull>0.86/punch/climb^0.75/push | | b:pickaxe | | water=0.32',
+          '1.8 | Obsession will not stop digging. | kick/dig>0.4/hang/push | | b:pickaxe | | water=0.45 cam=b',
+          '1.8 | Ten minutes and I am out. | pull/dig/hang/sit | | b:pickaxe | | water=0.55 at=d',
+          '1.8 | Motivation stops to rest. | push/dig>0.5/hang/sad | | b:pickaxe | | water=0.66 out=d',
+          '1.8 | Obsession never comes up. | pull/swim/float/sad | | b:pickaxe | | water=0.8 out=b',
+          '2.0 | Bar by bar, it gives. | push/sad/float/sad | FREE | | | water=0.88 break=a win=a at=a',
+          '2.8 | Motivation gets you started. *Discipline* gets you out. | idle | | | | card',
+        ].join('\n'),
+        help: MIND_HELP + FX_HELP,
+      },
+      { key: 'title', label: 'Title', type: 'text', default: 'WHO ESCAPES|PRISON?', help: 'The question over the lanes; | splits it into a white line and a coloured line.' },
+      { key: 'lanes', label: 'Lanes', type: 'text', default: 'Discipline:blue;Obsession:red;Madness:green;Motivation:yellow', help: 'The mindsets, top to bottom, 2-4: "Name:colour" (green, red, blue, yellow, purple, orange, cyan, pink, white, lime, gold, teal or #hex). Any mindsets: Fear, Ego, Genius, Laziness, Patience, Rage...' },
+      { key: 'place', label: 'Place', type: 'text', default: 'prison', help: `Where it starts (set=... changes it): ${MIND_PLACE_NAMES.join(', ')}, or one from the places field.` },
+      { key: 'layout', label: 'Layout', type: 'select', default: 'lanes', options: ['lanes', 'race'], help: 'lanes = each lane is the same room; race = each lane is the same course, dist= moves each figure along it to the finish line.' },
+      { key: 'foes', label: 'Foes', type: 'text', default: '', help: 'Fights: each lane\'s opponent, in lane order like the lanes field: "Ego:cyan;boss:FINAL BOSS;;shadow" (another mindset, a boss, the figure\'s own shadow; empty = none).' },
+      { key: 'places', label: 'Own places', type: 'longtext', default: '', help: 'Your own places, one per line: "cell = brick: bed 0.2, pipe 0.6, bars 0.9" (a wall, then pieces at 0-1 across the lane). Then place: cell or set=cell.' },
+      { key: 'highlight', label: 'Title colour', type: 'text', default: '#FFB020', help: 'The colour of the title\'s second line, the card\'s *marked* words and the caption\'s marked words (#hex).' },
+      { key: 'wintext', label: 'Win word', type: 'text', default: 'ESCAPED', help: 'The chip by a winner\'s name (ESCAPED, SURVIVED, WINNER, KO).' },
+      { key: 'outtext', label: 'Out word', type: 'text', default: 'OUT', help: 'The chip by a lane that failed (OUT, GAVE UP, DROWNED, QUIT).' },
+      { key: 'captions', label: 'Captions', type: 'select', default: 'words', options: ['words', 'off'], help: 'words = the line under the lanes word by word (or inside a lane with at=).' },
+      { key: 'gap', label: 'Pause between lines (s)', type: 'number', default: 0.05, min: 0, max: 1.5, step: 0.02 },
+      ...VOICE_FIELDS.map((f) => (f.key === 'voiceover' ? { ...f, default: false } : f.key === 'sfx_volume' ? { ...f, default: 0.6 } : f.key === 'bed' ? { ...f, default: 'phonk' } : f.key === 'bed_volume' ? { ...f, default: 0.5 } : f)),
+      { key: 'wps', label: 'Reading speed (words/s)', type: 'number', default: 3.2, min: 1.5, max: 8, step: 0.1, help: 'How fast the captions go when there is no voice.' },
+      { key: 'toon', label: 'Look', type: 'text', default: 'mind', hidden: true },
+      { key: 'motion', label: 'Motion', type: 'select', default: 'calm', options: ['calm', 'kinetic'], hidden: true },
+      { key: 'loop', label: 'Loop', type: 'toggle', default: true, help: 'No end card: the reel runs back into its first row.' },
+      ...COMMON.map((f) => (f.key === 'cta_seconds' ? { ...f, default: 0 } : f)),
+    ],
+  },
 ];
 
 /** The band of the 1080x1920 frame a preset keeps its content in (top and bottom y): the part that makes the square, 4:5 and 2:3 pictures. */
 export const contentBand = (preset: string): { top: number; bottom: number } =>
-  preset === 'slides' ? { top: 225, bottom: 1575 } : preset === 'pixel' ? { top: 36, bottom: 1900 } : preset === 'hose' ? { top: 130, bottom: 1790 } : preset === 'tv' ? { top: 130, bottom: 1720 } : { top: 220, bottom: 1680 };
+  preset === 'slides' ? { top: 225, bottom: 1575 } : preset === 'pixel' ? { top: 36, bottom: 1900 } : preset === 'hose' ? { top: 130, bottom: 1790 } : preset === 'tv' ? { top: 130, bottom: 1720 } : preset === 'mind' ? { top: 60, bottom: 1700 } : { top: 220, bottom: 1680 };
 
 /**
  * The seconds of a reel to save as the pictures of a photo post: one per slide, panel or beat, once everything on it
@@ -1033,7 +1162,7 @@ export function normalizeFields(p: PresetMeta, given: Fields, base?: Fields): { 
       v = raw === true || raw === 'true' || raw === 1;
     } else {
       v = String(raw ?? '');
-      if (f.type === 'select' && f.options && !f.options.includes(v) && !(f.key === 'voice' && isEleven(v))) {
+      if (f.type === 'select' && f.options && !f.options.includes(v) && !(f.key === 'voice' && (isEleven(v) || isMine(v)))) {
         warnings.push(`${f.key}: "${v}" isn't one of ${f.options.join(', ')}; kept ${String(f.default)}`);
         v = f.default;
       }
@@ -1105,6 +1234,9 @@ export function timingFor(presetId: string, f: Fields): Timing {
     case 'hose':
     case 'pixel':
     case 'town':
+    case 'flat':
+    case 'scene':
+    case 'mind':
     case 'slides': {
       const b = storyBeats(f);
       body = b.length ? b[b.length - 1].start + b[b.length - 1].dur : 3;
@@ -1221,7 +1353,7 @@ function beatFlags(raw: string): { theme: '' | 'light' | 'dark'; wipe: boolean; 
     else if (tok.startsWith('speed=')) {
       const s = Number(tok.slice(6));
       if (Number.isFinite(s) && s > 0) out.speed = Math.min(1.5, Math.max(0.7, s));
-    } else if (STICK_FLAG.test(tok) || SLIDE_FLAG.test(tok) || DUO_FLAG.test(tok) || BLOX_FLAG.test(tok) || MORPH_FLAG.test(tok) || LECTURE_FLAG.test(tok) || SPACE_FLAG.test(tok) || CUT_FLAG.test(tok) || DIO_FLAG.test(tok) || PS2_FLAG.test(tok) || INK_FLAG.test(tok) || TV_FLAG.test(tok) || HOSE_FLAG.test(tok) || PIXEL_FLAG.test(tok) || TOWN_FLAG.test(tok)) out.tags.push(tok);
+    } else if (STICK_FLAG.test(tok) || SLIDE_FLAG.test(tok) || DUO_FLAG.test(tok) || BLOX_FLAG.test(tok) || MORPH_FLAG.test(tok) || LECTURE_FLAG.test(tok) || SPACE_FLAG.test(tok) || CUT_FLAG.test(tok) || DIO_FLAG.test(tok) || PS2_FLAG.test(tok) || INK_FLAG.test(tok) || TV_FLAG.test(tok) || HOSE_FLAG.test(tok) || PIXEL_FLAG.test(tok) || TOWN_FLAG.test(tok) || SCENE_FLAG.test(tok) || MIND_FLAG.test(tok)) out.tags.push(tok);
     // Anything else (an old per-line voice name) is ignored: one voice per reel.
   }
   return out;
@@ -1230,7 +1362,7 @@ function beatFlags(raw: string): { theme: '' | 'light' | 'dark'; wipe: boolean; 
 /** Whether a column holds only flags (never spoken). */
 const flagsOnly = (s: string): boolean => {
   const toks = flagTokens(s);
-  return toks.length > 0 && toks.every((t) => /^(?:light|dark|wipe|pause=[\d.]+|speed=[\d.]+)$/.test(t) || LAYOUTS.includes(t) || STICK_FLAG.test(t) || SLIDE_FLAG.test(t) || DUO_FLAG.test(t) || BLOX_FLAG.test(t) || MORPH_FLAG.test(t) || LECTURE_FLAG.test(t) || SPACE_FLAG.test(t) || CUT_FLAG.test(t) || DIO_FLAG.test(t) || PS2_FLAG.test(t) || INK_FLAG.test(t) || TV_FLAG.test(t) || HOSE_FLAG.test(t) || PIXEL_FLAG.test(t) || TOWN_FLAG.test(t) || !!parseFx(t));
+  return toks.length > 0 && toks.every((t) => /^(?:light|dark|wipe|pause=[\d.]+|speed=[\d.]+)$/.test(t) || LAYOUTS.includes(t) || STICK_FLAG.test(t) || SLIDE_FLAG.test(t) || DUO_FLAG.test(t) || BLOX_FLAG.test(t) || MORPH_FLAG.test(t) || LECTURE_FLAG.test(t) || SPACE_FLAG.test(t) || CUT_FLAG.test(t) || DIO_FLAG.test(t) || PS2_FLAG.test(t) || INK_FLAG.test(t) || TV_FLAG.test(t) || HOSE_FLAG.test(t) || PIXEL_FLAG.test(t) || TOWN_FLAG.test(t) || SCENE_FLAG.test(t) || MIND_FLAG.test(t) || !!parseFx(t));
 };
 
 /** A beat row's spoken line and its flags. */
@@ -1304,7 +1436,7 @@ export function storyBeats(f: Fields): StoryBeat[] {
   // Narrated and meme reels set their own gap between lines (story channels read fast).
   const tail = f.gap !== undefined && f.gap !== '' ? Math.min(1.5, Math.max(0, num(f, 'gap', VO_TAIL))) : VO_TAIL;
   const lead = tail < VO_TAIL ? 0.04 : VO_LEAD;
-  const townPace = str(f, 'toon') === 'town';
+  const townPace = str(f, 'toon') === 'town' || str(f, 'toon') === 'scene';
   return rows(f, 'beats').map((r) => {
     const secs = Number(r[0]);
     let dur = Number.isFinite(secs) && secs > 0 ? Math.min(12, Math.max(0.6, secs)) : 3;

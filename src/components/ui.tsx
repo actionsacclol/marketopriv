@@ -171,7 +171,7 @@ export function Toasts() {
   const toasts = useApp((s) => s.toasts);
   const dismiss = useApp((s) => s.dismiss);
   return (
-    <div className="pointer-events-none fixed bottom-5 right-5 z-[100] flex w-[360px] flex-col gap-2">
+    <div className="pointer-events-none fixed bottom-24 right-5 z-[100] flex w-[360px] flex-col gap-2">
       {toasts.map((t) => (
         <div
           key={t.id}

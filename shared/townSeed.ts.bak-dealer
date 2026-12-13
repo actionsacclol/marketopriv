@@ -1,0 +1,387 @@
+// The story dealer of the town style. Left alone, a writer drifts to the same story every time (2026-12-11: 29 of our
+// reels opened "My name is X. I'm eleven.", 11 counted "Idea one, idea two", 20 closed on "That was six years ago", the
+// same Mr. Pell and Nana kept coming back, and the rules were cozy customs with nothing at stake). Five channels with
+// 2-35M views a Short (docs/research/in-this-town-2026-12-11-channels.md) all tell one shape instead: a rule with real
+// stakes, the narrator as the one it fails, someone close caught up in it, a secret, a choice that costs, and a
+// kicker that calls back. So the hub deals every new story a starting point from lists that turn at different
+// speeds; two stories in a row never share a part, the lists run through everything before anything comes back, and
+// each install starts somewhere else in every list. The seed is a starting point, never a script.
+
+import type { TownPlace } from './town';
+import type { StoryReview } from './types';
+import { parseWorld, worldProblems } from './townWorld';
+
+export type { StoryReview };
+
+/** What the rule is about: a premise with stakes (what you get, what it costs), never a quaint custom. */
+export const SEED_SUBJECTS = [
+  'a power everybody gets on one birthday', 'a rank from F to S that a machine gives every kid', 'a number over every head', 'an animal partner that hatches for you',
+  'a creature every kid has to face to grow up', 'pain or sickness that can move from one person to another', 'past lives', 'luck you can see and spend',
+  'memories that can be taken', 'one wish each, for life', 'feelings that show on your skin', 'swapping lives for a day',
+  'gravity that changes with how you feel', 'a timer every person carries', 'a job the town machine picks for you', 'the one person you are matched with',
+  'pets that come back as ghosts', 'a reflection that does things on its own', 'strings that move everybody', 'air that has to be bought',
+  'sunlight rationed by the hour', 'two sides that have hated each other for 300 years', 'words: everybody gets a few a day', 'time used as money',
+  'a crown that picks the next ruler', 'shadows that do what you really want', 'how tall you are decides your rank', 'a voice that everybody has to obey',
+  'dreams that come true by morning', 'a school that sorts kids by one test', 'heroes pulled into another world with gifts', 'weather that follows one person',
+  'a second life you can give away', 'lies that show on your face', 'getting older only when you are sad', 'one free pick of anything, once',
+  'debts that pass to your kids', 'a gift from the sky on your tenth birthday', 'a tournament that decides everything', 'a tower: your floor is your rank',
+  'scars that glow when someone is lying', 'friends assigned by the town', 'how smart you are, shown in public', 'strength measured every morning',
+  'fame you can see over people', 'a door that opens once a year', 'a sea that leaves for one day', 'your fear made real for one night',
+] as const;
+
+/** The shape of the rule. */
+export const SEED_MOULDS = [
+  'everybody gets one at the same age, and mine is the worst one anybody has ever seen',
+  'everybody can see it over your head, and mine is stuck at zero',
+  'it is ranked from F to S, and everybody hears theirs in public',
+  'it can pass from one person to another, and somebody is taking it',
+  'two sides that never mix, and I end up between them',
+  'it happens once in a hundred years, and it is this year',
+  'everybody has exactly one, and losing it is the end of you',
+  'it picks one of us every year, and nobody says what happens to them',
+  'it decides who you end up with',
+  'it decides your job, your house and your friends',
+  'the stronger yours is, the more it costs somebody else',
+  'it is a gift, and it skipped me',
+] as const;
+
+/** How the rule fails the narrator. */
+export const SEED_ANGLES = [
+  'I got the most useless one, and everybody laughed',
+  'mine is zero, and everybody treats me like nothing',
+  'I am the only one who never got one',
+  'I got the rarest one, and it looks like the weakest',
+  'it does not work on me, and nobody can find out',
+  'I just found out mine was taken from me as a baby',
+  'mine is the highest anybody has ever had, and it is a curse',
+  'my best friend got the one I wanted',
+  'I am the one person it cannot read',
+] as const;
+
+/** Who close to the narrator is caught up in it. */
+export const SEED_CLOSE = [
+  'my dad', 'my best friend', 'my older brother', 'the girl I like', 'my mom', 'my little sister', 'my grandpa', 'my rival at school', 'my twin', 'the boy I like', 'my pet', 'my teacher',
+] as const;
+
+/** What comes out about two thirds of the way in. */
+export const SEED_SECRETS = [
+  'the person in charge has been stealing it from everybody',
+  'the person closest to me has been using me for it all along',
+  'the weakest one is the only thing that can stop what is coming',
+  'the ranking is rigged by the people at the top',
+  'the thing everybody fears is only protecting something',
+  'the rule was made up to hide what happened a long time ago',
+  'somebody has been quietly paying the price for the whole town',
+  'the one everybody laughs at already saved them once, and nobody knew',
+] as const;
+
+/** The choice that costs the narrator something. */
+export const SEED_CHOICES = [
+  'the prize I always wanted, or the one I care about',
+  'save myself, or save the person who hurt me',
+  'tell the truth and lose everything, or keep quiet',
+  'win in front of everybody, or let my friend win',
+  'give it back, or keep it and become what I hated',
+  'stay where it is safe, or go after them',
+] as const;
+
+/** How it ends. */
+export const SEED_ENDINGS = [
+  'the rule turns back on the one who abused it',
+  'my useless gift turns out to be the only one that works',
+  'I give up the prize and get something better',
+  'the person who hurt me pays the exact price they set',
+  'the whole town changes the rule because of what I did',
+  'everybody copies me now',
+  'the thing everybody feared ends up protecting us',
+  'a sad win: we get what we wanted, and someone is gone',
+  'the last line turns the first one around',
+  'a funny kicker: the small habit from the start has not changed one bit',
+] as const;
+
+/** The tone, as the five channels split it (heroic and warm comes up most). */
+export const SEED_TONES = [
+  'heroic and warm: the underdog wins big, in front of everybody',
+  'dark: a twist about someone close, a cold last line',
+  'heroic and warm: the underdog wins big, in front of everybody',
+  'bittersweet: a win that costs something real',
+  'dumb comedy: everybody in town is an idiot, told completely straight',
+  'epic: a chase, a hidden place, a fight, a huge reveal',
+  'funny romance: the crush, a rival, an embarrassing win',
+] as const;
+
+/** The Creature field (a creature in about one story in four), with the one thing it never breaks. */
+export const SEED_CREATURES = [
+  'none',
+  'giant: it takes one of us every year, by rules it has never once broken',
+  'none',
+  'none',
+  'pale: it keeps every promise to the letter, and that is the problem',
+  'none',
+  'none',
+  'shade: it only moves while nobody is looking at it',
+  'none',
+  'none',
+  'grin: it eats what is promised to it, and nothing else',
+  'none',
+] as const;
+
+/** Where a story is set, the words its first sentence opens with and the places that belong to it (a story uses
+ *  six or more of them, the first ones most). */
+export const SEED_WORLDS: ReadonlyArray<{ name: string; opens: string; places: readonly TownPlace[] }> = [
+  { name: 'our world: a town with a school', opens: 'In this world', places: ['school', 'classroom', 'home', 'kitchen', 'bedroom', 'street', 'park', 'square', 'hall'] },
+  { name: 'a small kingdom', opens: 'In this kingdom', places: ['castle', 'throne', 'arena', 'farm', 'woods', 'cell', 'cave', 'road'] },
+  { name: 'a town', opens: 'In this town', places: ['street', 'home', 'kitchen', 'school', 'shops', 'square', 'office', 'basement', 'hill'] },
+  { name: 'a school', opens: 'In this school', places: ['school', 'classroom', 'hall', 'park', 'home', 'bedroom', 'office', 'street'] },
+  { name: 'a town by the sea', opens: 'In this world', places: ['shore', 'island', 'seabed', 'street', 'home', 'cliff', 'square'] },
+  { name: 'a city', opens: 'In this city', places: ['street', 'shops', 'square', 'office', 'home', 'bedroom', 'basement', 'road', 'cell'] },
+  { name: 'a world of wild lands', opens: 'In this world', places: ['farm', 'woods', 'cave', 'cliff', 'desert', 'ice', 'road', 'home'] },
+  { name: 'a colony on the moon', opens: 'On this moon', places: ['moon', 'office', 'hall', 'basement', 'cell', 'cave'] },
+  { name: 'a town under the sea', opens: 'In this town under the sea', places: ['seabed', 'shore', 'home', 'kitchen', 'cave', 'hall'] },
+  { name: 'a town built around its arena', opens: 'In this town', places: ['arena', 'square', 'street', 'home', 'cell', 'hall', 'school'] },
+];
+
+export interface TownSeed {
+  n: number;
+  subject: string;
+  spare: string[];
+  mould: string;
+  angle: string;
+  close: string;
+  secret: string;
+  choice: string;
+  ending: string;
+  tone: string;
+  creature: string;
+  world: string;
+  places: string[];
+  opening: string;
+  format: string;
+}
+
+const hash = (s: string): number => {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return h >>> 0;
+};
+const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
+
+/** The n-th value of a list for this install: a start and a step of its own, the step sharing no factor with the
+ *  list's length, so the list runs through every value before one comes back and two deals in a row always differ. */
+function turn<T>(list: readonly T[], n: number, salt: string, axis: string): T {
+  const len = list.length;
+  const h = hash(`${salt}|${axis}`);
+  let step = 1 + ((h >>> 8) % (len - 1));
+  while (gcd(step, len) !== 1) step = step === len - 1 ? 1 : step + 1;
+  return list[(((h % len) + n * step) % len + len) % len];
+}
+
+/** The story seed for an install's n-th town story (salt = something only that install has, such as its handles). */
+export function dealTownSeed(n: number, salt: string): TownSeed {
+  const k = Math.max(0, Math.floor(n));
+  const subject = turn(SEED_SUBJECTS, k, salt, 'subject');
+  const creature = SEED_CREATURES[((hash(`${salt}|creature`) % SEED_CREATURES.length) + k) % SEED_CREATURES.length];
+  const world = turn(SEED_WORLDS, k, salt, 'world');
+  const tone = turn(SEED_TONES, k, salt, 'tone');
+  return {
+    n: k,
+    subject,
+    spare: [turn(SEED_SUBJECTS, k + 20, salt, 'subject'), turn(SEED_SUBJECTS, k + 33, salt, 'subject')].filter((s) => s !== subject),
+    mould: turn(SEED_MOULDS, k, salt, 'mould'),
+    angle: turn(SEED_ANGLES, k, salt, 'angle'),
+    close: turn(SEED_CLOSE, k, salt, 'close'),
+    secret: turn(SEED_SECRETS, k, salt, 'secret'),
+    choice: turn(SEED_CHOICES, k, salt, 'choice'),
+    ending: turn(SEED_ENDINGS, k, salt, 'ending'),
+    tone,
+    creature,
+    world: world.name,
+    places: [...world.places],
+    opening: world.opens,
+    format: creature !== 'none' ? 'town-long' : tone.startsWith('dumb comedy') || tone.startsWith('funny romance') ? 'town-loop' : 'town-story',
+  };
+}
+
+/** The first sentence of a town reel's rows (its rule), for the list of stories already told. */
+export function townRuleOf(beats: unknown): string {
+  for (const line of String(beats ?? '').split('\n')) {
+    const said = (line.split('|')[1] ?? '').replace(/\*/g, '').trim();
+    if (said && said !== '-') return said;
+  }
+  return '';
+}
+
+/** What the five channels' scripts measured (2026-12-11), for the rules and the checks. */
+// Our narrator (Adam pitched up, the pauses cut) reads 4.4 words a second, the same as theirs (measured on a
+// 660-word story: 150 s), so 600-750 words is 2.3-2.8 minutes and 780 is about the most under three.
+export const TOWN_WORDS = { min: 450, target: '600-750', max: 780 };
+export const TOWN_PLACES_MIN = 6;
+/** The most rows in a row at one place before the story has to move (theirs change place every few sentences). */
+export const TOWN_SAME_PLACE_MAX = 12;
+
+/** The seed as the AI reads it, with the rules already told on this install. */
+export function townSeedText(seed: TownSeed, told: string[]): string {
+  const past = [...new Set(told.map((t) => t.trim()).filter(Boolean))].slice(0, 25);
+  return [
+    `STORY SEED no. ${seed.n + 1} for the next town story (the hub deals a new one after every town reel, so no two stories and no two users' towns are alike; a starting point, never a script):`,
+    `the rule is about ${seed.subject}; its shape: ${seed.mould}; the narrator: ${seed.angle}; caught up in it: ${seed.close}; what comes out about two thirds in: ${seed.secret}; the choice: ${seed.choice}; how it ends: ${seed.ending}; tone: ${seed.tone};`,
+    `creature: ${seed.creature === 'none' ? 'none (Creature field none: people carry this one)' : seed.creature}; set in ${seed.world}, first sentence opens "${seed.opening}, ..."; places to move through (six or more, set= on the row where the story goes there): ${seed.places.join(', ')}; start from format ${seed.format}.`,
+    `THE SHAPE the big channels share (measured on 40 Shorts with 1-35M views each; every part is required): (1) row 1 is the rule with real stakes: what everybody gets or must do, and what it costs. (2) Row 2 or 3 starts "You see," and two or three quick, concrete, funny pictures of people living with it follow, the last one absurd ("owl kids do their homework at 3 a.m."). (3) By about 20 seconds: the narrator, and how the rule fails them (the worst one, zero, none). A name only when somebody says it; never a "My name is X. I am N." line. (4) ${seed.close} is caught up in it from early on. (5) Escalation in three or more set pieces, each in a different place: a public test, a chase, a discovery, a fight, a hidden room. (6) The secret comes out about two thirds in. (7) The choice, and it costs the narrator what they wanted most. (8) The rule, or the narrator's weakness, decides the ending; whoever abused the rule gets it back. (9) The last line is a one-line kicker that calls back to a small detail from the first 30 seconds (a habit, an object, a joke). No lesson, no "years later" epilogue unless it is the kicker itself.`,
+    `Length: ${TOWN_WORDS.target} words, 80-100 rows, 2.3-2.8 minutes (a town-loop comedy may be ${TOWN_WORDS.min}-650 words). Write tight: 5-10 words a sentence, a verb that moves in most of them, one fact a sentence, numbers and names of things instead of adjectives. People talk: about one row in six is a quoted line ("Hand over the monster!", "Oh, come on!"), and a sound word now and then ("Clang!", "Click."). Never filler, never three rows of failed ideas, never "just in case".`,
+    seed.creature === 'none'
+      ? ''
+      : 'This one has a CREATURE: the danger is real (it has taken people), it has a rule it never breaks and one thing it is proud of, and the narrator beats it with its own rule or its pride, never by force, luck or a grown-up. Glimpse it in two or three quick rows before the middle; describe it in full only when the narrator first stands in front of it. The showdown is at night or at sunset, with people watching.',
+    `How to use it: write five different one-sentence rules from this seed first, and keep the one with the biggest stakes that a ten-year-old could retell in three sentences. Keep the subject and how it ends; any other part may change when the story gets better for it${seed.spare.length ? ` (if ${seed.subject} cannot carry a story, take ${seed.spare.join(' or ')})` : ''}. An idea from the user always wins: the seed then only fills what they left open.`,
+    'Before rendering, all of these must hold: the rule fits one sentence and can be seen on screen; at least three moments could only happen under THIS rule; somebody close to the narrator matters to the ending; something from the first 30 seconds comes back in the last line; the side characters have new names (never one from an earlier story). render_reel checks the words, the places and the stock lines and refuses a story that breaks them.',
+    "Then the writers' room: review_story with the reel id gives the story to a fresh reader (a helper agent if you can start one) who scores it against the big channels and lists fixes; rewrite until it passes (at most three rounds). render_reel waits for it.",
+    past.length ? `Already told here, so none of these rules, twists or last lines again: ${past.map((t) => `"${t}"`).join(' ')}` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+// ── The check before a town reel renders ─────────────────────────────────────
+/** Roles that may come back in every story (they are jobs and family, not characters). */
+const COMMON_ROLES = new Set([
+  'me', 'it', 'crowd', 'all', 'mom', 'dad', 'mum', 'grandpa', 'grandma', 'brother', 'sister', 'baby', 'mayor', 'teacher', 'baker', 'king', 'queen', 'prince', 'princess', 'guard', 'guards',
+  'doctor', 'kid', 'kids', 'boy', 'girl', 'man', 'woman', 'friend', 'bully', 'coach', 'judge', 'knight', 'mailman', 'officer', 'cop', 'nurse', 'principal', 'captain', 'soldier', 'farmer',
+  'twin', 'rival', 'neighbor', 'neighbour', 'stranger', 'boss', 'chief', 'hunter', 'priest', 'witch', 'wizard',
+]);
+
+/** The cast names of a town reel that are characters of their own (not "me", not a job or a family role). */
+export function townNames(cast: unknown): string[] {
+  return String(cast ?? '')
+    .split('\n')
+    .map((l) => (l.split('|')[0] ?? '').trim().toLowerCase())
+    .filter((n) => n && !COMMON_ROLES.has(n));
+}
+
+const spokenRows = (beats: string): string[] => beats.split('\n').map((l) => (l.split('|')[1] ?? '').replace(/\*/g, '').trim()).filter((s) => s && s !== '-');
+
+/**
+ * What is wrong with a town story before it renders: too short or too long, too few places or one place held too
+ * long, the stock lines our stories kept repeating, and side characters from earlier stories. [] = fine.
+ * past = the cast fields of this install's other recent town reels.
+ */
+export function townProblems(fields: Record<string, unknown>, past: unknown[]): string[] {
+  const beats = String(fields.beats ?? '');
+  const rows = beats.split('\n').filter((l) => l.trim());
+  const said = spokenRows(beats);
+  const text = said.join(' ');
+  const words = text.split(/\s+/).filter(Boolean).length;
+  const out: string[] = [...worldProblems(fields)];
+  if (words < TOWN_WORDS.min) out.push(`${words} words: a town story runs ${TOWN_WORDS.target} words (2.3-2.8 minutes), a comedy at least ${TOWN_WORDS.min}. Write the whole arc (the escalation in three set pieces, the secret, the choice, the kicker), not a shorter story.`);
+  if (words > TOWN_WORDS.max) out.push(`${words} words: over ${TOWN_WORDS.max} it nears three minutes and stops being a Short. Cut it to ${TOWN_WORDS.target}.`);
+  // Places: the starting set, then every set= on a row.
+  let place = String(fields.set ?? 'street');
+  const seen = new Set([place]);
+  let run = 0;
+  let longest = 0;
+  let longAt = 0;
+  let longPlace = place;
+  rows.forEach((l, i) => {
+    const m = /\bset=([a-z]+)/.exec(l.split('|').slice(2).join('|'));
+    if (m && m[1] !== place) {
+      place = m[1];
+      seen.add(place);
+      run = 0;
+    }
+    run++;
+    if (run > longest) {
+      longest = run;
+      longAt = i + 2 - run;
+      longPlace = place;
+    }
+  });
+  if (seen.size < TOWN_PLACES_MIN) out.push(`${seen.size} place${seen.size === 1 ? '' : 's'} (${[...seen].join(', ')}): the stories that travel move through ${TOWN_PLACES_MIN} or more. Send each set piece somewhere new with set= (the seed lists places that fit).`);
+  if (longest > TOWN_SAME_PLACE_MAX) out.push(`rows ${longAt}-${longAt + longest - 1} all stay at ${longPlace} (${longest} rows): move the story within ${TOWN_SAME_PLACE_MAX} rows (a new set=), the way the big channels cut to a new place every few sentences.`);
+  const stock: Array<[RegExp, string]> = [
+    [/\bidea (one|two|three|1|2|3)\b/i, '"Idea one / two / three": three failed ideas in a row is our old tic; show one real attempt as a scene instead'],
+    [/\bjust in case\b/i, '"just in case": our old closing line'],
+    [/\b(that was|it has been|it's been) (\w+ )?(years|months) (ago|since)\b/i, '"That was N years ago": our old epilogue; end on the kicker'],
+    [/\bmy name(?: is|'s) \w+\.?\s*(i am|i'm) [\w-]+/i, '"My name is X. I am N.": our old intro block; let somebody say the name in a scene, or leave it out'],
+  ];
+  for (const [re, why] of stock) if (re.test(text)) out.push(why);
+  const mine = townNames(fields.cast);
+  const used = new Set(past.flatMap((c) => townNames(c)));
+  const again = mine.filter((n) => used.has(n));
+  if (again.length) out.push(`side characters from earlier stories: ${again.join(', ')}. Give this story its own people (new names in the cast and the rows).`);
+  return out;
+}
+
+// ── The writers' room ────────────────────────────────────────────────────────
+// A town story is not rendered on its first draft: a reader who has never seen it (a fresh helper agent where the AI
+// app has them, else the AI itself reading cold) scores it against what the big channels do and lists fixes, and the
+// writer rewrites. The hub keeps the reviews on the reel and lets it render once one passes (or after two rounds,
+// so it can never loop).
+
+/** What the editor scores, 1-10 each (7 = as good as the big channels). */
+export const REVIEW_KEYS = ['hook', 'stakes', 'underdog', 'close', 'escalation', 'secret', 'choice', 'ending', 'kicker', 'lines'] as const;
+export type ReviewKey = (typeof REVIEW_KEYS)[number];
+export const REVIEW_PASS = 7;
+/** After this many reviews the story renders whatever the last verdict was. */
+export const REVIEW_ROUNDS = 3;
+
+
+/** A fingerprint of what the narrator says (not the staging). */
+export function storySig(beats: unknown): string {
+  const text = spokenRows(String(beats ?? '')).join(' ').toLowerCase().replace(/\s+/g, ' ');
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  return (h >>> 0).toString(36);
+}
+
+const EDITOR_BRIEF = [
+  'You are the story editor of a channel whose "In this world / In this town" Shorts get 2-35M views each. You have never seen this story. Read it once straight through as a 13-year-old scrolling Shorts, then again as the editor.',
+  `Score each 1-10 and be hard: ${REVIEW_PASS} means as good as the big channels, and most first drafts are 4-6.`,
+  'hook: would you stop scrolling at sentence 1, and still be there at sentence 3? stakes: does the rule cost something real (a power, a rank, a life, a person), not a quaint custom? underdog: by about sentence 12, do you feel how the rule fails the narrator? close: does someone close to the narrator matter to how it ends? escalation: three set pieces in three different places, each bigger than the last? secret: does it come out about two thirds in, and change what you thought was going on? choice: does it cost the narrator what they wanted most? ending: is it decided by the rule or the narrator\'s weakness, earned, not luck or a grown-up? kicker: does the last line call back to something small from the first 30 seconds, and land? lines: short, concrete, people talk, no filler, no feeling explained, no stock line.',
+  'Then the viewer test: stop at sentence 25 and at the middle, and write down what you think happens next. If you guessed right, it is predictable there: say what to change.',
+  'List the fixes as orders with sentence numbers, the most important first, at most 10 ("cut 14-17: nothing happens", "31: the secret is told; show it in a scene", "the kicker does not call back: plant the spoon in 3"). Verdict pass only when every score is 7 or more.',
+].join(' ');
+
+/** The review pack: the story as the editor reads it, and what to send back. */
+export function reviewPack(id: string, fields: Record<string, unknown>, past: StoryReview[]): string {
+  const beats = String(fields.beats ?? '');
+  let place = String(fields.set ?? 'street');
+  const made = parseWorld(fields.world);
+  const lines: string[] = [];
+  let n = 0;
+  for (const l of beats.split('\n').filter((x) => x.trim())) {
+    const c = l.split('|');
+    const m = /\bset=([a-z]+)/.exec(c.slice(2).join('|'));
+    if (m) place = m[1];
+    const said = (c[1] ?? '').replace(/\*/g, '').trim();
+    if (!said || said === '-') continue;
+    n++;
+    lines.push(`${n}. [${made?.places[place as 'w1']?.name ?? place}] ${said}`);
+  }
+  const words = spokenRows(beats).join(' ').split(/\s+/).filter(Boolean).length;
+  const last = past[past.length - 1];
+  return [
+    past.length < REVIEW_ROUNDS ? `WRITERS' ROOM for ${id}: round ${past.length + 1} of at most ${REVIEW_ROUNDS}.` : `WRITERS' ROOM for ${id}: extra round ${past.length + 1} (after ${REVIEW_ROUNDS} rounds the story may render anyway; this one is only to make it better).`,
+    'If you can start a helper agent (the Agent or Task tool), give everything below this line to a fresh one and use its answer; otherwise read it yourself as someone who has never seen it.',
+    '---',
+    EDITOR_BRIEF,
+    last ? `The last review asked for: ${last.fixes.join(' | ') || '(nothing)'}. Check that the rewrite did it.` : '',
+    `THE STORY (${n} sentences, ${words} words; [place] = where it happens):`,
+    lines.join('\n'),
+    `Answer with: the ten scores (${REVIEW_KEYS.join(', ')}), the fixes, and the verdict.`,
+    '---',
+    `Then review_story again with id "${id}", verdict, scores and fixes. On rewrite: make the fixes (update_reel), then review_story for the next round.`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+/** Why a town reel cannot render yet in the writers' room, or '' when it can. */
+export function reviewGate(id: string, beats: unknown, reviews: StoryReview[] | undefined): string {
+  const list = reviews ?? [];
+  const last = list[list.length - 1];
+  const sig = storySig(beats);
+  if (!last) return `Writers' room first: review_story with id "${id}" gives the story to a fresh reader to score and fix, before it renders.`;
+  if (last.verdict === 'pass' && last.sig === sig) return '';
+  if (list.length >= REVIEW_ROUNDS) return '';
+  if (last.verdict === 'pass') return `The story changed after it passed the writers' room: review_story with id "${id}" once more.`;
+  if (last.sig === sig) return `The writers' room asked for a rewrite and the story has not changed: make these fixes (update_reel), then review_story again: ${last.fixes.join(' | ')}`;
+  return `Rewritten: review_story with id "${id}" for round ${list.length + 1} before it renders.`;
+}

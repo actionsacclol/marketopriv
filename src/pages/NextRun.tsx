@@ -1,3 +1,4 @@
+import { loc } from '../i18n';
 import { useEffect, useState } from 'react';
 import { Check, CircleAlert, Clock, Play, RotateCcw, Trash2 } from 'lucide-react';
 import { runWhen } from '../lib/autopilotWindow';
@@ -17,7 +18,7 @@ const when = (iso?: string): string => {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   const today = new Date().toDateString() === d.toDateString();
-  return `${today ? 'today' : d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })} ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
+  return `${today ? 'today' : d.toLocaleDateString(loc(), { weekday: 'short', month: 'short', day: 'numeric' })} ${d.toLocaleTimeString(loc(), { hour: 'numeric', minute: '2-digit' })}`;
 };
 
 export default function NextRun() {

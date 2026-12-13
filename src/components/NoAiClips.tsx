@@ -120,6 +120,10 @@ export function NoAiClips({ onStyles = false }: { onStyles?: boolean }) {
           <div className="min-w-0 flex-1">
             <div className="text-sm font-semibold text-white">Post them to YouTube Shorts for me</div>
             <p className="text-xs text-white/75">Off: you post them yourself from Library. On: Marketo uploads each one as a Short, nobody looks at it first.</p>
+            <p className="mt-1.5 flex items-start gap-1.5 text-xs text-amber-200/90">
+              <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>Since October 2026 YouTube shows less of channels that mostly re-post clips with small changes. A channel of only these clips may get little reach; mixing in your own videos or your own cuts of the clips helps.</span>
+            </p>
           </div>
           <Toggle on={s.shorts} onChange={(v) => save({ shorts: v })} />
         </div>
@@ -142,7 +146,7 @@ export function NoAiClips({ onStyles = false }: { onStyles?: boolean }) {
           <ChevronDown className="h-3.5 w-3.5 transition group-open:rotate-180" /> How it works, and what needs an AI
         </summary>
         <div className="mt-2 space-y-1.5 pl-5">
-          <p>It takes your streamers' most-viewed clip that is not used yet, cuts it vertical around the streamer, captions the speech on this computer and draws a cover. Each one gets its own look. They land in Create, Library with a caption, ready to post.</p>
+          <p>It takes one of your streamers' most-viewed clips not used yet (each Marketo install picks its own, so others clipping the same streamer post different ones), cuts it vertical around the streamer, captions the speech on this computer and draws a cover. Each one gets its own look. They land in Create, Library with a caption, ready to post.</p>
           <p>Posting a Short: Marketo uploads it in YouTube Studio in the account's Chrome (title, description, "not made for kids", Public, Publish). It keeps to the account's Shorts a day and the time between posts on the Accounts page.</p>
           <p>It picks by views and reads only the clip's title and speech, never the picture, so look a clip over when you post it yourself.</p>
           <p>Posting on Instagram, TikTok, X and the rest, answering comments and warming up accounts need an AI app (AI, Connect).</p>

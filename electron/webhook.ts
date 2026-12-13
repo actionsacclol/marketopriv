@@ -163,6 +163,12 @@ async function flush(): Promise<void> {
   }
 }
 
+/** One line from the hub itself (the AI plan's limit ran out, say), sent with the run messages when a webhook is set. */
+export function say(text: string): void {
+  if (!saved()?.stats) return;
+  push(`\`${clock()}\` ${text}`);
+}
+
 /** A test message, sent now, so the user sees it arrive (or why it did not). */
 export async function test(): Promise<WebhookStatus> {
   const s = saved();

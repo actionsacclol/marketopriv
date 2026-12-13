@@ -1,4 +1,8 @@
 import type { IgAccount, LimitKey, NetProfile, Network, Reel, Session, SiteLimits, Site } from './types';
+import { onProbation } from './rest';
+
+/** After a rest the first phase's numbers, but never below one post, one comment and one follow a day (a week with no posts would hurt a grown account). */
+const PROBATION_FLOOR: Partial<Record<string, number>> = { likes: 3, posts: 1, comments: 1, follows: 1 };
 
 // The warm-up ramp for a new account. These are our own conservative house
 // numbers (not numbers Instagram publishes), and they are RECOMMENDED, not
@@ -177,11 +181,14 @@ export const sitesOf = (a: IgAccount): Site[] => SITES.filter((s) => siteOn(a, s
 // TikTok's own ramp. House limits: TikTok shadow-limits new accounts that like, follow or comment in bursts, so the
 // first days are mostly watching the For You feed to teach it the niche, and posting starts after the feed has settled.
 export const TT_PHASES: Phase[] = [
-  // One week to the first video (research 2026-11-20): watch 3 days, first comments day 4, first video day 5, one a day to day 7.
-  { id: 'lurk', name: 'Lurk', from: 1, to: 3, quota: { minutes: 25, likes: 8, saves: 2, follows: 2, comments: 0, posts: 0, reposts: 0, messages: 0 }, tasks: ['Search the niche and watch videos to the end; skip off-niche ones quickly', 'Profile photo and bio (no link yet); account public, "Suggest your account to others" on', 'No posts, comments or DMs yet'] },
-  { id: 'engage', name: 'Engage', from: 4, to: 7, quota: { minutes: 30, likes: 15, saves: 3, follows: 4, comments: 3, posts: 1, reposts: 0, messages: 0 }, tasks: ['Day 4: two short real comments on fresh niche videos, no video yet', 'First video on day 5, then stay about 15 minutes to answer comments; one a day to day 7', 'Check the first video has views within 24 hours; if not, wait 48 hours before the next'] },
-  { id: 'ramp', name: 'Ramp', from: 8, to: 14, quota: { minutes: 30, likes: 30, saves: 5, follows: 8, comments: 5, posts: 2, reposts: 0, messages: 0 }, tasks: ['Up to 2 videos a day, the second only while the recent ones get views', 'Reply to every comment on our videos', 'No cold DMs before day 15'] },
-  { id: 'active', name: 'Active', from: 15, to: Infinity, quota: { minutes: 35, likes: 60, saves: 10, follows: 15, comments: 10, posts: 2, reposts: 0, messages: 5 }, tasks: ['Link in bio when TikTok allows it (1,000 followers on a personal account)', 'Post daily; reply early to comments; 3 a day only once views hold', 'Record follower stats'] },
+  // Slow on purpose (user, 2026-12-12, after a like from the hub's Chrome did not stick on a new account: "warm super slow
+  // on tiktok"). TikTok trusts a new account, and a new browser, by watch time first: five days of watching with a
+  // handful of likes, the first video in the second week, full numbers only after a month.
+  { id: 'lurk', name: 'Lurk', from: 1, to: 5, quota: { minutes: 20, likes: 3, saves: 1, follows: 0, comments: 0, posts: 0, reposts: 0, messages: 0 }, tasks: ['Search the niche and watch videos to the end; skip off-niche ones quickly', 'Like only a video watched to the end, and only a few a day', 'Profile photo and bio (no link yet); account public', 'No posts, follows, comments or DMs yet'] },
+  { id: 'build', name: 'Settle', from: 6, to: 10, quota: { minutes: 25, likes: 8, saves: 2, follows: 2, comments: 1, posts: 1, reposts: 0, messages: 0 }, tasks: ['Keep watching most of the time: about one like in five videos watched', 'First short real comment on day 7 or 8', 'First video on day 8 at the earliest, then stay about 15 minutes to answer comments', 'Check the first video has views within 24 hours; if not, wait 48 hours before the next'] },
+  { id: 'engage', name: 'Engage', from: 11, to: 21, quota: { minutes: 30, likes: 15, saves: 3, follows: 4, comments: 3, posts: 1, reposts: 0, messages: 0 }, tasks: ['One video a day, only while the recent ones get views', 'Reply to every comment on our videos', 'No cold DMs'] },
+  { id: 'ramp', name: 'Ramp', from: 22, to: 35, quota: { minutes: 30, likes: 25, saves: 5, follows: 6, comments: 5, posts: 2, reposts: 0, messages: 0 }, tasks: ['Up to 2 videos a day, the second only while the recent ones get views', 'Reply to every comment on our videos', 'No cold DMs'] },
+  { id: 'active', name: 'Active', from: 36, to: Infinity, quota: { minutes: 35, likes: 40, saves: 8, follows: 10, comments: 8, posts: 2, reposts: 0, messages: 5 }, tasks: ['Link in bio when TikTok allows it (1,000 followers on a personal account)', 'Post daily; reply early to comments; 3 a day only once views hold', 'Record follower stats'] },
 ];
 
 // X's own ramp. House limits, far under X's published ones (around 400 follows and 1,000 likes a day): X's automation
@@ -326,6 +333,9 @@ export function planFor(a: IgAccount, sessions: Session[], today = localDate(), 
   const recommended = site === 'youtube' ? { ...ramp.quota, posts: YT_UPLOADS_PER_DAY } : ramp.quota;
   const quota = { ...recommended };
   for (const k of Object.keys(quota) as Array<keyof Quota>) if (own[k] !== undefined) quota[k] = own[k]!;
+  // Just after a rest (shared/rest.ts) the numbers stay at the first phase's, whatever the user's own are: the platform
+  // has shown it distrusts this account, and the user can end the rest early through Kip if they disagree.
+  if (onProbation(a, site)) for (const k of Object.keys(quota) as Array<keyof Quota>) if (k !== 'minutes') quota[k] = Math.min(quota[k], Math.max(phases[0].quota[k], PROBATION_FLOOR[k] ?? 0));
   const phase: Phase = { ...ramp, quota };
   const done = totalsOn(sessions, a.handle, today, site);
   const left = Object.fromEntries((['minutes', 'likes', 'saves', 'follows', 'comments', 'posts', 'reposts', 'messages'] as Array<keyof Quota>).map((k) => [k, Math.max(0, phase.quota[k] - done[k])])) as unknown as Quota;
@@ -411,4 +421,43 @@ export function postTarget(a: IgAccount, site: Site, sessions: Session[], today 
   const ceiling = postLimit(a, site, sessions, today).limit;
   const done = site === 'youtube' ? Math.max(ytUploadsToday(a, today), marked) : Math.max(planFor(a, sessions, today, site).done.posts, marked);
   return { target: Math.min(wanted, ceiling), wanted, ceiling, done };
+}
+
+/**
+ * A new account still in its warm-up on that platform, or null: warmed up, or added as an account that was already
+ * running there (its warm-up start is its creation date, or none). Krypt Boost waits for it (user, 2026-12-12:
+ * "it should be instant unless the user needs to warm up new accounts").
+ */
+/** The warm-up day a new account starts boosting on #kryptcc (user, 2026-12-12: partway through warm-up, not at its end).
+ *  The day the platform's warm-up first has it posting and commenting like a normal account, so it has tagged posts to be
+ *  boosted and can give back: Instagram ramp (first post), TikTok engage (after its first videos settle), Facebook the
+ *  first Reel, Pinterest engage, YouTube halfway through its week. */
+export const BOOST_FROM_DAY: Partial<Record<Site, number>> = { instagram: 7, tiktok: 11, facebook: 5, pinterest: 4, youtube: 4 };
+
+/** Still too early in the warm-up to boost there: today's warm-up day and the day boosting starts. */
+export function boostHeldOn(a: IgAccount, site: Site, today = localDate()): { day: number; from: number } | null {
+  const warm = warmingOn(a, site, today);
+  if (!warm) return null;
+  const from = Math.min(BOOST_FROM_DAY[site] ?? warm.until, warm.until);
+  return warm.day < from ? { day: warm.day, from } : null;
+}
+
+export function warmingOn(a: IgAccount, site: Site, today = localDate()): { day: number; until: number } | null {
+  if (site === 'youtube') {
+    const d = ytWarmDay(a, today);
+    return d !== undefined && d <= 7 ? { day: d, until: 8 } : null;
+  }
+  if (!hasWarmup(site)) return null;
+  const phases = phasesFor(site);
+  const last = phases[phases.length - 1];
+  if (site === 'instagram') {
+    if (a.status === 'active') return null;
+    const d = warmupDay(a, today);
+    return d < last.from ? { day: d, until: last.from } : null;
+  }
+  if (!isNetwork(site)) return null;
+  const start = netOf(a, site)?.warmupStart;
+  if (!start) return null;
+  const d = warmupDay({ warmupStart: start }, today);
+  return d < last.from ? { day: d, until: last.from } : null;
 }

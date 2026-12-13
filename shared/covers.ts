@@ -63,7 +63,7 @@ export const COVER_STEP: Partial<Record<Site, string>> = {
   instagram:
     'On Instagram\'s Edit step press "Cover photo" (or "Edit cover"), then "Select from computer": browser_attach_image with the cover file and ref = that button (the dialog has the video\'s picker too). Check the cover shows, then go on.',
   tiktok:
-    'Press "Edit cover" on the video preview, open its "Upload" tab, browser_attach_image with the cover file (ref = the upload button), then Confirm. TikTok cuts covers to 3:4; the words sit in the middle so they stay.',
+    'browser_attach_image with site "tiktok" and the cover file, no ref: the hub opens TikTok\'s "Edit cover" itself, uploads it and confirms (a reel that already has a cover gets it while it attaches). TikTok cuts covers to 3:4; the words sit in the middle so they stay.',
   facebook:
     'In the reel composer open the thumbnail / cover option ("Edit" on the thumbnail, then "Upload image"), browser_attach_image with the cover file (ref = that button), then save it.',
   youtube:

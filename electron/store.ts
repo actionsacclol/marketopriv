@@ -9,11 +9,11 @@ import path from 'node:path';
 import type { AccountInput, AccountSnapshot, AgentConfig, Brand, Campaign, Submission, Db,Fields, IgAccount, Learning, PostLog, Reel, ReelFeedback, Reference, RefVideo, Session, SessionAction, Settings, Site, StillShape, TrainingBrief, TrainingNote, TrainingTopic, LongVideo } from '../shared/types';
 import { mergePosts, postKey, reelPosts } from '../shared/posts';
 import { REWARDS_SITES, SUBMIT_WINDOW_MS, campaignIdOf, campaignUrl, isKryptAccountOn } from '../shared/campaigns';
-import { defaultsFor, isVoiced, normalizeFields, presetById } from '../shared/presets';
+import { PRESET_PACE, defaultsFor, isVoiced, normalizeFields, presetById } from '../shared/presets';
 import { formatById } from '../shared/formats';
 import { hookLine } from '../shared/score';
 import { BRIEF_MAX_CHARS, topicKeyOf, trainingOf } from '../shared/training';
-import { cleanLimits, forgetDayIndex, linkPatch, localDate, normalizeHandle, sameHandle } from '../shared/warmup';
+import { cleanLimits, forgetDayIndex, linkPatch, localDate, netOf, normalizeHandle, sameHandle, SITES } from '../shared/warmup';
 import { ELEVEN_DEFAULT_SPEED, cleanTune, isEleven, tuneToFields, voiceId, type SavedVoice, type VoiceTune } from '../shared/voice';
 import { cleanSayAs, setSayAs } from '../shared/pronounce';
 import { cleanAutoClips } from '../shared/autoClips';
@@ -539,7 +539,8 @@ function queueSubmission(d: Db, r: Reel, site: Site, url: string, at: string, by
   const key = postKey(url);
   if (list.some((s) => postKey(s.postUrl) === key)) return null;
   const a = d.igAccounts.find((x) => sameHandle(x.handle, by));
-  if (!a || isKryptAccountOn(a, site)) return null;
+  // A TEST ONLY campaign (the user's switch) takes Krypt's own accounts: that is what it is for.
+  if (!a || (!c.test && isKryptAccountOn(a, site))) return null;
   const s: Submission = { id: newId('sub'), campaignId: c.id, reelId: r.id, accountId: a.id, site, postUrl: url, postedAt: at, deadline: new Date(Date.parse(at) + SUBMIT_WINDOW_MS).toISOString(), status: 'due' };
   list.unshift(s);
   return s;
@@ -620,7 +621,11 @@ export function createReel(presetId: string, title?: string, fields: Fields = {}
   if (!p) throw new Error(`Unknown preset "${presetId}". list_presets shows them.`);
   // New narrated reels start with the user's voice (Voices page), unless the format or the caller says otherwise.
   const voice = db.settings.voice && p.fields.some((x) => x.key === 'voice') ? { ...tuneToFields(db.settings.voice), ...(p.fields.some((x) => x.key === 'voice_standin') && db.settings.eleven?.standin ? { voice_standin: db.settings.eleven.standin } : {}) } : {};
-  const made = normalizeFields(p, expandVoice(fields), { ...defaultsFor(p), ...(p.brandFree ? {} : brandDefaults(p.fields.map((x) => x.key))), ...voice, ...(fmt?.fields ?? {}) });
+  const base: Fields = { ...defaultsFor(p), ...(p.brandFree ? {} : brandDefaults(p.fields.map((x) => x.key))), ...voice, ...(fmt?.fields ?? {}) };
+  // A style read at its own pace: the user's speed times the preset's (a voice_speed the caller passes still wins).
+  const pace = PRESET_PACE[p.id];
+  if (pace && Number.isFinite(Number(base.voice_speed))) base.voice_speed = Math.round(Number(base.voice_speed) * pace * 100) / 100;
+  const made = normalizeFields(p, expandVoice(fields), base);
   const warnings = made.warnings;
   const f = withAskerVoice(p.fields.map((x) => x.key), made.fields, fields);
   const t = now();
@@ -684,16 +689,18 @@ export function campaignReelsToRedo(campaignId: string): number {
   return n;
 }
 
-export function duplicateReel(id: string): Reel {
+export function duplicateReel(id: string, recut = false): Reel {
   const r = findReel(id);
   const t = now();
-  const copy: Reel = { id: newId('reel'), title: `${r.title} (copy)`, preset: r.preset, fields: { ...r.fields }, status: 'draft', caption: r.caption, hashtags: r.hashtags, format: r.format, createdAt: t, updatedAt: t };
+  const copy: Reel = { id: newId('reel'), title: `${r.title} (${recut ? 'recut' : 'copy'})`, preset: r.preset, fields: { ...r.fields }, status: 'draft', caption: r.caption, hashtags: r.hashtags, format: r.format, createdAt: t, updatedAt: t, ...(recut ? { recutOf: r.recutOf ?? r.id, ...(r.style ? { style: r.style } : {}), ...(r.hookStyle ? { hookStyle: r.hookStyle } : {}) } : {}) };
   commit((d) => d.reels.unshift(copy));
   return copy;
 }
 
 export interface VariantInput {
   hook: string;
+  /** The hook style this opening is (shared/hooks.ts), for the duel record. */
+  hookStyle?: string;
   /** Story reels: replaces the first line of beats. */
   firstBeat?: string;
   fields?: Fields;
@@ -732,7 +739,7 @@ export function makeVariants(id: string, variants: VariantInput[], originalHook?
     }
     taken.push(label);
     const t = now();
-    return { id: newId('reel'), title: `${base} [${label}]`, preset: r.preset, fields: n.fields, status: 'draft', caption: r.caption, hashtags: r.hashtags, format: r.format, group, variant: label, hook: v.hook, createdAt: t, updatedAt: t };
+    return { id: newId('reel'), title: `${base} [${label}]`, preset: r.preset, fields: n.fields, status: 'draft', caption: r.caption, hashtags: r.hashtags, format: r.format, group, variant: label, hook: v.hook, ...(r.style ? { style: r.style } : {}), ...(v.hookStyle ? { hookStyle: v.hookStyle } : {}), createdAt: t, updatedAt: t };
   });
   if (!/\[[A-Z]\]$/.test(original.title)) original.title = `${base} [${original.variant}]`;
   commit((d) => {
@@ -1154,7 +1161,9 @@ export function recordAction(handle: string, url: string, action: SessionAction 
       item = { url: key, actions: [], ...rest };
       s.items.push(item);
     }
+    const firstWatch = action === 'watch' && !item.actions.includes('watch');
     if (action !== 'watch' || !item.actions.includes('watch')) item.actions.push(action);
+    if (action !== 'watch' || firstWatch) networkTally(handle, site, action, meta.creator);
     if (meta.note) item.note = meta.note;
     if (thread && canonicalUrl(thread) !== key) item.thread = canonicalUrl(thread);
     const n = (a: SessionAction): number => s.items.reduce((sum, i) => sum + i.actions.filter((x) => x === a).length, 0);
@@ -1284,6 +1293,7 @@ import type { CustomStyle, StyleInput } from '../shared/types';
 import type { DcKind, DcPace, DcServer, DcSource } from '../shared/types';
 import { DC_KINDS, dcPaceOf } from '../shared/discord';
 import type { ReelCover } from '../shared/types';
+import { OWN_SETS_MAX, cleanSetDef, type SetDef } from '../shared/scene';
 
 export const NEXT_RUN_MAX = 2000;
 const QUEUE_MAX = 30;
@@ -1331,6 +1341,28 @@ export function saveStyle(input: StyleInput): CustomStyle {
     d.customStyles = old ? list.map((x) => (x.id === old.id ? next : x)) : [...list, next];
     setCustomStyles(d.customStyles);
     return next;
+  });
+}
+
+/** Save one of the user's own 3D sets (Create > 3D sets): a new one, or a change to one with the same id. */
+export function saveSceneSet(raw: unknown): SetDef {
+  const def = { ...cleanSetDef(raw), updatedAt: now() };
+  return commit((d) => {
+    const list = d.sceneSets ?? [];
+    if (!list.some((x) => x.id === def.id) && list.length >= OWN_SETS_MAX) throw new Error(`You can have ${OWN_SETS_MAX} sets of your own. Delete one first.`);
+    d.sceneSets = list.some((x) => x.id === def.id) ? list.map((x) => (x.id === def.id ? def : x)) : [...list, def];
+    return def;
+  });
+}
+
+/** Delete one of the user's own 3D sets. Reels that used it draw the village instead. */
+export function deleteSceneSet(id: string): SetDef {
+  return commit((d) => {
+    const s = (d.sceneSets ?? []).find((x) => x.id === id);
+    if (!s) throw new Error('That set is not one of your own (any more).');
+    d.sceneSets = d.sceneSets!.filter((x) => x.id !== id);
+    if (!d.sceneSets.length) delete d.sceneSets;
+    return s;
   });
 }
 
@@ -1812,4 +1844,119 @@ export function updateSettings(patch: Partial<Settings>): Settings {
 export function canonicalUrl(url: string): string {
   const m = /instagram\.com\/(?:[^/]+\/)?(?:p|reel|reels)\/([A-Za-z0-9_-]+)/.exec(url);
   return m ? `https://www.instagram.com/p/${m[1]}/` : url.trim();
+}
+
+// ── Krypt Network (shared/network.ts) ───────────────────────────────────────
+// Everything an account does in a Krypt Boost session (from opening #kryptcc there, for the session's window) is
+// tallied by day and platform, with the creators it met; each opening of the tag page reads how big #kryptcc is.
+import { BOOST_WINDOW_MS } from '../shared/boost';
+import { NET_KEEP_DAYS, NET_MET_MAX, NET_READS_MAX, NET_READ_EVERY_MS, emptyCounts, emptyNetwork, netDay, tagSize } from '../shared/network';
+import type { NetworkCounts } from '../shared/types';
+
+/** The account is inside a Boost session on that platform now (the longest session's window from its start). */
+function inBoost(handle: string, site: Site): boolean {
+  const a = db.igAccounts.find((x) => sameHandle(x.handle, handle));
+  const at = Date.parse(a?.boostDone?.[site] ?? '');
+  return Number.isFinite(at) && Date.now() - at >= 0 && Date.now() - at <= BOOST_WINDOW_MS(12);
+}
+
+const NET_KEY: Partial<Record<SessionAction, keyof NetworkCounts>> = { watch: 'watched', like: 'likes', comment: 'comments', follow: 'follows', save: 'saves' };
+
+function networkTally(handle: string, site: Site, action: SessionAction | 'post', creator?: string): void {
+  const key = action === 'post' ? undefined : NET_KEY[action];
+  if (!key || !inBoost(handle, site)) return;
+  const who = (creator ?? '').replace(/^@/, '').trim();
+  // This install's own accounts by any of their names (each platform's handle, the YouTube channel): never "creators met".
+  const own = !!who && db.igAccounts.some((x) => [x.handle, x.youtube?.channelHandle, x.youtube?.channelName, ...SITES.map((s) => (s === 'instagram' || s === 'youtube' ? undefined : netOf(x, s)?.handle))].some((h) => h && sameHandle(h, who)));
+  // Written with the action's own save (recordAction): a full save per like froze the hub during Boost (release audit).
+  {
+    const d = db;
+    const n = (d.network ??= emptyNetwork());
+    const day = netDay(Date.now());
+    const c = ((n.days[day] ??= {})[site] ??= emptyCounts());
+    c[key]++;
+    if (who && !own) {
+      const k = `${site}|${who.toLowerCase()}`;
+      const t = new Date().toISOString();
+      const m = n.met[k];
+      n.met[k] = m ? { ...m, last: t, n: m.n + 1 } : { site, handle: who, first: t, last: t, n: 1 };
+      const keys = Object.keys(n.met);
+      if (keys.length > NET_MET_MAX) for (const old of keys.sort((x, y) => n.met[x].last.localeCompare(n.met[y].last)).slice(0, keys.length - NET_MET_MAX)) delete n.met[old];
+    }
+    const cut = netDay(Date.now() - NET_KEEP_DAYS * 86_400_000);
+    for (const dk of Object.keys(n.days)) if (dk < cut) delete n.days[dk];
+  }
+}
+
+/** A Boost session started there (browser.ts, when #kryptcc opens on a boost day). */
+export function networkSession(site: Site): void {
+  const n = (db.network ??= emptyNetwork());
+  const c = ((n.days[netDay(Date.now())] ??= {})[site] ??= emptyCounts());
+  c.sessions++;
+  persistSoon();
+}
+
+/** The #kryptcc page is on screen: note how big the tag reads (at most every few hours a platform). */
+export function networkRead(site: Site, lines: string[]): void {
+  const size = tagSize(lines);
+  if (size.posts === undefined && size.views === undefined) return;
+  const last = [...(db.network?.reads ?? [])].reverse().find((r) => r.site === site);
+  if (last && Date.now() - Date.parse(last.at) < NET_READ_EVERY_MS) return;
+  commit((d) => {
+    const n = (d.network ??= emptyNetwork());
+    n.reads.push({ at: new Date().toISOString(), site, ...size });
+    if (n.reads.length > NET_READS_MAX) n.reads.splice(0, n.reads.length - NET_READS_MAX);
+  });
+}
+
+// ── The learning loop, part two (shared/grow.ts) ───────────────────────────────────────────────────────────────────
+import type { LearnChange, Outlier } from '../shared/types';
+import { newChanges } from '../shared/grow';
+
+/** A niche outlier a run noted (save_outlier); null when that video is already saved. */
+export function saveOutlier(o: Omit<Outlier, 'id' | 'savedAt'>): Outlier | null {
+  const url = canonicalUrl(o.url);
+  if (get().outliers?.some((x) => canonicalUrl(x.url) === url)) return null;
+  const rec: Outlier = { ...o, url, id: newId('out'), savedAt: now() };
+  commit((d) => {
+    d.outliers = [rec, ...(d.outliers ?? [])].slice(0, 200);
+  });
+  return rec;
+}
+
+/** Look at the loop's decisions and log the new ones (More > What Marketo changed). Cheap to call often. */
+export function syncLearn(): LearnChange[] {
+  const fresh = newChanges(get(), Date.now(), () => newId('chg'));
+  const state = fresh.state;
+  // A decision back after an undo was taken back (Redo) is the same change, not a new one.
+  const added = fresh.added.filter((c) => {
+    const last = get().changes?.find((x) => x.undoKey === c.undoKey);
+    return !(last && !last.undone && last.text === c.text);
+  });
+  const prev = get().learnState ?? {};
+  const same = Object.keys(prev).length === Object.keys(state).length && Object.keys(state).every((k) => k in prev);
+  if (!added.length && same) return [];
+  commit((d) => {
+    d.learnState = state;
+    const cutoff = Date.now() - 60 * 86_400_000;
+    d.changes = [...added.reverse(), ...(d.changes ?? [])].filter((c) => Date.parse(c.at) >= cutoff).slice(0, 500);
+  });
+  return added;
+}
+
+/** Undo one change: the loop leaves that decision alone from now on. `again` = take the undo back. */
+export function undoChange(id: string, again = false): void {
+  commit((d) => {
+    const c = d.changes?.find((x) => x.id === id);
+    if (!c) throw new Error('That change is gone.');
+    const undo = new Set(d.learnUndo ?? []);
+    if (again) {
+      undo.delete(c.undoKey);
+      delete c.undone;
+    } else {
+      undo.add(c.undoKey);
+      c.undone = new Date().toISOString();
+    }
+    d.learnUndo = [...undo];
+  });
 }

@@ -2,12 +2,33 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { buildThing, poseThing, type Thing } from './townThings';
+import { modelUrl } from './scene3d/assets';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { GRADE_SHADER } from './scene3d/stage';
+import { SKY_LOOKS, makeSky, type Sky } from './kit/sky';
+import { makeHills } from './kit/land';
+import { skipCutoutsInAO } from './kit/ao';
+import { setWaterFrame } from './kit/water';
+import { airFor, makeAir, type Air, type AirKind } from './kit/air';
+import { makeGrass, makeTree, setWind, type TreeKind } from './kit/foliage';
 import type { BloxMove } from '@shared/blox';
 import { TOWN_CROWD_MAX, TOWN_INDOORS, type TownForm, type TownTurn, townAutoLook, townLook, type TownFace, type TownHeld, type TownLook, type TownMood, type TownMove, type TownObject, type TownPlace, type TownThing, type TownThingMove } from '@shared/town';
 import { perfNow } from '../lib/perf';
 import { makeRenderer } from './char3d';
 import { WORLDS, WORLD_ENV, worldMood, type World, type WorldKit } from './townWorlds';
+import { buildMade, madeEnv } from './townMade';
+import { townEvents, type TownEvent, type TownEvents } from './townEvents';
+import { MADE_SLOTS, type MadeSlot, type MadeWorld } from '@shared/townWorld';
+
+const isMadeSlot = (p: string): p is MadeSlot => (MADE_SLOTS as readonly string[]).includes(p);
+import { cardFor, dropCard, flatLight, flatTint, paintFlat, type FlatCard, type FlatFace } from './flatPeople';
 import { KEYS, act, buildAvatar, canvasTex, faceTexture, full, hash, snap, type Act, type Avatar, type Eyes, type FaceExtra, type Kit, type Mouth } from './blox3d';
 
 // The town: one small map with named places (a street of houses, the main character's front yard, a shop row, the
@@ -54,6 +75,23 @@ export const TOWN_SPOT: Record<TownPlace, { x: number; z: number }> = {
   cave: { x: 5400, z: 0 },
   ice: { x: 5800, z: 0 },
   moon: { x: 6200, z: 0 },
+  spikes: { x: 6600, z: 0 },
+  bridge: { x: 7000, z: 0 },
+  void: { x: 7400, z: 0 },
+  balloons: { x: 7800, z: 0 },
+  sky: { x: 8200, z: 0 },
+  upside: { x: 8600, z: 0 },
+  // A story's own world, place by place (townMade.ts).
+  w1: { x: 10000, z: 0 },
+  w2: { x: 10400, z: 0 },
+  w3: { x: 10800, z: 0 },
+  w4: { x: 11200, z: 0 },
+  w5: { x: 11600, z: 0 },
+  w6: { x: 12000, z: 0 },
+  rail: { x: 13000, z: 0 },
+  trench: { x: 13400, z: 0 },
+  airfield: { x: 13800, z: 0 },
+  lab: { x: 320, z: 300 },
 };
 /** What a room adds to the usual indoor light: how dim it is, and a light that is on at any hour. */
 const ROOM_LIGHT: Partial<Record<TownPlace, { dim: number; lamp: number }>> = { cell: { dim: 0.72, lamp: 10 }, basement: { dim: 0.42, lamp: 30 }, throne: { dim: 0.8, lamp: 18 } };
@@ -78,6 +116,22 @@ const LAMP: Record<TownPlace, [number, number] | null> = {
   cave: null,
   ice: [-5.4, -2],
   moon: null,
+  spikes: [5.6, -6.4],
+  bridge: null,
+  void: null,
+  balloons: [-8, -6],
+  sky: null,
+  upside: [-9, 2],
+  w1: null,
+  w2: null,
+  w3: null,
+  w4: null,
+  w5: null,
+  w6: null,
+  rail: [-6, -1.8],
+  trench: [-4, 1.5],
+  airfield: [-8, -4],
+  lab: null,
   street: [-4.2, -1.3],
   home: [2.6, -2.4],
   shops: [-4.2, -1.5],
@@ -112,6 +166,10 @@ export interface TownActor {
   yaw: number;
   face: TownFace | '';
   held: TownHeld | '';
+  /** Hanging on a rope: where its top is tied (the line runs from there to the hand). */
+  rope?: [number, number, number];
+  /** The head turned (degrees, on top of the body) towards whoever is talking. */
+  headTo?: number;
 }
 
 /** Somebody who belongs to the place (a walker, a shopper, a guard): one of the townsfolk the crowd is made of. */
@@ -143,12 +201,22 @@ export interface TownFrame {
   place: TownPlace;
   mood: TownMood;
   cam: TownCam;
+  /** A near shot: blur what is behind the subject. */
+  dof?: boolean;
   actors: TownActor[];
   crowd: { n: number; form?: TownForm; turn?: TownTurn | ''; move: TownMove; face: TownFace | ''; held: TownHeld | ''; x: number; z: number; seed: number; /** Seconds since the crowd began this move (climbers go up with it). */ local?: number; /** The wall they climb: its face and its height. */ climb?: { z: number; top: number; x: number } } | null;
   thing: { kind: Exclude<TownThing, 'none'>; move: TownThingMove; local: number; dur: number; x: number; z: number; yaw: number; /** Below the ground (standing in the sea, in a chasm). */ y?: number } | null;
-  objects: Array<{ kind: TownObject; text: string; x: number; z: number }>;
+  objects: Array<{ kind: TownObject; text: string; x: number; z: number; /** How far a pile or crack has grown (rows, 0 up). */ grow?: number }>;
   /** The people who belong to the place (not shown with a crowd). */
   locals?: TownLocal[];
+  /** The story's own world, when the place is one of its (w1 ... w6). */
+  made?: MadeWorld | null;
+  /** Paper planes gliding down everywhere. */
+  planes?: boolean;
+  /** What happens in the picture during the row (do=: a raft splitting, a fire, a fleet coming in ...). */
+  events?: TownEvent[];
+  /** Draw the people flat (the 2.5D style): cartoon people on cards in the 3D world. */
+  flat?: boolean;
 }
 
 export interface TownHead {
@@ -173,6 +241,41 @@ export type Tex = 'siding' | 'brick' | 'shingle' | 'asphalt' | 'grass' | 'cobble
 /** World units one repeat of each surface covers. */
 const PER: Record<Tex, number> = { siding: 2, brick: 2, shingle: 2, asphalt: 4, grass: 5, cobble: 3, planks: 2.4, concrete: 3, tile: 2, bark: 1.5, sand: 6, rock: 7, dirt: 5, stone: 4 };
 const details = new Map<Tex, THREE.CanvasTexture>();
+
+// Real surfaces (2026-12-11): scanned CC0 materials from Poly Haven (public/models/textures/town, credits in
+// public/licenses), a light-grey colour map so the material's colour still tints it, plus its normal and roughness
+// maps. They load before frames are drawn (loadTownSurfaces, presets/town.ts); until then the drawn ones stand in,
+// and every surface material made so far is dressed the moment they land.
+const TEX_KINDS: Tex[] = ['siding', 'brick', 'shingle', 'asphalt', 'grass', 'cobble', 'planks', 'concrete', 'tile', 'bark', 'sand', 'rock', 'dirt', 'stone'];
+const real = new Map<Tex, { c: THREE.Texture; n: THREE.Texture; r: THREE.Texture }>();
+const dressed = new Map<THREE.MeshStandardMaterial, Tex>();
+function dress(m: THREE.MeshStandardMaterial, kind: Tex): void {
+  const t = real.get(kind);
+  if (!t) return;
+  m.map = t.c;
+  m.normalMap = t.n;
+  m.normalScale.set(1.1, 1.1);
+  m.roughnessMap = t.r;
+  m.needsUpdate = true;
+}
+let surfaces: Promise<void> | null = null;
+export function loadTownSurfaces(): Promise<void> {
+  return (surfaces ??= (async () => {
+    const loader = new THREE.TextureLoader();
+    await Promise.all(
+      TEX_KINDS.map(async (kind) => {
+        const [c, n, r] = await Promise.all(['c', 'n', 'r'].map((s) => loader.loadAsync(modelUrl(`textures/town/${kind}_${s}.webp`))));
+        for (const t of [c, n, r]) {
+          t.wrapS = t.wrapT = THREE.RepeatWrapping;
+          t.anisotropy = 8;
+        }
+        c.colorSpace = THREE.SRGBColorSpace;
+        real.set(kind, { c, n, r });
+      }),
+    ).catch((e) => console.warn('[town] real surfaces did not load; the drawn ones stay', e));
+    for (const [m, kind] of dressed) dress(m, kind);
+  })());
+}
 
 /** A surface drawn in light greys, so the material's colour tints it. */
 function detail(kind: Tex): THREE.CanvasTexture {
@@ -339,7 +442,12 @@ function wrapWords(text: string, max: number): string[] {
 /** Scenery is collected here and merged into one mesh a material, so a whole place costs a handful of draws. */
 export class Batch {
   private parts = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  private objs: THREE.Object3D[] = [];
   private m4 = new THREE.Matrix4();
+  /** A whole object that goes into the group as it is (a water surface, which moves in its shader). */
+  obj(o: THREE.Object3D): void {
+    this.objs.push(o);
+  }
   private q = new THREE.Quaternion();
   private e = new THREE.Euler();
 
@@ -379,6 +487,8 @@ export class Batch {
       for (const g of list) g.dispose();
     }
     this.parts.clear();
+    if (this.objs.length) out.add(...this.objs);
+    this.objs = [];
     return out;
   }
 }
@@ -415,6 +525,23 @@ const MOODS: Record<TownMood, Mood> = {
 };
 
 // ── People ──────────────────────────────────────────────────────────────────
+/** One rope someone hangs on, from where it is tied down to the hand. */
+function hangRope(st: Stage, i: number, top: THREE.Vector3, hand: THREE.Vector3): void {
+  let m = st.hangRopes[i];
+  if (!m) {
+    m = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1, 6), new THREE.MeshStandardMaterial({ color: "#C9B48A", roughness: 0.95 }));
+    m.castShadow = true;
+    st.scene.add(m);
+    st.hangRopes[i] = m;
+  }
+  const d = new THREE.Vector3().subVectors(hand, top);
+  const len = d.length();
+  m.visible = len > 0.05;
+  m.position.copy(top).addScaledVector(d, 0.5);
+  m.scale.set(1, Math.max(0.01, len), 1);
+  m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
+}
+
 const OWN: Partial<Record<TownMove, (u: number) => Act>> = {
   // Six stiff parts and no knees: crouching is the whole body dropping with the legs out in front.
   cower: (u) => ({ p: { y: -0.42, ll: 62, rl: 62, lean: 34, hp: 24, lo: 152, ro: 152, la: 28, ra: 28, hy: 3 * s(u * 23) }, eyes: 'scared', mouth: 'wavy' }),
@@ -428,6 +555,46 @@ const OWN: Partial<Record<TownMove, (u: number) => Act>> = {
   // Hand over hand up a wall, and heaving on a rope with the whole body.
   climb: (u) => ({ p: { la: 138 + 30 * s(u * 5.2), ra: 138 - 30 * s(u * 5.2), lo: 6, ro: 6, ll: 22 - 24 * s(u * 5.2), rl: 22 + 24 * s(u * 5.2), lean: 5, hp: -16 }, eyes: 'open', mouth: 'flat' }),
   pull: (u) => ({ p: { la: 64, ra: 58, lo: -6, ro: -6, ll: 34, rl: -14, lean: -24 + 6 * s(u * 5.5), hp: 10, y: -0.06 }, eyes: 'angry', mouth: 'wavy' }),
+  // Lifted off the ground by a balloon: one arm up on the string, legs dangling and kicking a little.
+  float: (u) => ({ p: { ra: 168 + 4 * s(u * 1.6), ro: 4, la: 30 + 8 * s(u * 1.3), lo: 20, ll: 14 + 10 * s(u * 2.1), rl: -6 - 10 * s(u * 2.1 + 1), lean: 4 * s(u * 0.9), hp: -14, tilt: 4 * s(u * 0.7) }, eyes: 'wide', mouth: 'o' }),
+  // Two people (2026-12-12, the user: "full send"): what one does to the other, and how the other one reacts.
+  give: (u) => {
+    const k = Math.min(1, u / 0.6);
+    return { p: { ra: 30 + 58 * k, ro: 4, la: -4, lo: 5, lean: 4 + 6 * k, hp: 6 * k }, eyes: 'open', mouth: 'smile' };
+  },
+  take: (u) => {
+    const k = Math.min(1, Math.max(0, (u - 0.25) / 0.5));
+    return { p: { ra: 20 + 60 * k, ro: 2, la: -3, lo: 5, lean: 3 * k, hp: 4 }, eyes: 'wide', mouth: 'o' };
+  },
+  hug: (u) => ({ p: { la: 84, ra: 84, lo: -32 - 4 * s(u * 1.5), ro: -32 - 4 * s(u * 1.5 + 1), lean: 10, hp: 4, hr: 8, tilt: 3 * s(u * 1.2) }, eyes: 'happy', mouth: 'smile' }),
+  shake: (u) => ({ p: { ra: 58 + 9 * s(u * 13), ro: -10, la: -4, lo: 5, lean: 4 }, eyes: 'open', mouth: 'smile' }),
+  whisper: () => ({ p: { ra: 132, ro: -40, la: -2, lo: 6, lean: 14, hp: 8, tilt: -6 }, eyes: 'side', mouth: 'tiny' }),
+  listen: (u) => ({ p: { hr: 12, hy: 14 + 2 * s(u * 0.8), hp: 4, lean: 2, la: -3, ra: -3, lo: 4, ro: 4 }, eyes: 'wide', mouth: 'o' }),
+  push: (u) => {
+    const k = Math.min(1, u / 0.22);
+    return { p: { la: 30 + 60 * k, ra: 30 + 60 * k, lo: -6, ro: -6, lean: 4 + 16 * k, ll: 22 * k, rl: -16 * k }, eyes: 'angry', mouth: 'flat' };
+  },
+  shoved: (u) => {
+    const k = Math.min(1, Math.max(0, (u - 0.18) / 0.4));
+    return { p: { lean: -26 * k, la: 40 + 40 * k, ra: 40 + 40 * k, lo: 30 * k, ro: 30 * k, ll: -18 * k, rl: 22 * k, hp: -10 * k }, eyes: 'scared', mouth: 'o' };
+  },
+  drag: (u) => ({ p: { ll: 28 * s(u * 7), rl: -28 * s(u * 7), la: 25 * s(u * 7 + 3), lo: 6, ra: -48, ro: 6, lean: 22, hp: -6, y: 0.02 * Math.abs(s(u * 7)) }, eyes: 'angry', mouth: 'flat' }),
+  dragged: (u) => ({ p: { lean: -24, ra: 78, ro: -4, la: 35, lo: 30, ll: 34 + 4 * s(u * 9), rl: 12, hp: -4, y: -0.04 }, eyes: 'scared', mouth: 'wavy' }),
+  // Alone.
+  clap: (u) => {
+    const c = 0.5 + 0.5 * s(u * 15);
+    return { p: { la: 62, ra: 62, lo: -14 - 20 * c, ro: -14 - 20 * c, lean: 2, hp: -3 }, eyes: 'happy', mouth: 'grin' };
+  },
+  cross: () => ({ p: { la: 76, ra: 80, lo: -58, ro: -54, lean: -4, hp: -3 }, eyes: 'half', mouth: 'flat' }),
+  hips: (u) => ({ p: { la: -12, ra: -12, lo: 22, ro: 22, lean: -5, hp: -4, tilt: 2 * s(u * 0.8) }, eyes: 'open', mouth: 'smirk' }),
+  sneak: (u) => ({ p: { ll: 16 * s(u * 5), rl: -16 * s(u * 5), la: 48 + 8 * s(u * 5), ra: 48 - 8 * s(u * 5), lo: 14, ro: 14, lean: 16, hp: -8, y: 0.04 + 0.03 * Math.abs(s(u * 5)) }, eyes: 'side', mouth: 'tiny' }),
+  eat: (u) => {
+    const c = 0.5 + 0.5 * s(u * 4.5);
+    return { p: { ra: 96 + 30 * c, ro: -26, la: 30, lo: -8, lean: 4, hp: 4 }, eyes: 'happy', mouth: c > 0.6 ? 'open' : 'smile' };
+  },
+  lookup: (u) => ({ p: { hp: -38 + 2 * s(u * 0.9), lean: -7, la: 8, ra: 8, lo: 6, ro: 6 }, eyes: 'wide', mouth: 'o' }),
+  // Hanging off an edge by the hands (or a rope): both arms straight up, legs dangling and kicking.
+  hang: (u) => ({ p: { la: 172 + 4 * s(u * 1.7), ra: 172 - 4 * s(u * 1.7), lo: 4, ro: 4, ll: 10 + 14 * s(u * 2.6), rl: -4 - 14 * s(u * 2.6 + 1.3), lean: 3 * s(u * 0.8), hp: -10, tilt: 3 * s(u * 0.6) }, eyes: 'scared', mouth: 'o' }),
   ring: (u) => ({ p: { ra: 152 + 16 * s(u * 13), ro: 10 + 6 * s(u * 13 + 1), la: -6, lo: 5, lean: -3, hp: -6 }, eyes: 'open', mouth: 'open' }),
 };
 const townAct = (move: TownMove, u: number, talk: number): Act => OWN[move]?.(u) ?? act(move as BloxMove, u, talk, false);
@@ -461,15 +628,30 @@ interface Body {
   hand: THREE.Group;
   held: Map<string, THREE.Object3D>;
   blob: THREE.Mesh;
+  /** The avatar's own blocks (hidden when the people are drawn flat). */
+  skin: THREE.Object3D[];
+  /** The flat person's card, when drawn flat. */
+  card: FlatCard | null;
+  face: FlatFace;
 }
 
 interface Stage {
   renderer: THREE.WebGLRenderer;
+  /** The film finish: soft shade where blocks meet (AO, not on fast), background blur on close shots, glow, grade. */
+  composer: EffectComposer;
+  ao: GTAOPass | null;
+  bokeh: BokehPass;
+  bloom: UnrealBloomPass;
+  grade: ShaderPass;
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   fast: boolean;
   kit: Kit;
   sky: THREE.ShaderMaterial;
+  /** The shared sky (src/render/kit/sky.ts): clouds, sun, stars, Milky Way and moon in one dome. */
+  skyKit: Sky;
+  /** What floats in the air (kit/air.ts), made the first time a shot needs each kind. */
+  air: Map<AirKind, Air>;
   dome: THREE.Mesh;
   fog: THREE.Fog;
   sun: THREE.DirectionalLight;
@@ -482,13 +664,16 @@ interface Stage {
   stars: THREE.Points;
   moon: THREE.Mesh;
   rain: THREE.LineSegments;
+  planes: THREE.InstancedMesh;
+  events: TownEvents;
   /** Winter: the ground and roof surfaces, their own colours, and whether they are white right now. */
   mats: Map<string, THREE.MeshStandardMaterial>;
   ground: THREE.Mesh;
   snowBase: Map<THREE.MeshStandardMaterial, THREE.Color>;
   outdoor: THREE.Group;
   /** The worlds beyond the town, built when a story first goes there. */
-  worlds: Map<TownPlace, World>;
+  /** Built worlds by place (a made world: "place|its description"). */
+  worlds: Map<string, World>;
   wkit: WorldKit;
   /** How many surfaces were tinted white the last time (-1 = none are). */
   snowKey: number;
@@ -498,11 +683,15 @@ interface Stage {
   bulbs: THREE.MeshBasicMaterial;
   pane: THREE.MeshBasicMaterial;
   bodies: Map<string, Body>;
+  /** Ropes people hang on, reused frame to frame. */
+  hangRopes: THREE.Mesh[];
   crowd: Body[];
   things: Partial<Record<Exclude<TownThing, 'none'>, Thing>>;
-  objects: Map<TownObject, { g: THREE.Group; text: THREE.MeshStandardMaterial | null; key: string; flame?: THREE.Object3D }>;
+  objects: Map<TownObject, { g: THREE.Group; text: THREE.MeshStandardMaterial | null; key: string; flame?: THREE.Object3D; grow?: (n: number) => void }>;
   blobGeo: THREE.CircleGeometry;
   blobMat: THREE.MeshBasicMaterial;
+  /** This frame draws the people flat (the 2.5D style). */
+  flat: boolean;
 }
 
 let stage: Stage | null = null;
@@ -514,7 +703,8 @@ function build(fast: boolean): Stage {
   renderer.toneMapping = THREE.NeutralToneMapping;
   renderer.toneMappingExposure = 1.02;
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(50, 9 / 16, 0.1, 520);
+  // Far enough for the balloon world, where each town sees the other one 300 up (the haze ends the rest sooner).
+  const camera = new THREE.PerspectiveCamera(50, 9 / 16, 0.1, 1200);
   const fog = new THREE.Fog(0xcbe5fb, 55, 230);
   scene.fog = fog;
   scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
@@ -529,7 +719,11 @@ function build(fast: boolean): Stage {
   const tmat = (kind: Tex, color: string, rough = 0.9): THREE.MeshStandardMaterial => {
     const k = `${kind}:${color}|${rough}`;
     let m = mats.get(k);
-    if (!m) mats.set(k, (m = new THREE.MeshStandardMaterial({ color, roughness: rough, map: detail(kind) })));
+    if (!m) {
+      mats.set(k, (m = new THREE.MeshStandardMaterial({ color, roughness: rough, map: detail(kind) })));
+      dressed.set(m, kind);
+      dress(m, kind);
+    }
     return m;
   };
   const box = (w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number, round = 0): THREE.Mesh => {
@@ -556,16 +750,11 @@ function build(fast: boolean): Stage {
   const TRUNK = tmat('bark', '#7A5230');
 
   // ── Sky ──
-  const sky = new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    depthWrite: false,
-    fog: false,
-    uniforms: { top: { value: new THREE.Color() }, mid: { value: new THREE.Color() }, low: { value: new THREE.Color() } },
-    vertexShader: 'varying float vy; void main(){ vy = normalize(position).y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-    fragmentShader:
-      'uniform vec3 top; uniform vec3 mid; uniform vec3 low; varying float vy; void main(){ vec3 c = vy > 0.1 ? mix(mid, top, smoothstep(0.07, 0.45, vy)) : mix(low, mid, smoothstep(-0.02, 0.07, vy)); gl_FragColor = vec4(c,1.0);\n#include <colorspace_fragment>\n}',
-  });
-  const dome = new THREE.Mesh(new THREE.SphereGeometry(420, 24, 12), sky);
+  // The shared sky (kit/sky.ts, 2026-12-12): soft lit clouds, the sun and its glow, stars, the Milky Way and a moon.
+  // The old blocky clouds, point stars and moon ball below stay built but hidden.
+  const skyKit = makeSky(420);
+  const sky = skyKit.material;
+  const dome = skyKit.mesh;
   scene.add(dome);
   const cloudMat = new THREE.MeshBasicMaterial({ color: '#ffffff', fog: false });
   const clouds = new THREE.Group();
@@ -600,24 +789,40 @@ function build(fast: boolean): Stage {
   const rain = new THREE.LineSegments(rainGeo, new THREE.LineBasicMaterial({ color: '#DCE8F5', transparent: true, opacity: 0.55 }));
   rain.frustumCulled = false;
   scene.add(rain);
+  // Paper planes: a folded dart, two wings and a keel, white paper.
+  const planeGeo = new THREE.BufferGeometry();
+  planeGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0.32, -0.16, 0.02, -0.2, 0, 0, -0.2, 0, 0, 0.32, 0, 0, -0.2, 0.16, 0.02, -0.2, 0, 0, 0.32, 0, 0, -0.2, 0, -0.07, -0.2], 3));
+  planeGeo.computeVertexNormals();
+  const planes = new THREE.InstancedMesh(planeGeo, new THREE.MeshStandardMaterial({ color: '#FBF8F0', roughness: 0.85, side: THREE.DoubleSide }), 160);
+  planes.frustumCulled = false;
+  planes.castShadow = true;
+  planes.visible = false;
+  scene.add(planes);
+  const events = townEvents(scene);
 
   // ── Ground ──
-  const grass = detail('grass').clone();
-  grass.repeat.set(260, 260);
-  grass.needsUpdate = true;
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(1300, 1300), new THREE.MeshStandardMaterial({ color: '#5DA648', roughness: 0.95, map: grass }));
+  // The lawn repeats its grass every 5 units: its coordinates are scaled, so it shares the surface (and the real one).
+  const lawn = new THREE.PlaneGeometry(1300, 1300);
+  const luv = lawn.getAttribute('uv') as THREE.BufferAttribute;
+  for (let i = 0; i < luv.count; i++) luv.setXY(i, luv.getX(i) * 260, luv.getY(i) * 260);
+  const lawnMat = new THREE.MeshStandardMaterial({ color: '#5DA648', roughness: 0.95, map: detail('grass') });
+  dressed.set(lawnMat, 'grass');
+  dress(lawnMat, 'grass');
+  const ground = new THREE.Mesh(lawn, lawnMat);
   ground.rotation.x = -Math.PI / 2;
   ground.position.set(210, 0, 100);
   ground.receiveShadow = true;
   scene.add(ground);
 
   // ── Pieces every place uses ──
+  // Trees from the shared kit (kit/foliage.ts, 2026-12-12): lumpy lit crowns that rock in the wind.
   const tree = (b: Batch, x: number, z: number, k: number, seed = 0): void => {
-    b.tbox(0.55 * k, 2.2 * k, 0.55 * k, TRUNK, PER.bark, x, 1.1 * k, z);
-    const ry = hash(x * 3.1 + z + seed) * 1.2;
-    b.box(2.6 * k, 1.3 * k, 2.6 * k, LEAVES[0], x, 2.7 * k, z, 0, ry);
-    b.box(2.0 * k, 1.1 * k, 2.0 * k, LEAVES[1], x + 0.1 * k, 3.8 * k, z, 0, ry + 0.5);
-    b.box(1.2 * k, 0.9 * k, 1.2 * k, LEAVES[2], x, 4.7 * k, z + 0.1 * k, 0, ry + 0.9);
+    const h = hash(x * 3.1 + z + seed);
+    const kind: TreeKind = h < 0.62 ? 'oak' : h < 0.86 ? 'birch' : 'pine';
+    const t = makeTree(kind, { scale: 2 * k, seed: x * 1.7 + z * 0.3 + seed });
+    t.position.set(x, 0, z);
+    t.rotation.y = h * 6.28;
+    b.obj(t);
   };
   const pine = (b: Batch, x: number, z: number, k: number): void => {
     b.tbox(0.45 * k, 2 * k, 0.45 * k, TRUNK, PER.bark, x, k, z);
@@ -732,9 +937,9 @@ function build(fast: boolean): Stage {
     b.box(len, 0.1, 0.26, mat('#C9C9CF', 0.9), x, 0.05, 9.85);
   };
   /** Far hills and a line of trees behind a place. */
-  const backdrop = (b: Batch, x: number, trees = true): void => {
-    const hill = [mat('#4E9A44', 0.98), mat('#448A3C', 0.98), mat('#3C7D38', 0.98)];
-    [[-34, -70, 30], [10, -86, 38], [44, -66, 26], [-8, -110, 46]].forEach(([dx, dz, r], i) => b.add(new THREE.SphereGeometry(r, 18, 10), hill[i % 3], x + dx, -r * 0.42, dz, 0, 0, 0, 1, 0.75, 1));
+  const backdrop = (b: Batch, x: number, trees = true, z0 = -36): void => {
+    // Ranges of hills (kit/land.ts, 2026-12-12): fields and hedges in front, woods behind, a blue range at the back.
+    b.obj(makeHills({ scale: 3.2, x, z: z0, seed: Math.round(x / 50) + 1 }).group);
     if (trees) for (let i = 0; i < 12; i++) tree(b, x - 33 + i * 6 + hash(i + x) * 2, -23 - hash(i * 3 + x) * 5, 1.5 + hash(i + x * 2) * 0.7, i);
   };
   const sign = (text: string, w: number, h: number, x: number, y: number, z: number, o: { bg: string; fg: string; border?: string }, ry = 0): THREE.Mesh => {
@@ -967,6 +1172,9 @@ function build(fast: boolean): Stage {
     for (const [dx, dz] of [[-12, -3.8], [7.4, -3.2], [19, -10]]) bush(b, PX + dx, dz, 1.1);
     lampPost(b, PX - 4.2, -1.8);
     backdrop(b, PX);
+    // Grass that sways (kit/foliage.ts): in front of the path and behind it, round the pond and the play set.
+    b.obj(makeGrass({ scale: 3.2, x: PX, z: 6, w: 64, d: 9.4, y: 0, seed: 3, mown: [[PX, 2, 10]] }));
+    b.obj(makeGrass({ scale: 3.2, x: PX, z: -14, w: 64, d: 25, y: 0, seed: 4, holes: [[PX - 9.5, -11, 5.9], [PX + 9, -7, 3.2], [PX + 15, -8, 2.6], [PX + 3.6, -2.4, 1.6], [PX - 6.4, -4.6, 1.6]] }));
   });
 
   // ── The hill over the town ──
@@ -989,13 +1197,11 @@ function build(fast: boolean): Stage {
       b.box(0.5, 0.5, 0.06, glassLit, x - 0.4, 1, z + 1.12);
       if (i % 2) b.box(0.5, 0.5, 0.06, glassLit, x + 0.5, 1, z + 1.12);
     }
-    const hill = mat('#4C9442', 0.98);
-    b.add(new THREE.SphereGeometry(20, 18, 10), hill, HX - 30, -6, -20, 0, 0, 0, 1, 0.55, 1);
-    b.add(new THREE.SphereGeometry(24, 18, 10), hill, HX + 34, -8, -24, 0, 0, 0, 1, 0.55, 1);
     for (let i = 0; i < 26; i++) b.add(new THREE.ConeGeometry(0.1, 0.5, 4), LEAVES[i % 3], HX - 9 + hash(i * 2) * 18, 0.25, -4.6 + hash(i * 7) * 6);
     b.box(1.1, 0.6, 0.9, mat('#8C8A84', 0.95), HX - 5.6, 0.3, -2.8, 0, 0.5);
     b.box(0.6, 0.4, 0.6, mat('#9A978F', 0.95), HX - 4.8, 0.2, -2.3, 0, 1.1);
-    backdrop(b, HX, false);
+    backdrop(b, HX, false, -74);
+    b.obj(makeGrass({ scale: 3.2, x: HX, z: 3, w: 46, d: 16, y: 0, seed: 5, height: 0.12, holes: [[HX + 4.8, -3.6, 1], [HX - 5.4, -2.6, 1.3]], mown: [[HX, 1, 12]] }));
   });
 
   // ── The woods ──
@@ -1017,7 +1223,7 @@ function build(fast: boolean): Stage {
       b.cyl(0.05, 0.06, 0.22, 6, WHITE, x, 0.11, z);
       b.add(new THREE.SphereGeometry(0.16, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), mat('#D8452E', 0.6), x, 0.2, z);
     }
-    backdrop(b, WX, false);
+    backdrop(b, WX, false, -50);
   });
   scene.add(outdoor);
 
@@ -1307,6 +1513,45 @@ function build(fast: boolean): Stage {
     }
   });
 
+  // The laboratory: benches of glassware, shelves of jars, a blackboard, a microscope.
+  room('lab', '#E4ECE8', tmat('tile', '#DCE3DF'), PER.tile, 2.6, '#5F7F8F', (b, x, z) => {
+    const BENCH = mat('#E9EEF0', 0.6);
+    const TOP = mat('#22252B', 0.4);
+    const GLASS = [mat('#4FC3F7', 0.15), mat('#81C784', 0.15), mat('#F06292', 0.15), mat('#FFB74D', 0.15), mat('#BA68C8', 0.15)];
+    b.box(7.2, 1.15, 1.1, BENCH, x - 2.2, 0.575, z - 3.9);
+    b.box(7.4, 0.1, 1.2, TOP, x - 2.2, 1.2, z - 3.9);
+    for (let i = 0; i < 9; i++) {
+      const gx = x - 5.4 + i * 0.78;
+      const m = GLASS[i % GLASS.length];
+      if (i % 3 === 0) {
+        b.add(new THREE.ConeGeometry(0.26, 0.5, 12), m, gx, 1.5, z - 3.9);
+        b.cyl(0.07, 0.07, 0.3, 8, mat('#DDE7EE', 0.2), gx, 1.9, z - 3.9);
+      } else if (i % 3 === 1) {
+        b.add(new THREE.SphereGeometry(0.24, 12, 10), m, gx, 1.5, z - 3.8);
+        b.cyl(0.06, 0.06, 0.34, 8, mat('#DDE7EE', 0.2), gx, 1.86, z - 3.8);
+      } else b.cyl(0.12, 0.12, 0.55, 10, m, gx, 1.52, z - 4.0);
+    }
+    // The microscope.
+    b.box(0.5, 0.1, 0.5, METAL, x + 0.6, 1.3, z - 3.8);
+    b.box(0.12, 0.7, 0.12, METAL, x + 0.75, 1.65, z - 3.9);
+    b.cyl(0.08, 0.1, 0.6, 10, METAL, x + 0.6, 1.85, z - 3.8, 0.4);
+    // The blackboard and its formulas.
+    b.box(3.6, 2.0, 0.08, mat('#24443A', 0.9), x - 2.6, 3.3, z - 4.45);
+    b.box(3.8, 0.12, 0.2, DARKWOOD, x - 2.6, 2.25, z - 4.4);
+    for (let i = 0; i < 5; i++) b.box(0.6 + hash(i * 3) * 1.6, 0.06, 0.02, mat('#F4F1EA', 0.9), x - 3.8 + hash(i) * 0.6 + (0.3 + hash(i * 3) * 0.8), 3.95 - i * 0.32, z - 4.4);
+    // Shelves of jars on the right wall.
+    for (let k = 0; k < 3; k++) b.box(0.6, 0.08, 3.6, WOOD, x + 5.7, 1.4 + k * 0.9, z - 1.2);
+    for (let k = 0; k < 3; k++)
+      for (let i = 0; i < 6; i++) b.cyl(0.15, 0.15, 0.38, 8, GLASS[(k + i) % GLASS.length], x + 5.7, 1.64 + k * 0.9, z - 2.7 + i * 0.6);
+    // Two stools and a light over the bench.
+    for (const dx of [-3.6, -0.8]) {
+      b.cyl(0.32, 0.32, 0.08, 12, TOP, x + dx, 0.85, z - 2.9);
+      b.cyl(0.05, 0.05, 0.85, 6, METAL, x + dx, 0.42, z - 2.9);
+    }
+    b.box(3.2, 0.12, 0.5, METAL, x - 2.2, 4.6, z - 3.2);
+    b.box(3, 0.04, 0.4, WARM, x - 2.2, 4.53, z - 3.2);
+  });
+
   // ── Lights ──
   const sun = new THREE.DirectionalLight(0xffffff, 2.6);
   sun.castShadow = true;
@@ -1330,7 +1575,32 @@ function build(fast: boolean): Stage {
   const blobMat = new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false });
   const blobGeo = new THREE.CircleGeometry(0.85, 20);
 
-  return { renderer, scene, camera, fast, kit, sky, dome, fog, sun, hemi, fill: fillLight, lamp, hand, clouds, cloudMat, stars, moon, rain, mats, ground, snowBase: new Map(), snowKey: -1, outdoor, worlds: new Map(), wkit, rooms, glassLit, glassDark, bulbs, pane, bodies: new Map(), crowd: [], things: {}, objects: new Map(), blobGeo, blobMat };
+  // The finish (2026-12-11, "viral viral" quality): the same chain as the 3D scene style, tuned for blocks.
+  const target = new THREE.WebGLRenderTarget(RW, RH, { type: THREE.HalfFloatType, samples: fast ? 0 : 4 });
+  const composer = new EffectComposer(renderer, target);
+  composer.setPixelRatio(1);
+  composer.setSize(RW, RH);
+  composer.addPass(new RenderPass(scene, camera));
+  let ao: GTAOPass | null = null;
+  if (!fast) {
+    ao = new GTAOPass(scene, camera, RW, RH);
+    skipCutoutsInAO(ao);
+    ao.output = GTAOPass.OUTPUT.Default;
+    ao.blendIntensity = 1;
+    ao.updateGtaoMaterial({ radius: 0.8, distanceExponent: 1.2, thickness: 1.4, scale: 1.15 });
+    ao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, rings: 2, samples: 10 });
+    composer.addPass(ao);
+  }
+  const bokeh = new BokehPass(scene, camera, { focus: 6, aperture: 0.0001, maxblur: 0.006 });
+  bokeh.enabled = false;
+  composer.addPass(bokeh);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(RW / 2, RH / 2), 0.2, 0.35, 1.0);
+  composer.addPass(bloom);
+  composer.addPass(new OutputPass());
+  const grade = new ShaderPass(GRADE_SHADER);
+  composer.addPass(grade);
+
+  return { renderer, composer, ao, bokeh, bloom, grade, scene, camera, fast, kit, sky, skyKit, air: new Map(), dome, fog, sun, hemi, fill: fillLight, lamp, hand, clouds, cloudMat, stars, moon, rain, planes, events, mats, ground, snowBase: new Map(), snowKey: -1, outdoor, worlds: new Map(), wkit, rooms, glassLit, glassDark, bulbs, pane, bodies: new Map(), hangRopes: [], crowd: [], things: {}, objects: new Map(), blobGeo, blobMat, flat: false };
 }
 
 // ── A body: the avatar, what it wears, what it can hold ─────────────────────
@@ -1376,6 +1646,25 @@ function makeBody(st: Stage, look: TownLook): Body {
   }
   if (has('hood')) av.head.add(box(0.64, 0.5, 0.6, mat('#2A2630', 0.95), 0, 0.36, -0.05, 0.08), box(0.66, 0.16, 0.2, mat('#2A2630', 0.95), 0, 0.57, 0.24, 0.05));
   if (has('badge')) av.torso.add(box(0.15, 0.17, 0.03, gold, 0.2, 0.58, 0.212));
+  // A balloon on a string tied to the shoulder (bigballoon: a huge full one, the kind that lifts you). Its colour
+  // follows the shirt, so every balloon in a crowd is different.
+  if (has('balloon') || has('bigballoon')) {
+    const big = has('bigballoon');
+    const tones = ['#E5484D', '#F5C518', '#3B82F6', '#22B8A6', '#F472B6', '#A855F7', '#F97316', '#84CC16'];
+    const tone = tones[Math.floor(hash(look.look.shirt.length * 7.7 + parseInt(look.look.shirt.slice(1, 7), 16) % 997) * tones.length)];
+    const r = big ? 1.15 : 0.5;
+    const up = big ? 4.2 : 2.6;
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(r, 24, 18), new THREE.MeshStandardMaterial({ color: tone, roughness: 0.22, metalness: 0.05 }));
+    ball.scale.set(1, 1.18, 1);
+    ball.position.set(0.5, up + r, 0);
+    ball.castShadow = true;
+    const knot = new THREE.Mesh(new THREE.ConeGeometry(0.09 * (big ? 2 : 1), 0.14 * (big ? 2 : 1), 8), ball.material);
+    knot.position.set(0.5, up - 0.02, 0);
+    knot.rotation.x = Math.PI;
+    const cord = box(0.02, up - 0.6, 0.02, mat('#F4F1EA', 0.8), 0.5, 0.6 + (up - 0.6) / 2, 0);
+    ball.userData.keep = knot.userData.keep = cord.userData.keep = true;
+    av.torso.add(ball, knot, cord);
+  }
   const handGroup = new THREE.Group();
   handGroup.position.set(0, -0.72, 0.1);
   av.rArm.add(handGroup);
@@ -1383,7 +1672,17 @@ function makeBody(st: Stage, look: TownLook): Body {
   blob.rotation.x = -Math.PI / 2;
   blob.renderOrder = 1;
   st.scene.add(av.stand, blob);
-  return { av, look, scale: look.scale, hand: handGroup, held: new Map(), blob };
+  // The blocks that make the person (not what they hold, sit at or carry): hidden when they are drawn flat.
+  const skin: THREE.Object3D[] = [];
+  const keep = new Set<THREE.Object3D>([av.phone, av.seat, av.desk, handGroup, av.sign, av.coin]);
+  const walk = (o: THREE.Object3D): void => {
+    if (keep.has(o) || o.userData.keep) return;
+    // Only what shows by default: a part hidden by its own switch keeps that switch.
+    if ((o as THREE.Mesh).isMesh && o.visible) skin.push(o);
+    for (const c of o.children) walk(c);
+  };
+  walk(av.stand);
+  return { av, look, scale: look.scale, hand: handGroup, held: new Map(), blob, skin, card: null, face: { eyes: 'open', mouth: 'smile', extra: '' } };
 }
 
 function heldThing(st: Stage, kind: TownHeld, hi: string): THREE.Object3D {
@@ -1518,6 +1817,7 @@ function poseBody(st: Stage, b: Body, a: TownActor, t: number, hi: string): void
   av.root.position.y = p.y;
   av.root.rotation.set(p.pitch * D, 0, p.roll * D);
   av.torso.rotation.set(p.lean * D, p.twist * D, p.tilt * D);
+  if (a.headTo) p.hy = Math.max(-60, Math.min(60, p.hy + a.headTo));
   av.head.rotation.set(p.hp * D, p.hy * D, p.hr * D);
   av.head.scale.setScalar(k < 0.9 ? 1.14 : 1);
   av.lArm.rotation.set(-p.la * D, 0, p.lo * D);
@@ -1532,6 +1832,14 @@ function poseBody(st: Stage, b: Body, a: TownActor, t: number, hi: string): void
   const blinkAt = slot * 3.4 + 0.5 + hash(slot + seed) * 2.4;
   if (eyes === 'open' && Math.abs(t + seed - blinkAt) < 0.06) eyes = 'shut';
   if (a.talk > 0.12) mouth = a.talk > 0.55 ? 'wide' : 'open';
+  b.face = { eyes, mouth, extra };
+  // Flat people: shoulders and hips closer in (a cartoon body), the blocks hidden; the card is painted after the camera is set.
+  const flatNow = st.flat;
+  av.lArm.position.x = flatNow ? 0.3 : 0.6;
+  av.rArm.position.x = flatNow ? -0.3 : -0.6;
+  av.lLeg.position.x = flatNow ? 0.12 : 0.2;
+  av.rLeg.position.x = flatNow ? -0.12 : -0.2;
+  for (const m of b.skin) m.visible = !flatNow;
   const tex = faceTexture(eyes, mouth, extra);
   if (av.face.map !== tex) {
     av.face.map = tex;
@@ -1557,7 +1865,7 @@ function poseBody(st: Stage, b: Body, a: TownActor, t: number, hi: string): void
 }
 
 // ── Things that stand in the place ──────────────────────────────────────────
-function objectOf(st: Stage, kind: TownObject): { g: THREE.Group; text: THREE.MeshStandardMaterial | null; key: string; flame?: THREE.Object3D } {
+function objectOf(st: Stage, kind: TownObject): { g: THREE.Group; text: THREE.MeshStandardMaterial | null; key: string; flame?: THREE.Object3D; grow?: (n: number) => void } {
   const hit = st.objects.get(kind);
   if (hit) return hit;
   const { mat, box } = st.kit;
@@ -1566,6 +1874,7 @@ function objectOf(st: Stage, kind: TownObject): { g: THREE.Group; text: THREE.Me
   const stone = mat('#C9C2B2', 0.95);
   let text: THREE.MeshStandardMaterial | null = null;
   let flame: THREE.Object3D | undefined;
+  let grow: ((n: number) => void) | undefined;
   const face = (w: number, h: number, x: number, y: number, z: number): void => {
     text = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.85 });
     const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), text);
@@ -1645,6 +1954,77 @@ function objectOf(st: Stage, kind: TownObject): { g: THREE.Group; text: THREE.Me
     earth.position.set(0, 0.02, 0.5);
     earth.castShadow = true;
     g.add(earth, box(0.95, 1.25, 0.22, stone, 0, 0.7, -0.9, 0.06), box(1.15, 0.16, 0.5, stone, 0, 0.08, -0.9));
+  } else if (kind === 'chair') {
+    // A wooden armchair: seat, back, arms, legs.
+    const dark = mat('#6B4A2E', 0.85);
+    const cushion = mat('#B0453A', 0.9);
+    g.add(box(1.1, 0.14, 1, wood, 0, 0.62, 0), box(1, 0.16, 0.9, cushion, 0, 0.75, 0.02), box(1.1, 1.2, 0.14, wood, 0, 1.25, -0.46), box(0.9, 0.9, 0.08, cushion, 0, 1.25, -0.37));
+    for (const x of [-0.5, 0.5]) g.add(box(0.12, 0.12, 1, dark, x, 1.02, 0), box(0.1, 0.36, 0.1, dark, x, 0.86, 0.42));
+    for (const [x, z] of [[-0.48, -0.42], [0.48, -0.42], [-0.48, 0.42], [0.48, 0.42]]) g.add(box(0.12, 0.62, 0.12, dark, x, 0.31, z));
+    g.rotation.y = -0.35;
+  } else if (kind === 'pile') {
+    // A heap that grows: forty things (boxes, sacks, letters) stacked in a mound, more of them show as it grows.
+    const parts: THREE.Mesh[] = [];
+    const tones = ['#C9A274', '#B58A5A', '#E8DCC4', '#9A6B3F', '#D9C9A3', '#F4F1EA'];
+    for (let i = 0; i < 44; i++) {
+      const a = hash(i * 3.3) * Math.PI * 2;
+      const ring = Math.sqrt(hash(i * 1.7));
+      const layer = Math.floor(i / 9);
+      const r = (1.5 - layer * 0.28) * ring;
+      const kind = i % 3;
+      const geo = kind === 0 ? new THREE.BoxGeometry(0.5, 0.42, 0.5) : kind === 1 ? new THREE.SphereGeometry(0.3, 8, 6) : new THREE.BoxGeometry(0.46, 0.05, 0.32);
+      const m = new THREE.Mesh(geo, mat(tones[i % tones.length], 0.85));
+      m.position.set(Math.cos(a) * r, 0.2 + layer * 0.34 + (kind === 2 ? 0.1 : 0), Math.sin(a) * r * 0.8);
+      m.rotation.set((hash(i) - 0.5) * 0.5, hash(i * 7) * 3, (hash(i * 9) - 0.5) * 0.5);
+      if (kind === 1) m.scale.set(1, 0.75, 1);
+      m.castShadow = true;
+      g.add(m);
+      parts.push(m);
+    }
+    grow = (n) => {
+      const show = Math.round(Math.min(44, 8 + n * 12));
+      parts.forEach((m, i) => (m.visible = i < show));
+    };
+  } else if (kind === 'crack') {
+    // A crack in the ground: a jagged main line with branches, drawn from the middle out as it grows.
+    const dark = new THREE.MeshBasicMaterial({ color: '#120C08' });
+    const segs: Array<{ m: THREE.Mesh; at: number }> = [];
+    const line = (x0: number, z0: number, ang: number, n: number, w: number, at0: number, seed: number): void => {
+      let x = x0;
+      let z = z0;
+      for (let i = 0; i < n; i++) {
+        const len = 0.35 + hash(seed + i) * 0.35;
+        const a = ang + (hash(seed + i * 3) - 0.5) * 1.1;
+        const nx = x + Math.cos(a) * len;
+        const nz = z + Math.sin(a) * len * 0.8;
+        const m = new THREE.Mesh(new THREE.BoxGeometry(len * 1.08, 0.02, Math.max(0.03, w * (1 - i / (n + 2)))), dark);
+        m.position.set((x + nx) / 2, 0.035, (z + nz) / 2);
+        m.rotation.y = -Math.atan2(nz - z, nx - x);
+        g.add(m);
+        segs.push({ m, at: at0 + i / n });
+        if (i === 2 || i === 5) line(nx, nz, a + (i === 2 ? 0.9 : -0.9), Math.max(2, n - i - 2), w * 0.55, at0 + i / n, seed + 40 + i);
+        x = nx;
+        z = nz;
+      }
+    };
+    line(0, 0, 0, 9, 0.2, 0, 3);
+    line(0, 0, Math.PI, 9, 0.2, 0, 11);
+    grow = (n) => {
+      const reach = Math.min(1.6, 0.15 + n * 0.55);
+      for (const s of segs) s.m.visible = s.at <= reach;
+    };
+  } else if (kind === 'raft') {
+    // A small raft pulled up on the ground: logs, a plank across, a stub of mast.
+    const logs = mat('#8A5A3A', 0.9);
+    for (let i = 0; i < 6; i++) {
+      const log = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 3.4, 8), logs);
+      log.rotation.z = Math.PI / 2;
+      log.position.set(0, 0.26, -1.25 + i * 0.5);
+      log.castShadow = true;
+      g.add(log);
+    }
+    g.add(box(3, 0.1, 0.4, wood, 0, 0.55, -0.6), box(3, 0.1, 0.4, wood, 0, 0.55, 0.7), box(0.12, 2.2, 0.12, wood, 0.9, 1.6, 0));
+    g.rotation.y = 0.4;
   } else if (kind === 'boat') {
     const hull = mat('#3F6F9F', 0.6);
     g.add(box(1.5, 0.12, 3.4, hull, 0, 0.1, 0), box(0.12, 0.6, 3.4, hull, -0.72, 0.4, 0), box(0.12, 0.6, 3.4, hull, 0.72, 0.4, 0), box(1.5, 0.6, 0.12, hull, 0, 0.4, -1.66), box(1.5, 0.6, 0.12, hull, 0, 0.4, 1.66));
@@ -1666,7 +2046,7 @@ function objectOf(st: Stage, kind: TownObject): { g: THREE.Group; text: THREE.Me
   }
   g.visible = false;
   st.scene.add(g);
-  const o = { g, text, key: '', flame };
+  const o = { g, text, key: '', flame, grow };
   st.objects.set(kind, o);
   return o;
 }
@@ -1741,6 +2121,47 @@ export function townCrowdReach(n: number, form: TownForm): { back: number; r: nu
   return { back: -(lo + far) / 2, r: Math.max(side, (lo - far) / 2) + 0.6, side: side + 0.5 };
 }
 
+const FLAT_WARM = new THREE.Color('#FFD39A');
+const AIR_AT = new THREE.Vector3();
+const SKY_SHADE = new THREE.Color();
+const SKY_TMP = new THREE.Color();
+
+/** Per mood: shadows lift, highlight gain, saturation, contrast, vignette, glow. Blocks stay bright and toy-like by day;
+ *  night and rain get colder and moodier, with windows, lamps and eyes glowing. */
+const FINISH: Record<TownMood, { lift: V3; gain: V3; sat: number; contrast: number; vignette: number; bloom: number }> = {
+  day: { lift: [0.01, 0.012, 0.025], gain: [1.03, 1.01, 0.98], sat: 1.12, contrast: 1.07, vignette: 0.26, bloom: 0.12 },
+  sunset: { lift: [0.03, 0.012, 0.0], gain: [1.08, 0.98, 0.86], sat: 1.16, contrast: 1.07, vignette: 0.34, bloom: 0.12 },
+  night: { lift: [0.0, 0.012, 0.04], gain: [0.95, 1.0, 1.08], sat: 1.0, contrast: 1.1, vignette: 0.45, bloom: 0.4 },
+  rain: { lift: [0.01, 0.02, 0.035], gain: [0.95, 1.0, 1.04], sat: 0.86, contrast: 1.08, vignette: 0.4, bloom: 0.25 },
+  snow: { lift: [0.02, 0.025, 0.04], gain: [0.98, 1.0, 1.04], sat: 0.95, contrast: 1.05, vignette: 0.3, bloom: 0.15 },
+};
+
+function finish(st: Stage, f: TownFrame, night: boolean, indoor: boolean): void {
+  const look = FINISH[f.mood] ?? FINISH.day;
+  // Background blur only where a real camera would have it: a near subject (mid, close, over, face).
+  const dist = Math.hypot(f.cam.pos[0] - f.cam.at[0], f.cam.pos[1] - f.cam.at[1], f.cam.pos[2] - f.cam.at[2]);
+  st.bokeh.enabled = !st.fast && !!f.dof && dist < 9;
+  if (st.bokeh.enabled) {
+    const u = st.bokeh.uniforms as Record<string, { value: number }>;
+    u.focus.value = dist;
+    u.aperture.value = dist < 4.5 ? 0.0012 : 0.0007;
+    u.maxblur.value = dist < 4.5 ? 0.012 : 0.008;
+  }
+  st.bloom.strength = indoor && !night ? Math.min(look.bloom, 0.12) : look.bloom;
+  const u = st.grade.uniforms as Record<string, { value: unknown }>;
+  (u.uLift.value as THREE.Vector3).set(...look.lift);
+  (u.uGain.value as THREE.Vector3).set(...look.gain);
+  // The 2.5D finish: a deeper vignette that pulls the eye to the people, a touch more contrast, colour and glow.
+  u.uSat.value = st.flat ? look.sat * 1.05 : look.sat;
+  u.uContrast.value = st.flat ? look.contrast * 1.05 : look.contrast;
+  u.uVignette.value = st.flat ? Math.min(0.62, look.vignette + 0.18) : look.vignette;
+  if (st.flat) st.bloom.strength += 0.05;
+  u.uGrain.value = st.fast ? 0.012 : 0.022;
+  u.uTime.value = f.t;
+  u.uMono.value = 0;
+  u.uRed.value = 0;
+}
+
 export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
   const fast = perfNow().fast3d;
   if (stage && stage.fast !== fast) {
@@ -1749,24 +2170,38 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
     stage = null;
   }
   const st = (stage ??= build(fast));
+  st.flat = !!f.flat;
   const indoor = townIndoor(f.place);
   const spot = TOWN_SPOT[f.place];
   const night = f.mood === 'night';
   // A place beyond the town: its own world (built the first time), its own light.
-  const env = WORLD_ENV[f.place] ?? {};
-  const maker = WORLDS[f.place];
+  // A story's own world: built from its description, one build per description and place.
+  const made = isMadeSlot(f.place) && f.made?.places[f.place] ? f.made : null;
+  const env = made ? madeEnv(made) : (WORLD_ENV[f.place] ?? {});
+  const maker = made ? (k: WorldKit, x: number): World => buildMade(k, x, made, f.place as MadeSlot) : WORLDS[f.place];
+  const worldKey = made ? `${f.place}|${made.key}` : f.place;
   let world: World | null = null;
   if (maker) {
-    world = st.worlds.get(f.place) ?? null;
+    world = st.worlds.get(worldKey) ?? null;
     if (!world) {
       world = maker(st.wkit, spot.x);
-      st.worlds.set(f.place, world);
+      st.worlds.set(worldKey, world);
       st.scene.add(world.g);
+      // Keep the last few made worlds only: each story has its own.
+      const old = [...st.worlds.keys()].filter((key) => key.includes('|') && key !== worldKey);
+      for (const key of old.slice(0, Math.max(0, old.length - 8))) {
+        const w = st.worlds.get(key)!;
+        st.scene.remove(w.g);
+        w.g.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
+        st.worlds.delete(key);
+      }
     }
   }
-  for (const [id, w] of st.worlds) w.g.visible = id === f.place;
+  for (const [id, w] of st.worlds) w.g.visible = id === worldKey;
   world?.tick?.(f.t);
-  const M = worldMood(f.place, f.mood, MOODS[f.mood] ?? MOODS.day);
+  st.events.update(indoor ? [] : (f.events ?? []), world, f.t);
+  const M0 = MOODS[f.mood] ?? MOODS.day;
+  const M = made ? { ...M0, ...(env.mood?.(f.mood, M0) ?? {}) } : worldMood(f.place, f.mood, M0);
   const room = ROOM_LIGHT[f.place];
 
   // Sky and light.
@@ -1800,14 +2235,44 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
   st.hemi.intensity = indoor ? (night ? 0.55 : 0.95) * (room?.dim ?? 1) : M.hemi;
   st.fill.color.set(M.fillColor);
   st.fill.intensity = M.fill;
+  // The 2.5D look (the user, 2026-12-12: "vignette and a little lighting to really make the vids pop"): a warmer,
+  // stronger sun and a softer fill, so the world has light and shade behind the flat people.
+  if (st.flat) {
+    st.sun.intensity *= indoor ? 1.1 : 1.18;
+    if (!night) st.sun.color.lerp(FLAT_WARM, 0.22);
+    st.hemi.intensity *= 0.82;
+  }
   st.fill.position.set(f.cam.pos[0], f.cam.pos[1] + 1.5, f.cam.pos[2]);
   st.fill.target.position.set(f.cam.at[0], f.cam.at[1], f.cam.at[2]);
   st.cloudMat.color.set(M.cloud);
   st.clouds.position.set(f.cam.at[0], 0, f.cam.at[2]);
   for (const c of st.clouds.children) c.position.x = ((((c.userData.x0 as number) + f.t * 0.6 + 120) % 240) + 240) % 240 - 120;
-  st.clouds.visible = !env.noClouds;
-  st.stars.visible = (night && !env.noClouds) || !!env.stars;
-  st.moon.visible = night && !env.noClouds;
+  st.clouds.visible = false;
+  st.stars.visible = false;
+  st.moon.visible = false;
+  // The shared sky: the hour's clouds, sun and stars over the mood's colours (a world's own colours included). The sun
+  // in the sky is placed for the picture (in front, low at sunset), the light that casts shadows stays where it was.
+  const SL = SKY_LOOKS[f.mood === 'sunset' || f.mood === 'night' || f.mood === 'rain' || f.mood === 'snow' ? f.mood : 'day'];
+  const starsAlways = !!env.stars;
+  st.skyKit.set(
+    {
+      top: M.top,
+      mid: M.mid,
+      low: M.low,
+      sunDir: SL.sunDir,
+      sun: M.sun,
+      cover: SL.cover,
+      cloudLit: M.cloud,
+      cloudShade: SKY_SHADE.set(M.cloud).lerp(SKY_TMP.set(M.mid), 0.4).multiplyScalar(night ? 0.7 : 0.9).getStyle(),
+      night: night || starsAlways ? 1 : 0,
+      disc: starsAlways ? 0 : SL.disc,
+      wind: SL.wind,
+    },
+    f.t,
+  );
+  st.skyKit.parts({ clouds: !env.noClouds, stars: !env.noClouds || starsAlways });
+  // Every water surface in the scene (seas, made seas) reflects this sky.
+  setWaterFrame(f.t, { skyTop: M.mid, skyLow: M.low, sunDir: SL.sunDir, sun: M.sun, dim: night ? 0.3 : f.mood === 'rain' ? 0.55 : 1 });
   st.dome.position.set(f.cam.pos[0], 0, f.cam.pos[2]);
   st.stars.position.copy(st.dome.position);
   st.moon.position.set(f.cam.pos[0] + 70, 150, f.cam.pos[2] - 300);
@@ -1843,7 +2308,25 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
       if (white) m.color.lerp(SNOW_WHITE, 0.86);
     }
   }
-  st.rain.visible = !indoor && (env.bubbles || ((f.mood === 'rain' || snowing) && !env.noWeather));
+  // What floats in the air (kit/air.ts): rain and snow, motes in low sun, fireflies at night in the green places,
+  // pollen by day there, mist; bubbles stay the old ones under the sea.
+  const pl = String(f.place);
+  const placeKind = indoor ? 'room' : /^(park|hill|farm|graveyard|road)$/.test(pl) ? 'nature' : /^(woods)$/.test(pl) ? 'forest' : /^(desert)$/.test(pl) ? 'desert' : /^(shore|island)$/.test(pl) ? 'sea' : /^(cave|basement)$/.test(pl) ? 'cave' : /^(trench)$/.test(pl) ? 'ruin' : 'town';
+  const wantAir = env.bubbles ? [] : airFor({ light: f.mood, place: placeKind as 'town' }).filter((k) => !(env.noWeather && (k === 'rain' || k === 'snow')));
+  for (const [kind, a] of st.air) a.mesh.visible = wantAir.includes(kind);
+  for (const kind of wantAir) {
+    let a = st.air.get(kind);
+    if (!a) {
+      a = makeAir(kind, { scale: 3.2 });
+      st.air.set(kind, a);
+      st.scene.add(a.mesh);
+    }
+    a.mesh.visible = true;
+    a.update(f.t, AIR_AT.set(f.cam.at[0], 0, f.cam.at[2]));
+    if (kind === 'mist') a.tune({ color: M.fog, color2: M.low });
+  }
+  setWind(f.t, f.mood === 'rain' ? 2.2 : 1);
+  st.rain.visible = !indoor && !!env.bubbles;
   if (st.rain.visible && env.bubbles) {
     // Under the sea: bubbles going up, far fewer than drops.
     const pos = st.rain.geometry.attributes.position as THREE.BufferAttribute;
@@ -1868,6 +2351,29 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
     pos.needsUpdate = true;
   }
 
+  // Paper planes: each glides down in a slow curve around the camera's subject, nose first, rocking.
+  st.planes.visible = !!f.planes && !indoor;
+  if (st.planes.visible) {
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const e = new THREE.Euler();
+    const one = new THREE.Vector3(2.2, 2.2, 2.2);
+    const at = new THREE.Vector3();
+    for (let i = 0; i < 160; i++) {
+      const fall = 1.1 + hash(i + 41) * 0.9;
+      const span = 26;
+      const y = span - ((f.t * fall + hash(i + 7) * span) % span) - 2;
+      const a = hash(i) * Math.PI * 2 + f.t * (0.25 + hash(i + 3) * 0.3) * (i % 2 ? 1 : -1);
+      const r = 2 + hash(i + 11) * 16;
+      at.set(f.cam.at[0] + Math.cos(a) * r, f.cam.at[1] + y, f.cam.at[2] + Math.sin(a) * r * 0.8);
+      e.set(-0.35 + Math.sin(f.t * 2 + i) * 0.15, -a + (i % 2 ? 0 : Math.PI), Math.sin(f.t * 1.7 + i * 1.3) * 0.4);
+      q.setFromEuler(e);
+      m.compose(at, q, one);
+      st.planes.setMatrixAt(i, m);
+    }
+    st.planes.instanceMatrix.needsUpdate = true;
+  }
+
   // People.
   const used = new Set<Body>();
   const bodyOf = (a: TownActor): Body => {
@@ -1884,12 +2390,33 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
     if (!lit.at && (a.held === 'lantern' || a.held === 'candle' || a.held === 'torch')) lit.at = b.hand.getWorldPosition(new THREE.Vector3());
     return b;
   });
+  // The ropes people hang on: from where it is tied to the hand.
+  let ropes = 0;
+  f.actors.forEach((a, i) => {
+    if (!a.rope) return;
+    const top = new THREE.Vector3(...a.rope);
+    const hand = cast[i].hand.getWorldPosition(new THREE.Vector3());
+    hangRope(st, ropes++, top, hand);
+  });
+  for (let i = ropes; i < st.hangRopes.length; i++) st.hangRopes[i].visible = false;
   if (f.crowd) {
     const c = f.crowd;
     const tight = indoor || f.place === 'home';
     const n = Math.min(tight ? 24 : TOWN_CROWD_MAX, c.n);
     const form = tight ? 'fan' : (c.form ?? 'fan');
-    const per = n > 24 ? 10 : 7;
+    // Standing: rows fanned out behind the middle of the shot, each row holding only as many as fit side by side.
+    const slots: Array<{ row: number; i: number; of: number }> = [];
+    for (let row = 0, left = n; left > 0; row++) {
+      const fit = Math.max(4, Math.floor((2.3 * (3.3 + row * 1.45)) / 1.25) + 1);
+      const take = Math.min(fit, left);
+      for (let i = 0; i < take; i++) slots.push({ row, i, of: take });
+      left -= take;
+    }
+    // On the move (walking, running): a pack in staggered lanes behind the leads, all going the same way together.
+    const pace = c.move === 'run' ? 3.9 : c.move === 'walk' ? 1.7 : 0;
+    const away = c.turn === 'back';
+    const dir = c.turn === 'left' ? -1 : 1;
+    const lanes = Math.min(5, Math.max(1, Math.ceil(n / 6)));
     while (st.crowd.length < n) {
       const k = st.crowd.length;
       st.crowd.push(makeBody(st, townLook(hash(k * 5 + 2) < 0.22 ? 'kid' : '', townAutoLook(`crowd${k}`, 'town'))));
@@ -1897,21 +2424,36 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
     for (let k = 0; k < n; k++) {
       const b = st.crowd[k];
       used.add(b);
-      // Rows fanned out behind the middle of the shot, everyone turned towards it.
-      const row = Math.floor(k / per);
-      const inRow = Math.min(per, n - row * per);
-      const ang = (((k % per) + 0.5) / inRow - 0.5) * ((per > 7 ? 2.2 : 1.9) + row * 0.12) + (hash(k + c.seed) - 0.5) * 0.12;
-      const rad = 3.3 + row * 1.35 + hash(k * 3 + c.seed) * 0.4;
+      const { row, i, of } = slots[k];
+      const rad = 3.3 + row * 1.45 + hash(k * 3 + c.seed) * 0.25;
+      const ang = (i - (of - 1) / 2) * (1.25 / rad) + (row % 2 ? 0.6 / rad : 0) + (hash(k + c.seed) - 0.5) * 0.06;
       let x = c.x + Math.sin(ang) * rad;
       let z = c.z - Math.cos(ang) * rad * 0.8 - 0.3;
       let yaw = NaN;
-      if (form !== 'fan') {
+      if (pace && !tight && (form === 'fan' || form === 'rows')) {
+        const lane = k % lanes;
+        const at = Math.floor(k / lanes);
+        const per = Math.ceil(n / lanes);
+        const along = (at - (per - 1) / 2) * 1.7 + (lane % 2 ? 0.85 : 0) + (hash(k + c.seed) - 0.5) * 0.3;
+        const go = pace * ((c.local ?? 0) - 2);
+        if (away) {
+          x = c.x + (lane - (lanes - 1) / 2) * 1.5 + (hash(k * 3 + c.seed) - 0.5) * 0.2;
+          z = c.z - 1.8 - along - per * 0.4 - go;
+          yaw = 180;
+        } else {
+          x = c.x + dir * (along + go);
+          z = c.z - 1.8 - lane * 1.5 + (hash(k * 3 + c.seed) - 0.5) * 0.2;
+          yaw = dir * 72;
+        }
+      } else if (form !== 'fan') {
         const p = townCrowdSpot(form, n, k);
         x = c.x + p.x + (hash(k + c.seed) - 0.5) * 0.14;
         z = c.z + p.z + (hash(k * 3 + c.seed) - 0.5) * 0.14;
         yaw = p.yaw;
       }
       let lift = 0;
+      // Carried up by their balloons, each at their own pace.
+      if (c.move === 'float') lift = Math.min(40, 0.3 + hash(k * 5 + c.seed) * 3 + (c.local ?? 0) * (0.45 + hash(k + c.seed) * 0.4));
       if (c.move === 'climb' && c.climb) {
         // On the wall, spread along it, each as high as they have got.
         const cols = Math.min(n, 20);
@@ -1932,7 +2474,8 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
         x = c.x + (k % 2 ? 1 : -1) * (2.1 + (col % 4) * (indoor ? 0.98 : 1.2) + hash(k + c.seed) * 0.25);
         z = c.z - 0.9 + Math.floor(col / 4) * 1.3 + (hash(k * 3 + c.seed) - 0.5) * 0.5;
       }
-      poseBody(st, b, { id: `crowd${k}`, look: b.look, move: c.move, local: f.t + hash(k) * 4, from: null, fromLocal: 0, blend: 1, talk: 0, x, z, y: lift, yaw: (c.move === 'climb' && c.climb) || c.move === 'pull' ? yaw : (Number.isNaN(yaw) ? (Math.atan2(c.x - x, c.z + 0.6 - z) * 180) / Math.PI : yaw) - (c.move === 'lookback' ? 105 : 0) + (c.turn === 'back' ? 180 : c.turn === 'left' ? 90 : c.turn === 'right' ? -90 : 0), face: c.face, held: c.held }, f.t + k * 0.7, hi);
+      const packed = pace > 0 && !tight && (form === 'fan' || form === 'rows') && !(c.move === 'climb' && c.climb);
+      poseBody(st, b, { id: `crowd${k}`, look: b.look, move: c.move, local: f.t + hash(k) * 4, from: null, fromLocal: 0, blend: 1, talk: 0, x, z, y: lift, yaw: (c.move === 'climb' && c.climb) || c.move === 'pull' || packed ? yaw : (Number.isNaN(yaw) ? (Math.atan2(c.x - x, c.z + 0.6 - z) * 180) / Math.PI : yaw) - (c.move === 'lookback' ? 105 : 0) + (c.turn === 'back' ? 180 : c.turn === 'left' ? 90 : c.turn === 'right' ? -90 : 0), face: c.face, held: c.held }, f.t + k * 0.7, hi);
     }
   }
   // The people who belong to the place, when the town itself is not in the shot.
@@ -1968,6 +2511,7 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
     const o = objectOf(st, ob.kind);
     o.g.visible = true;
     o.g.position.set(ob.x, 0, ob.z);
+    if (o.grow) o.grow(ob.grow ?? 0);
     const spec = OBJECT_TEXT[ob.kind];
     if (o.text && spec && o.key !== ob.text) {
       o.text.map?.dispose();
@@ -1992,7 +2536,30 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
   cam.rotateZ(f.cam.roll * D);
   cam.setViewOffset(RW, RH, 0, (0.5 - f.cam.fy) * RH, RW, RH);
   cam.updateProjectionMatrix();
-  st.renderer.render(st.scene, cam);
+  cam.updateMatrixWorld(true);
+  // Flat people: each painted on its card, facing this camera, at a resolution that fits its size on screen.
+  const tint = flatTint(f.mood, indoor);
+  const cardLight = flatLight(f.mood, indoor, new THREE.Vector3().subVectors(st.sun.position, st.sun.target.position));
+  const half = Math.tan((cam.fov * D) / 2);
+  for (const b of [...st.bodies.values(), ...st.crowd]) {
+    const show = st.flat && used.has(b) && b.av.stand.visible;
+    if (!show) {
+      if (b.card) b.card.mesh.visible = false;
+      if (!st.flat && b.card) {
+        dropCard(st.scene, b.card);
+        b.card = null;
+      }
+      continue;
+    }
+    b.av.stand.getWorldPosition(tmp);
+    const dist = Math.max(0.3, tmp.distanceTo(cam.position));
+    const pxTall = (3.6 * b.scale * RH) / (2 * dist * half);
+    b.card = cardFor(st.scene, b.card, pxTall);
+    b.card.mesh.visible = true;
+    paintFlat(b.card, b.av, b.look, b.face, cam, tint, f.t, b.look.look.shirt.length + b.scale, cardLight);
+  }
+  finish(st, f, night, indoor);
+  st.composer.render();
 
   const headAt = (mid: THREE.Object3D, top: THREE.Object3D | null, size: number): TownHead => {
     mid.getWorldPosition(tmp);

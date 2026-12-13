@@ -1,3 +1,4 @@
+import { loc } from '../i18n';
 import { useState } from 'react';
 import { BadgeDollarSign, ExternalLink, FolderOpen, ImagePlus, Trash2 } from 'lucide-react';
 import type { Campaign, IgAccount, Site, Submission, SubmissionStatus } from '@shared/types';
@@ -188,7 +189,7 @@ function Submissions({ list, campaigns, accounts }: { list: Submission[]; campai
             <div className="min-w-0 flex-1">
               <div className="truncate text-white">{c?.title ?? 'Removed campaign'}</div>
               <div className="truncate text-xs text-krypt-muted">
-                {SITE_LABEL[s.site]} · {accounts.find((a) => a.id === s.accountId)?.handle ?? ''} · posted {new Date(s.postedAt).toLocaleString()}
+                {SITE_LABEL[s.site]} · {accounts.find((a) => a.id === s.accountId)?.handle ?? ''} · posted {new Date(s.postedAt).toLocaleString(loc())}
                 {late !== null ? ` · ${late} min left to submit` : ''}
                 {s.note ? ` · ${s.note}` : ''}
               </div>

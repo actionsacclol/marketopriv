@@ -397,3 +397,67 @@ html.perf-flat .animate-pulse,
 html.perf-flat .animate-ping {
   animation: none;
 }
+
+/* Krypt Boost Mode button (src/components/BoostButton.tsx): glowing and farming when on, grey and sad when off. */
+.boost-on {
+  background: linear-gradient(120deg, #7c3aed, #a855f7 45%, #c026d3);
+  background-size: 200% 200%;
+  animation: boost-shift 6s ease-in-out infinite, boost-glow 2.4s ease-in-out infinite;
+  box-shadow: 0 0 18px rgba(168, 85, 247, 0.55), 0 0 42px rgba(168, 85, 247, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+.boost-on:hover { filter: brightness(1.08); }
+.boost-off {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  filter: grayscale(1);
+}
+.boost-off:hover { background: rgba(255, 255, 255, 0.07); }
+@keyframes boost-shift { 0%, 100% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } }
+@keyframes boost-glow {
+  0%, 100% { box-shadow: 0 0 16px rgba(168, 85, 247, 0.5), 0 0 36px rgba(168, 85, 247, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.25); }
+  50% { box-shadow: 0 0 26px rgba(192, 38, 211, 0.75), 0 0 60px rgba(168, 85, 247, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.3); }
+}
+.boost-sprout { animation: boost-sway 1.6s ease-in-out infinite; transform-origin: 50% 100%; }
+@keyframes boost-sway { 0%, 100% { transform: rotate(-8deg) scale(1); } 50% { transform: rotate(8deg) scale(1.12); } }
+.boost-sparks i {
+  position: absolute;
+  bottom: -6px;
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.9);
+  animation: boost-rise 2.8s linear infinite;
+  opacity: 0;
+}
+.boost-sparks i:nth-child(1) { left: 12%; animation-delay: 0s; }
+.boost-sparks i:nth-child(2) { left: 32%; animation-delay: 0.7s; }
+.boost-sparks i:nth-child(3) { left: 55%; animation-delay: 1.4s; }
+.boost-sparks i:nth-child(4) { left: 74%; animation-delay: 2.1s; }
+.boost-sparks i:nth-child(5) { left: 90%; animation-delay: 1s; }
+@keyframes boost-rise {
+  0% { transform: translateY(0) scale(0.6); opacity: 0; }
+  15% { opacity: 1; }
+  100% { transform: translateY(-64px) scale(1); opacity: 0; }
+}
+.boost-dots::after { content: ''; animation: boost-dots 1.5s steps(4, end) infinite; }
+@keyframes boost-dots { 0% { content: ''; } 25% { content: '.'; } 50% { content: '..'; } 75% { content: '...'; } }
+@media (prefers-reduced-motion: reduce) {
+  .boost-on, .boost-sprout, .boost-sparks i, .boost-dots::after { animation: none; }
+}
+
+/* Krypt Boost goodbye (src/components/BoostGoodbye.tsx): Kip getting sadder. */
+.kip-sad { animation: kip-bob 3.2s ease-in-out infinite; }
+@keyframes kip-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(4px); } }
+.kip-shiver { animation: kip-shiver 0.35s linear infinite; }
+@keyframes kip-shiver { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-1.5px); } 75% { transform: translateX(1.5px); } }
+.kip-tear { transform-box: fill-box; transform-origin: top; animation: kip-tear 1.4s ease-in infinite; }
+.kip-tear-2 { animation-delay: 0.6s; }
+@keyframes kip-tear { 0% { transform: scaleY(0.1); opacity: 0; } 30% { opacity: 1; } 100% { transform: scaleY(1); opacity: 0.2; } }
+.kip-flicker { animation: kip-flicker 5s steps(1, end) infinite; }
+@keyframes kip-flicker { 0%, 100% { opacity: 1; } 62% { opacity: 0.35; } 64% { opacity: 1; } 66% { opacity: 0.5; } 68% { opacity: 1; } }
+.kip-puddle { transform-box: fill-box; transform-origin: center; animation: kip-puddle 4s ease-in-out infinite; }
+@keyframes kip-puddle { 0%, 100% { transform: scaleX(0.9); } 50% { transform: scaleX(1.08); } }
+@media (prefers-reduced-motion: reduce) {
+  .kip-sad, .kip-shiver, .kip-tear, .kip-flicker, .kip-puddle { animation: none; }
+}

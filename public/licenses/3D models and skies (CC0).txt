@@ -1,0 +1,76 @@
+3D models and skies used by the 3D scene style (public/models)
+
+All of these are released under CC0 1.0 Universal (public domain dedication):
+https://creativecommons.org/publicdomain/zero/1.0/
+
+They were repacked for Krypt Marketo (textures converted to WebP, at most 1024 px; animations merged).
+Credit is not required by the licence; it is given here with thanks.
+
+People (models/people)
+- Universal Base Characters, by Quaternius (quaternius.com)
+- Universal Animation Library and Universal Animation Library 2, by Quaternius
+- Modular Character Outfits - Fantasy, by Quaternius
+
+Kits (models/kits)
+- Medieval Village MegaKit, by Quaternius
+- Stylized Nature MegaKit, by Quaternius
+- Fantasy Props MegaKit, by Quaternius
+
+Skies (models/skies), by Poly Haven (polyhaven.com)
+- day: Kloofendal 48d Partly Cloudy (Pure Sky), by Greg Zaal
+- dawn: Qwantani Dawn (Pure Sky), by Greg Zaal and Jarod Guest
+- sunset: Qwantani Sunset (Pure Sky), by Greg Zaal and Jarod Guest
+- night: Qwantani Night (Pure Sky), by Greg Zaal and Jarod Guest
+- overcast: Kloofendal Overcast (Pure Sky), by Greg Zaal
+
+Surfaces of the town style (models/textures/town), by Poly Haven (polyhaven.com), resized and recoloured
+- siding: Weathered Plank Siding
+- brick: Brick Wall 02
+- shingle: Grey Roof Tiles
+- asphalt: Asphalt 02
+- grass: Leafy Grass
+- cobble: Cobblestone Floor 01
+- planks: Plank Flooring 02
+- concrete: Concrete Floor 02
+- tile: Floor Tiles 06
+- bark: Bark Brown 02
+- sand: Coast Sand 01
+- rock: Rock Face 03
+- dirt: Dirt
+- stone: Stone Wall
+
+Shared surfaces of every 3D style (models/textures/kit), by Poly Haven (polyhaven.com), resized and recoloured
+- wood: Fine Grained Wood
+- oak: Oak Wood Planks
+- darkwood: Dark Wood
+- oldwood: Wood Planks Grey
+- painted: Distressed Painted Planks
+- plywood: Plywood
+- metal: Metal Plate
+- rust: Rusty Metal 02
+- corrugated: Corrugated Iron
+- grate: Metal Grate Rusty
+- marble: Marble 01
+- granite: Granite Tile
+- sandstone: Sandstone Blocks 08
+- mossy: Mossy Stone Wall
+- plaster: White Plaster Rough 01
+- stucco: Painted Plaster Wall
+- clayroof: Clay Roof Tiles
+- thatch: Thatch Roof Angled
+- forest: Forest Ground 04
+- mud: Brown Mud 02
+- cracked: Mud Cracked Dry 03
+- snow: Snow 02
+- gravel: Gravel Floor
+- pebbles: Clean Pebbles
+- rockground: Rock Ground
+- woodchips: Wood Chips
+- denim: Denim Fabric
+- fabric: Fabric Pattern 05
+- velvet: Velour Velvet
+- leather: Brown Leather
+- carpet: Dirty Carpet
+- terrazzo: Terrazzo Tiles
+- checker: Checkered Pavement Tiles
+- rubber: Rubber Tiles

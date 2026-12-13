@@ -7,7 +7,7 @@ import * as shorts from './shortsPost';
 import type { AutoClipStatus, ClipListing, IgAccount, Reel } from '../shared/types';
 import { clipKey, sameMoment, spanOf } from '../shared/clipping';
 import { localDate } from '../shared/warmup';
-import { AUTO_CLIPS_GAP_MIN, captionFor, captionsIn, cleanAutoClips, coverWords, framingFor, hookFor, lookFor, rankClips, soften, seedOf, skipReason, spanFor, type FaceBox } from '../shared/autoClips';
+import { AUTO_CLIPS_GAP_MIN, captionFor, captionsIn, clipSeed, cleanAutoClips, coverWords, framingFor, hookFor, lookFor, rankClips, soften, seedOf, spanFor, speechSkipReason, spreadClips, type FaceBox } from '../shared/autoClips';
 
 // Stream clips with no AI connected (Setup > No AI clips). For each account that has streamers set on the Styles
 // page, the hub makes the day's clip reels itself: it reads the streamers' top clips, takes the most-viewed one no
@@ -51,6 +51,25 @@ const accounts = (): IgAccount[] => store.get().igAccounts.filter((a) => a.statu
 
 const madeFor = (a: IgAccount): Reel[] => store.get().reels.filter((r) => r.autoFor === a.handle);
 
+/** Made but never rendered (a render that failed or ran into another one): tried again before a new clip is made. */
+const unrendered = (a: IgAccount): Reel | undefined => madeFor(a).find((r) => !r.renderPath && r.status === 'draft' && !!r.fields.video);
+
+/** Clips passed over or that failed to save (clip key -> when): not downloaded again for 3 days (release audit). */
+const passed = new Map<string, number>();
+const PASS_DAYS = 3;
+const passOver = (url: string): void => {
+  passed.set(clipKey(url) ?? url, Date.now());
+  for (const [k, at] of passed) if (Date.now() - at > PASS_DAYS * 86_400_000) passed.delete(k);
+};
+const wasPassed = (url: string): boolean => {
+  const at = passed.get(clipKey(url) ?? url);
+  return !!at && Date.now() - at < PASS_DAYS * 86_400_000;
+};
+
+/** After a make that failed: no new try for this long (it was tried again every 10 minutes). */
+const MAKE_RETRY_MIN = 60;
+let lastMakeFail = 0;
+
 /** The account that is owed a clip now (fewest made today first), or null. */
 function owed(): IgAccount | null {
   const s = settings();
@@ -58,7 +77,8 @@ function owed(): IgAccount | null {
   const now = Date.now();
   const list = accounts()
     .map((a) => {
-      const mine = madeFor(a);
+      // A clip counts once it rendered (or while it is new and may still render): a lost render does not use up the day.
+      const mine = madeFor(a).filter((r) => !!r.renderPath || Date.now() - (Date.parse(r.createdAt) || 0) < 30 * 60_000);
       return { a, today: mine.filter((r) => localDate(r.createdAt) === today).length, last: Math.max(0, ...mine.map((r) => Date.parse(r.createdAt) || 0)) };
     })
     .filter((x) => x.today < s.perDay && now - x.last >= AUTO_CLIPS_GAP_MIN * 60_000)
@@ -70,8 +90,43 @@ async function tick(): Promise<void> {
   if (!deps || working || !settings().on || deps.busy()) return;
   // A finished clip that can go up now goes first; otherwise the next clip is made.
   if (settings().shorts && Date.now() - lastPostFail > POST_RETRY_MIN * 60_000 && nextToPost()) return void (await postNext().catch(() => {}));
+  if (Date.now() - lastMakeFail < MAKE_RETRY_MIN * 60_000) return;
+  // A clip whose render failed goes first.
+  const stuck = accounts().map((x) => ({ a: x, r: unrendered(x) })).find((x) => x.r);
+  if (stuck?.r) {
+    await renderAgain(stuck.a, stuck.r).catch(() => {
+      lastMakeFail = Date.now();
+    });
+    return;
+  }
   const a = owed();
-  if (a) await make(a.handle).catch(() => {});
+  if (a)
+    await make(a.handle).catch(() => {
+      lastMakeFail = Date.now();
+    });
+}
+
+/** Render (and draw the cover of) a clip reel the hub made whose render failed before. */
+async function renderAgain(a: IgAccount, r: Reel): Promise<void> {
+  const d = deps!;
+  working = true;
+  try {
+    say(`Rendering "${r.title}" again`);
+    const rendered = await d.run('render_reel', { id: r.id }, (f) => say(`Rendering "${r.title}" (${Math.round(f * 100)}%)`));
+    if (!rendered.ok) {
+      d.log('warn', `[no-AI clips] "${r.title}" still did not render: ${rendered.text.slice(0, 160)}`);
+      say(`"${r.title}" did not render; the hub tries again later.`, false);
+      throw new Error(rendered.text);
+    }
+    const seed = clipSeed(a.id, clipKey(String(r.fields.source ?? '')) ?? r.id);
+    const look = lookFor(seed);
+    const cover = await d.run('render_cover', { id: r.id, text: coverWords(r.title.replace(/^[^:]*:\s*/, ''), r.title.split(':')[0] ?? '', seed), place: look.coverPlace, color: look.coverColor });
+    if (!cover.ok) d.log('warn', `[no-AI clips] no cover for "${r.title}": ${cover.text.slice(0, 160)}`);
+    d.log('info', `[no-AI clips] "${r.title}" rendered on a second try for ${a.handle}.`);
+    say(`Rendered "${r.title}" for ${a.handle}.`, false);
+  } finally {
+    working = false;
+  }
 }
 
 // ── Posting them as YouTube Shorts ───────────────────────────────────────────
@@ -181,11 +236,12 @@ export async function make(handle?: string): Promise<string> {
     const usedList = clips.usedClips();
     const usedKeys = new Set(usedList.map((u) => u.key));
     const isUsed = (c: ClipListing): boolean => {
-      if (usedKeys.has(clipKey(c.url) ?? '')) return true;
+      if (usedKeys.has(clipKey(c.url) ?? '') || wasPassed(c.url)) return true;
       const span = c.moment ? spanOf(c.moment, 0, c.seconds ?? 30) : null;
       return !!span && usedList.some((u) => u.span && sameMoment(span, u.span));
     };
-    const ranked = rankClips(all, isUsed);
+    // In this account's own order, so installs clipping the same streamer do not all make the same Short.
+    const ranked = spreadClips(rankClips(all, isUsed), a.id);
     if (!ranked.length) {
       const why = failed.length ? `the clips pages could not be read (${failed.join('; ').slice(0, 200)})` : all.length ? 'every top clip is already used or left out' : 'the streamers have no clips in that range';
       throw new Error(`No clip to make for ${a.handle}: ${why}.`);
@@ -193,19 +249,22 @@ export async function make(handle?: string): Promise<string> {
     // The first few, best first: a clip that turns out to be a moment already used (by what is said) is passed over.
     let lastWhy = '';
     for (const c of ranked.slice(0, 4)) {
+      if (wasPassed(c.url)) continue;
       if (d.busy()) throw new Error('An AI run started: the hub makes its clip after it.');
       say(`Saving "${c.title || 'clip'}" by ${c.channel}`);
       const got = await d.run('auto_clip', { url: c.url }, (f, m) => say(`${m} (${c.channel})`));
       if (!got.ok) {
         lastWhy = got.text.slice(0, 200);
         d.log('warn', `[no-AI clips] ${c.url} could not be saved: ${lastWhy}`);
+        passOver(c.url);
         continue;
       }
       const s = JSON.parse(got.text) as Saved;
-      const stop = s.repeats.length ? `the same moment as ${s.repeats[0]}` : skipReason(s.captions);
+      const stop = s.repeats.length ? `the same moment as ${s.repeats[0]}` : speechSkipReason(s.captions);
       if (stop || s.site === 'youtube') {
         lastWhy = stop ?? 'not a stream clip';
         d.log('info', `[no-AI clips] passed over ${c.url}: ${lastWhy}`);
+        passOver(c.url);
         removeFile(s.path);
         continue;
       }
@@ -225,11 +284,12 @@ export async function make(handle?: string): Promise<string> {
 
 async function build(a: IgAccount, c: ClipListing, s: Saved): Promise<string> {
   const d = deps!;
-  const seed = seedOf(clipKey(s.url) ?? s.url);
+  const seed = clipSeed(a.id, clipKey(s.url) ?? s.url);
   const look = lookFor(seed);
   const title = s.title || c.title;
   const framing = framingFor(s.face, s.size);
-  const span = spanFor(s.seconds, s.captions);
+  const span = spanFor(s.seconds, s.captions, seed);
+  const lines = captionsIn(s.captions, span.start, span.seconds);
   const site = s.site === 'kick' ? 'kick' : 'twitch';
   const post = captionFor(title, s.channel, site, seed);
   const caption = soften(post.caption);
@@ -241,13 +301,14 @@ async function build(a: IgAccount, c: ClipListing, s: Saved): Promise<string> {
     cam: framing.cam,
     game: framing.game,
     sound: true,
-    zoom: false,
+    zoom: look.zoom,
+    // No zoom punches: split framing (always used here) does not draw them.
     start: span.start,
     seconds: span.seconds,
     look: look.look,
     accent: look.accent,
     headline: soften(hookFor(title, s.channel, seed)),
-    captions: soften(captionsIn(s.captions, span.start, span.seconds)),
+    captions: soften(lines),
     // Only the clip: no end card, logo, link or small print.
     cta: '',
     cta_sub: '',

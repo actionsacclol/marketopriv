@@ -4,7 +4,9 @@ import { PROVIDERS, providerById } from '@shared/providers';
 import { Card, GhostButton, Page, PrimaryButton, Toggle } from '../components/ui';
 import { useApp } from '../state/store';
 import { cls } from '../lib/format';
+import { useDraft } from '../lib/kipDraft';
 import { Markdown } from '../components/Markdown';
+import { AutoTextarea } from '../components/AutoTextarea';
 
 // The built-in chat: bring an API key for any OpenAI-compatible model and it
 // drives the hub with the same tools an MCP app gets.
@@ -117,7 +119,7 @@ function ModelSetup({ onDone }: { onDone?: () => void }) {
 export default function Chat() {
   const chat = useApp((s) => s.chat);
   const cfg = useApp((s) => s.db!.agent);
-  const [text, setText] = useState('');
+  const [text, setText] = useDraft('chat-draft');
   const [settings, setSettings] = useState(false);
   const end = useRef<HTMLDivElement>(null);
   const ready = !!chat?.hasKey && !!cfg.model && /^https?:/i.test(cfg.baseUrl);
@@ -208,9 +210,9 @@ export default function Chat() {
           )}
         </div>
         <div className="mx-auto mt-3 flex w-full max-w-3xl items-end gap-2">
-          <textarea
-            className="input max-h-40 min-h-[46px] flex-1 resize-none"
-            rows={1}
+          <AutoTextarea
+            className="input min-h-[46px] flex-1 resize-none"
+            maxRows={16}
             placeholder={ready ? 'Message your AI…' : 'Set up a model first'}
             value={text}
             disabled={!ready}

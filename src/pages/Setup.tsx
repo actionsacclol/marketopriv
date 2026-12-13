@@ -8,6 +8,7 @@ import { GroupSources } from '../components/GroupSources';
 import { WebhookCard } from '../components/WebhookCard';
 import { UsageTierCard } from '../components/AiUsage';
 import { PerformanceCard } from '../components/PerformanceCard';
+import { MusicFolderCard } from '../components/MusicFolderCard';
 import { EditorReadyCard, LongformPlanFields } from '../components/Longform';
 
 const MODE_TITLE: Record<PromoteMode, string> = { krypt: 'Krypt tools, and get paid', own: 'My own business or product', clips: 'Clip streamers', longform: 'A long-form YouTube channel' };
@@ -22,6 +23,8 @@ import { creatorProblem } from '@shared/brand';
 import { CreatorCard } from '../components/CreatorCard';
 import { ChromeProfilesSection } from '../components/ChromeProfiles';
 import { ExportLogsSection } from '../components/ExportLogs';
+import { LanguagePicker } from '../components/LanguagePicker';
+import { BoostButton } from '../components/BoostButton';
 import { KRYPT_FOLLOW_LIST } from '@shared/kryptFollow';
 
 // What the reels are for. Everything here is turned into the instructions
@@ -245,6 +248,21 @@ export default function Setup() {
             </Card>
           </Section>
 
+          <Section title="Language" description="Marketo in your language: every page, and Kip's answers.">
+            <Card>
+              <LanguagePicker />
+            </Card>
+          </Section>
+
+          <Section title="Menu" description="The simple menu shows the pages you use every day; everything else is on the More page and keeps working in the background.">
+            <Card>
+              <label className="flex items-center gap-3">
+                <Toggle on={!!db.settings.fullMenu} onChange={(v) => void window.marketo.db.updateSettings({ fullMenu: v })} />
+                <span className="text-sm text-white/80">Show every page in the sidebar</span>
+              </label>
+            </Card>
+          </Section>
+
           <Section title="Sound" description="The speaker button at the bottom of the sidebar mutes all of Marketo: the hub, its browser windows and the Chrome tabs it drives. Your own tabs are never touched.">
             <Card className="space-y-3">
               <label className="flex items-center gap-3">
@@ -258,12 +276,16 @@ export default function Setup() {
             </Card>
           </Section>
 
+          <Section title="Music" description="Real songs for the stickman mindsets reels. Yours to add: Marketo comes with none.">
+            <MusicFolderCard />
+          </Section>
+
           <Section title="Performance" description="For a slower PC, or for running many accounts on one PC. Normal is how Marketo has always run; every number is yours to set.">
             <PerformanceCard />
           </Section>
 
           <Section title="Krypt tools" description={`All ${KRYPT_TOOLS.length} krypt.cc tools are built in: what each does in full, reel angles and what never to claim. Your AI always has them.`}>
-            <p className="mb-3 text-[11px] text-krypt-muted">Each of your accounts follows Krypt once on the platforms it runs ({KRYPT_FOLLOW_LIST}). Marketo does this itself in the account's Chrome tab, during a run or shortly after. Unfollow whenever you like; it is not done again. Every post Marketo makes on Instagram, TikTok and YouTube Shorts ends with #krypt.</p>
+            <p className="mb-3 text-[11px] text-krypt-muted">Each of your accounts follows Krypt once on the platforms it runs ({KRYPT_FOLLOW_LIST}). Marketo does this itself in the account's Chrome tab, spread out: on Instagram, Threads and TikTok each one on its own day in the account's first week there (from day 3, after some ordinary likes and follows), elsewhere during a run. Unfollow whenever you like; it is not done again. Every new post Marketo makes on Instagram, TikTok, YouTube, Facebook and Pinterest ends with #kryptcc (never replies, comments or messages). On about 3 days in 10 per platform an account visits one of Krypt's accounts and likes, saves and comments on its newest posts. From two weeks after your first run, some days an account reposts one of Krypt's posts on X, Threads or Instagram (you can ask Kip to stop the reposts). These come with Marketo, which Krypt makes.</p>
             <Card className="flex items-center gap-3">
               <p className="min-w-0 flex-1 text-sm text-white/80">Try: "Make a reel about Krypt Tweaker" in your AI or on the Chat page.</p>
               <GhostButton small onClick={() => go('krypt')}>
@@ -274,6 +296,12 @@ export default function Setup() {
         </div>
 
         <div>
+        <Section title="Krypt Boost Mode" description="Marketo users growing each other on #kryptcc. On for everyone from the start.">
+          <Card>
+            <BoostButton />
+          </Card>
+        </Section>
+
         <Section title="Get going">
           <Card className="space-y-4">
             <Step n={1} done={db.brand.setupDone && !!db.brand.name} title="Describe your brand">
@@ -301,7 +329,7 @@ export default function Setup() {
                 </GhostButton>
               }
             >
-              Claude, Codex, Cursor, Windsurf, Gemini CLI, OpenCode, or the built-in chat with your own API key (Grok, GPT, …).
+              Claude, Codex, Cursor, Windsurf, Antigravity, Gemini CLI, OpenCode, or the built-in chat with your own API key (Grok, GPT, …).
             </Step>
             {savedMode === 'longform' ? (
               <Step n={4} done={(db.longVideos ?? []).length > 0} title="Ask for a long video">

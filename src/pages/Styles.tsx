@@ -74,6 +74,26 @@ function Switch({ on, part, disabled, label, onChange }: { on: boolean; part?: b
 }
 
 /** The grid: hover to play (muted), click to open the style's page, the switch turns it on or off for every account. */
+// The first card in the list: make a style of your own (user, 2026-12-12: "create new style bigger and easier to see,
+// maybe as its own thumbnail in the styles list, the first one is create new style").
+function NewStyleTile({ onOpen }: { onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="group flex flex-col overflow-hidden rounded-2xl border-2 border-dashed border-krypt-purple/60 bg-krypt-purple/10 text-left transition hover:-translate-y-0.5 hover:border-krypt-purple hover:bg-krypt-purple/20"
+    >
+      <div className="flex aspect-[9/16] w-full flex-col items-center justify-center gap-4 p-4 text-center">
+        <div className="flex h-16 w-16 items-center justify-center rounded-full bg-krypt-purple/30 transition group-hover:scale-110 group-hover:bg-krypt-purple/50">
+          <Plus className="h-8 w-8 text-white" />
+        </div>
+        <div className="text-base font-semibold text-white">Create new style</div>
+        <p className="text-xs leading-relaxed text-krypt-muted">Write your own rules on top of a built-in style, or ask Kip to make one for you.</p>
+      </div>
+    </button>
+  );
+}
+
 function StyleTile({ st, media, accounts, onOpen }: { st: ChannelStyle; media: Media; accounts: IgAccount[]; onOpen: () => void }) {
   const brand = useApp((s) => s.db!.brand);
   const toast = useApp((s) => s.toast);
@@ -433,9 +453,9 @@ export default function Styles() {
                 </GhostButton>
               </>
             )}
-            <GhostButton small className="whitespace-nowrap" onClick={() => setAdding(true)}>
-              <Plus className="h-3.5 w-3.5" /> New style
-            </GhostButton>
+            <PrimaryButton className="whitespace-nowrap" onClick={() => setAdding(true)}>
+              <Plus className="h-4 w-4" /> Create new style
+            </PrimaryButton>
           </span>
         )
       }
@@ -445,12 +465,17 @@ export default function Styles() {
           <StylePageView st={st} media={media} accounts={accounts} onBack={() => openStyle(null)} />
         ) : (
           <div className="space-y-5" data-own={mine.length}>
-          {adding && <StyleForm onDone={() => setAdding(false)} />}
+          {adding && (
+            <div ref={(el) => el?.scrollIntoView({ behavior: 'smooth', block: 'center' })}>
+              <StyleForm onDone={() => setAdding(false)} />
+            </div>
+          )}
           <div className="grid gap-4 xl:grid-cols-2">
             <MixCard accounts={accounts} />
             <VarietyCard />
           </div>
           <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-4">
+            <NewStyleTile onOpen={() => setAdding(true)} />
             {rankedStyles().map((x) => (
               <StyleTile key={x.id} st={x} media={media} accounts={accounts} onOpen={() => openStyle(x.id)} />
             ))}

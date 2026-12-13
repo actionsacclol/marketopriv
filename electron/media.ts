@@ -37,6 +37,9 @@ const MIME: Record<string, string> = {
   jpeg: 'image/jpeg',
   gif: 'image/gif',
   webp: 'image/webp',
+  // The user's own 3D models and skies for the Studio.
+  glb: 'model/gltf-binary',
+  hdr: 'image/vnd.radiance',
 };
 
 export const isMediaPath = (p: string): boolean => path.extname(p).slice(1).toLowerCase() in MIME;
@@ -83,8 +86,26 @@ const CORS: Record<string, string> = {
   'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, Content-Type',
 };
 
+/** The Studio's bundled 3D library: `marketo://models/<path under dist/models>` (glTF models, HDR skies). */
+const MODEL_MIME: Record<string, string> = { glb: 'model/gltf-binary', gltf: 'model/gltf+json', bin: 'application/octet-stream', hdr: 'image/vnd.radiance', json: 'application/json', webp: 'image/webp', png: 'image/png', jpg: 'image/jpeg' };
+
+async function serveModel(url: URL): Promise<Response> {
+  const root = path.resolve(process.env.DIST ?? '', 'models');
+  const rel = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
+  const full = path.resolve(root, rel);
+  const mime = MODEL_MIME[path.extname(full).slice(1).toLowerCase()];
+  if (!rel || !mime || !full.toLowerCase().startsWith(root.toLowerCase() + path.sep)) return new Response('forbidden', { status: 403 });
+  try {
+    const buf = await fs.promises.readFile(full);
+    return new Response(buf, { status: 200, headers: { 'Content-Type': mime, 'Content-Length': String(buf.length), 'Cache-Control': 'max-age=31536000' } });
+  } catch {
+    return new Response('not found', { status: 404 });
+  }
+}
+
 async function serve(request: Request): Promise<Response> {
   const url = new URL(request.url);
+  if (url.hostname === 'models') return serveModel(url);
   if (url.hostname !== 'media') return new Response('not found', { status: 404 });
   const filePath = decodeURIComponent(url.pathname.replace(/^\//, ''));
   if (!filePath || !(isMediaPath(filePath) || isModelPath(filePath) || isWhisperPath(filePath))) return new Response('forbidden', { status: 403 });

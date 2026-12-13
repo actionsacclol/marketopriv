@@ -6,8 +6,11 @@ import { Markdown } from '../components/Markdown';
 import { runWhen } from '../lib/autopilotWindow';
 import { cls } from '../lib/format';
 import { useHubActive } from '../lib/hubActive';
+import { useKipDraft } from '../lib/kipDraft';
 import { renderCharacter } from '../render/char3d';
 import { refreshAutopilot, useApp } from '../state/store';
+import { AutoTextarea } from '../components/AutoTextarea';
+import { KipBackdrop, KipBgPicker, KipGrave, useKipBg } from '../components/KipBackdrop';
 
 // Kip: the hub's manager, and the purple character from its videos. One page
 // to talk to Marketo: numbers, ideas, the reel queue, styles, settings. He
@@ -172,11 +175,14 @@ function Starters({ icon, title, list, onPick }: { icon: React.ReactNode; title:
 }
 
 /** The mascot, drawn live by the same code that draws him in the reels. */
-function Figure({ mood }: { mood: 'asleep' | 'idle' | 'working' }) {
+function Figure({ mood, dead }: { mood: 'asleep' | 'idle' | 'working'; dead: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const [bg, setBg] = useKipBg();
   const [broken, setBroken] = useState(false);
   const active = useHubActive();
   useEffect(() => {
+    // Krypt Boost Mode off: no Kip to draw, only his grave.
+    if (dead) return;
     let raf = 0;
     let off = false;
     let last = 0;
@@ -216,21 +222,25 @@ function Figure({ mood }: { mood: 'asleep' | 'idle' | 'working' }) {
       off = true;
       cancelAnimationFrame(raf);
     };
-  }, [mood, active]);
+  }, [mood, active, dead]);
   return (
-    <div className="relative mx-auto aspect-[9/13] w-full max-w-[220px] overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-b from-krypt-purple/20 to-black/40">
-      {broken ? (
+    <div className="relative mx-auto aspect-[9/13] w-full max-w-[220px] overflow-hidden rounded-2xl border border-white/10 bg-black/40">
+      <KipBackdrop bg={bg} />
+      <KipBgPicker bg={bg} onPick={setBg} />
+      {dead ? (
+        <KipGrave />
+      ) : broken ? (
         <img src="./krypt.png" alt="" className="absolute inset-0 m-auto h-20 w-20 rounded-xl opacity-80" />
       ) : (
         <canvas ref={ref} width={360} height={640} className={cls('absolute left-0 top-1/2 w-full -translate-y-1/2 transition duration-700', mood === 'asleep' && 'opacity-45 grayscale')} />
       )}
-      {mood === 'asleep' && <div className="absolute right-4 top-3 select-none font-mono text-lg tracking-widest text-white/60">z z z</div>}
-      {mood === 'working' && <div className="absolute left-3 top-3 animate-pulse text-[11px] text-white/70">working…</div>}
+      {!dead && mood === 'asleep' && <div className="absolute right-4 top-3 select-none font-mono text-lg tracking-widest text-white/60">z z z</div>}
+      {!dead && mood === 'working' && <div className="absolute left-3 top-3 animate-pulse text-[11px] text-white/70">working…</div>}
     </div>
   );
 }
 
-function Steps({ steps, busy }: { steps: ChatStep[]; busy: boolean }) {
+export function Steps({ steps, busy }: { steps: ChatStep[]; busy: boolean }) {
   const end = useRef<HTMLDivElement>(null);
   // Braces matter: scrollIntoView returns a promise in current Chromium, and an effect must not return one.
   useEffect(() => {
@@ -280,7 +290,7 @@ export default function Kip() {
   const ap = useApp((s) => s.autopilot);
   const toast = useApp((s) => s.toast);
   const go = useApp((s) => s.go);
-  const [text, setText] = useState('');
+  const [text, setText] = useKipDraft();
   const [switching, setSwitching] = useState(false);
   useEffect(() => {
     void refreshAutopilot();
@@ -327,7 +337,9 @@ export default function Kip() {
     } else toast('error', r.message ?? (on ? 'Could not wake him.' : 'Could not put him to sleep.'));
   };
 
-  const status = !ap ? 'Checking…' : onRun ? 'On a run right now. You can still talk to him; anything that needs the browser waits until the run ends.' : awake ? `Awake. Next run ${runWhen(ap.task.nextRun)}.` : 'Asleep. He answers when you talk to him, and does nothing by himself.';
+  // Krypt Boost Mode off (user, 2026-12-12): Kip did not make it. His grave is in the box until it is back on.
+  const dead = useApp((s) => s.db?.settings.kryptBoost === false);
+  const status = dead ? 'Krypt Boost Mode is off. Kip did not make it. Turn it back on in Setup to bring him back.' : !ap ? 'Checking…' : onRun ? 'On a run right now. You can still talk to him; anything that needs the browser waits until the run ends.' : awake ? `Awake. Next run ${runWhen(ap.task.nextRun)}.` : 'Asleep. He answers when you talk to him, and does nothing by himself.';
 
   return (
     <Page
@@ -343,7 +355,7 @@ export default function Kip() {
       <div className="flex h-full min-h-0 gap-5 px-8 pb-6">
         <div className="hidden w-[250px] shrink-0 flex-col gap-3 overflow-auto lg:flex">
           <Card className="space-y-3">
-            <Figure mood={busy || onRun ? 'working' : awake ? 'idle' : 'asleep'} />
+            <Figure mood={busy || onRun ? 'working' : awake ? 'idle' : 'asleep'} dead={dead} />
             <div className="text-center">
               <div className="flex items-center justify-center gap-2 text-base font-bold text-white">
                 Kip
@@ -400,7 +412,7 @@ export default function Kip() {
               </select>
               <p>Any of these that is installed and signed in on this computer, or the API key you set up under AI &gt; Chat. Automatic picks an app first and the key when there is none. Picking another one starts a new chat.</p>
               <p>With an API key Kip has the Marketo tools but not Krypt Editor's or web search; long videos need one of the apps.</p>
-              <p>Claude Desktop, ChatGPT desktop, Windsurf and the chat inside VS Code only have a window, so Marketo cannot hand them a message. The same account works in the program next to each: Claude Code for Claude, Codex for ChatGPT, GitHub Copilot's command-line program for VS Code.</p>
+              <p>Claude Desktop, ChatGPT desktop, Windsurf, Antigravity and the chat inside VS Code only have a window, so Marketo cannot hand them a message. The same account works in the program next to each: Claude Code for Claude, Codex for ChatGPT, GitHub Copilot's command-line program for VS Code.</p>
             </Card>
           )}
         </div>
@@ -424,9 +436,9 @@ export default function Kip() {
             )}
           </div>
           <div className="mx-auto mt-3 flex w-full max-w-3xl items-end gap-2">
-            <textarea
-              className="input max-h-40 min-h-[46px] flex-1 resize-none"
-              rows={1}
+            <AutoTextarea
+              className="input min-h-[46px] flex-1 resize-none"
+              maxRows={16}
               placeholder={engine === 'none' ? 'Kip is not ready yet' : 'Message Kip…'}
               value={text}
               disabled={engine === 'none'}

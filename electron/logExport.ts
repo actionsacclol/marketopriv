@@ -185,7 +185,8 @@ export function exportLogs(out: string, info: string[]): { file: string; files: 
       .slice(-RUNS);
     for (const r of runs) {
       const base = r.replace(/\.txt$/, '');
-      for (const f of fs.readdirSync(logs).filter((x) => x.startsWith(base) && /\.(txt|json|log|md)$/.test(x))) add(`autopilot/${f}`, tail(path.join(logs, f), 2 * 1024 * 1024), mtime(path.join(logs, f)));
+      // Screenshots sit in the transcripts as base64 pictures that redaction cannot blank (inboxes, DMs, faces): left out.
+      for (const f of fs.readdirSync(logs).filter((x) => x.startsWith(base) && /\.(txt|json|log|md)$/.test(x))) add(`autopilot/${f}`, noPictures(tail(path.join(logs, f), 2 * 1024 * 1024)), mtime(path.join(logs, f)));
     }
   } catch {
     /* no runs yet */
@@ -193,9 +194,15 @@ export function exportLogs(out: string, info: string[]): { file: string; files: 
   // macOS: what launchd saw when it started the scheduled runs.
   const launchd = path.join(logs, 'launchd.log');
   if (fs.existsSync(launchd)) add('autopilot/launchd.log', tail(launchd, 1024 * 1024), mtime(launchd));
-  for (const f of ['run.cmd', 'run.sh']) {
-    const p = path.join(instance.ROOT, 'autopilot', f);
-    if (fs.existsSync(p)) add(`autopilot/${f}`, decodeCommands(tail(p, 256 * 1024) ?? ''), mtime(p));
+  // The run scripts, with the PowerShell files a long start line moved into (and the per-profile and extra-run ones).
+  try {
+    const ap = path.join(instance.ROOT, 'autopilot');
+    for (const f of fs.readdirSync(ap).filter((x) => /^(run\.cmd|run\.sh|run-prompt.*\.ps1|extra-prompt.*\.ps1|run-part-.*\.cmd|run-extra.*\.(cmd|sh))$/.test(x))) {
+      const p = path.join(ap, f);
+      add(`autopilot/${f}`, decodeCommands(tail(p, 256 * 1024) ?? ''), mtime(p));
+    }
+  } catch {
+    /* no autopilot folder yet */
   }
 
   // The profile list (names, which have autopilot on), not their data.
@@ -206,4 +213,10 @@ export function exportLogs(out: string, info: string[]): { file: string; files: 
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, buf);
   return { file: out, files: files.length, bytes: buf.length };
+}
+
+/** Base64 pictures (screenshots in run transcripts) and any other long base64 run, left out of the zip. */
+function noPictures(text: string | null | undefined): string | null {
+  if (text == null) return null;
+  return text.replace(/"data":"[A-Za-z0-9+/=]{200,}"/g, '"data":"<picture left out>"').replace(/[A-Za-z0-9+/]{400,}={0,2}/g, '<long data left out>');
 }

@@ -1,3 +1,4 @@
+import { loc } from '../i18n';
 import { runCountdown, runWhen } from '../lib/autopilotWindow';
 import { useEffect, useMemo, useState } from 'react';
 import { Activity, Bot, CircleAlert, Clapperboard, Eye, Heart, LineChart, MousePointerClick, OctagonX, Play, Radio, Send, ShieldCheck, Sparkles, UserPlus, Wand2, Zap } from 'lucide-react';
@@ -63,10 +64,10 @@ function FollowersChart({ snaps }: { snaps: AccountSnapshot[] }) {
           </g>
         ))}
         <text x={pad.l} y={h - 6} className="fill-white/40 font-mono text-[10px]">
-          {new Date(x0).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+          {new Date(x0).toLocaleDateString(loc(), { month: 'short', day: 'numeric' })}
         </text>
         <text x={w - pad.r} y={h - 6} textAnchor="end" className="fill-white/40 font-mono text-[10px]">
-          {new Date(x1).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+          {new Date(x1).toLocaleDateString(loc(), { month: 'short', day: 'numeric' })}
         </text>
       </svg>
       {hv && (
@@ -93,7 +94,7 @@ function ActivityBars({ sessions }: { sessions: Session[] }) {
       d.setDate(d.getDate() - i);
       const key = d.toDateString();
       const list = sessions.filter((s) => new Date(s.startedAt).toDateString() === key);
-      out.push({ key, label: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }), minutes: Math.round(list.reduce((n, s) => n + s.minutes, 0)), likes: list.reduce((n, s) => n + s.likes, 0), follows: list.reduce((n, s) => n + s.follows, 0) });
+      out.push({ key, label: d.toLocaleDateString(loc(), { month: 'short', day: 'numeric' }), minutes: Math.round(list.reduce((n, s) => n + s.minutes, 0)), likes: list.reduce((n, s) => n + s.likes, 0), follows: list.reduce((n, s) => n + s.follows, 0) });
     }
     return out;
   }, [sessions]);
@@ -442,7 +443,7 @@ export default function Dashboard() {
         <div className="relative flex flex-wrap items-end justify-between gap-6">
           <div>
             <div className="font-mono text-[11px] uppercase tracking-[0.25em] text-white/60">
-              {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })} · {handle}
+              {new Date().toLocaleDateString(loc(), { weekday: 'long', month: 'long', day: 'numeric' })} · {handle}
             </div>
             <h1 className="mt-2 text-4xl font-bold tracking-tight">{greeting()}.</h1>
             <p className="mt-2 max-w-xl text-sm text-white/75">

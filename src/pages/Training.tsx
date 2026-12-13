@@ -1,3 +1,4 @@
+import { loc } from '../i18n';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, ChevronLeft, ChevronRight, ExternalLink, GraduationCap, Maximize2, MessageSquareText, Play, RefreshCw, ScrollText, Star, ThumbsDown, ThumbsUp, Trash2, X } from 'lucide-react';
@@ -25,7 +26,7 @@ function useSave() {
   return (p: Promise<{ ok: boolean; message?: string }>): void => void p.then((r) => !r.ok && toast('error', r.message ?? 'Could not save that.'));
 }
 
-const day = (iso?: string): string => (iso ? new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '');
+const day = (iso?: string): string => (iso ? new Date(iso).toLocaleDateString(loc(), { month: 'short', day: 'numeric' }) : '');
 
 // ── Pieces ─────────────────────────────────────────────────────────────────
 /** The reel's preview: click it to watch the whole video large, with sound (Viewer). */

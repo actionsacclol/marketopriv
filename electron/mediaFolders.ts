@@ -41,8 +41,26 @@ export function campaignFolder(title: string): string {
   return d;
 }
 
-export async function open(kind: MediaKind, sub?: string): Promise<string> {
-  const d = sub ? campaignFolder(sub) : folder(kind);
+/** Music/Phonk: the songs mindsets reels play (made when missing, also at every start so new users see it). */
+export function songFolder(): string {
+  const d = path.join(folder('music'), 'Phonk');
+  fs.mkdirSync(d, { recursive: true });
+  return d;
+}
+
+/** The songs in Music/Phonk, newest first, with how many reels use each. */
+export function songs(): Array<{ name: string; mb: number; uses: number }> {
+  songFolder();
+  const used = new Map<string, number>();
+  for (const r of store.get().reels) {
+    const m = String(r.fields.music ?? '');
+    if (m) used.set(m, (used.get(m) ?? 0) + 1);
+  }
+  return list('music', 'phonk').map((s) => ({ name: path.basename(s.path), mb: s.mb, uses: used.get(s.path) ?? 0 }));
+}
+
+export async function open(kind: MediaKind | 'phonk', sub?: string): Promise<string> {
+  const d = kind === 'phonk' ? songFolder() : sub ? campaignFolder(sub) : folder(kind);
   const err = await shell.openPath(d);
   if (err) throw new Error(err);
   return d;
@@ -95,4 +113,19 @@ export function thumb(p: string): { data: string; mimeType: string } | null {
   } catch {
     return null;
   }
+}
+
+/** A song for a reel from the Music folder (a file whose name or sub-folder has the word, e.g. Music/Phonk/...): the one
+ *  the fewest reels use so far, a random one of those. null when there is none. */
+export function pickSong(word: string): string | null {
+  const songs = list('music', word);
+  if (!songs.length) return null;
+  const used = new Map<string, number>();
+  for (const r of store.get().reels) {
+    const m = String(r.fields.music ?? '');
+    if (m) used.set(m, (used.get(m) ?? 0) + 1);
+  }
+  const least = Math.min(...songs.map((s) => used.get(s.path) ?? 0));
+  const pool = songs.filter((s) => (used.get(s.path) ?? 0) === least);
+  return pool[Math.floor(Math.random() * pool.length)].path;
 }

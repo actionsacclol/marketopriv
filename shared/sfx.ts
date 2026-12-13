@@ -12,6 +12,8 @@ import { isCutItem } from './cutaway';
 import { DIO_PIECE_GROUPS, dioRiseTime, dioThings } from './diorama';
 import { STICK_KNOCKS, STICK_LIGHTNING_AT } from './stickman';
 import { isTownMood, isTownPlace, townAmbience, townProps, townWho } from './town';
+import { isSceneLight, SCENE_MOVES, sceneWho } from './scene';
+import { mindActs, mindLanes, mindStates } from './mind';
 // The beat-flag sounds (FX_SOUNDS in presets.ts; kept here too so the two files don't import each other).
 // Stickman poses that are not mascot actions (their big word pops like a mascot's label).
 const STICK_WORD_POSES = ['idle', 'thumbsup', 'angry', 'walk', 'run', 'sit', 'type', 'phone', 'sleep', 'fall', 'jump', 'dance', 'groove', 'spin'];
@@ -168,6 +170,7 @@ const STICK_PROP_SFX: Record<string, [number, SfxKind, number]> = {
 };
 
 export function storySfx(beats: StoryBeat[], fields?: Record<string, unknown>): SfxEvent[] {
+  if (fields?.toon === 'mind') return mindSfx(beats, fields);
   const ev: SfxEvent[] = [];
   const stick = isStick(fields);
   beats.forEach((b, i) => {
@@ -515,6 +518,7 @@ function causeSfx(beats: StoryBeat[], f?: Record<string, unknown>): SfxEvent[] {
   const toon = toonOf(f);
   if (toon === 'dio') return dioSfx(beats);
   if (toon === 'town') return townSfx(beats, f);
+  if (toon === 'scene') return sceneSfx(beats, f);
   if (!stick && !ink && !ps2 && !toon) return ev;
   const tagVal = (b: StoryBeat, key: string): string => b.tags.find((x) => x.startsWith(key + '='))?.slice(key.length + 1) ?? '';
   let coins = '';
@@ -591,6 +595,139 @@ const TOWN_PROP: Record<string, [SfxKind, number]> = { poster: ['paper', 0.4], n
 const TOWN_HELD: Record<string, [SfxKind, number]> = { envelope: ['paper', 0.5], letter: ['paper', 0.5], key: ['keys', 0.55], book: ['book', 0.5], bag: ['cloth', 0.45], shovel: ['stone', 0.45], box: ['thud', 0.3], map: ['paper', 0.45], bell: ['ding', 0.4], coin: ['ding', 0.3], sword: ['ding', 0.35], bucket: ['thud', 0.3], rope: ['cloth', 0.4] };
 const TOWN_PAVED = new Set(['street', 'shops', 'square', 'school', 'bedroom', 'kitchen', 'classroom']);
 
+/** Stickman mindsets (shared/mind.ts): each lane's act sounds when it starts (busy repeating ones in the first lane
+ *  that does them only, so four lanes never turn to noise), and the story's turns get theirs: the way out opening
+ *  or smashing, a lane going out, the win, the floor counter rolling, the last seconds of a timer, water and rain
+ *  underneath. Times match src/render/presets/mind.ts. */
+const MIND_ACT_SFX: Record<string, [number, SfxKind, number, number]> = {
+  punch: [0.15, 'punch', 0.45, 0.31],
+  fight: [0.15, 'punch', 0.45, 0.38],
+  kick: [0.22, 'swish', 0.4, 0.5],
+  dig: [0.3, 'stone', 0.5, 0.53],
+  climb: [0.2, 'clang', 0.22, 0.58],
+  swim: [0.1, 'splash', 0.3, 0.52],
+  run: [0.05, 'step', 0.3, 0.27],
+  sprint: [0.05, 'step', 0.34, 0.22],
+  walk: [0.08, 'step', 0.2, 0.45],
+  pace: [0.08, 'step', 0.18, 0.45],
+  carry: [0.08, 'step', 0.22, 0.5],
+  lift: [0.5, 'clang', 0.3, 0.71],
+  knock: [0.12, 'knock', 0.7, 0.25],
+  type: [0.1, 'uiclick', 0.3, 0.16],
+  push: [0.1, 'creak', 0.45, 0],
+  pull: [0.1, 'creak', 0.45, 0],
+  jump: [0.05, 'swish', 0.3, 0.55],
+  fall: [0.32, 'thud', 0.55, 0],
+  crawl: [0.1, 'cloth', 0.3, 0.6],
+  panic: [0.05, 'whoosh', 0.3, 0],
+  scream: [0.05, 'whoosh', 0.3, 0],
+  cheer: [0.1, 'pop', 0.5, 0],
+  read: [0.1, 'book', 0.4, 0],
+  phone: [0.1, 'phone', 0.35, 0],
+  dodge: [0.1, 'swish', 0.35, 0.57],
+  hammer: [0.28, 'stone', 0.5, 0.48],
+  row: [0.3, 'splash', 0.22, 0.98],
+  guard: [0.1, 'cloth', 0.3, 0],
+  hit: [0.05, 'punch', 0.5, 0],
+  flex: [0.1, 'riser', 0.3, 0],
+};
+function mindSfx(beats: StoryBeat[], f: Record<string, unknown>): SfxEvent[] {
+  const ev: SfxEvent[] = [];
+  const n = mindLanes(typeof f.lanes === 'string' ? f.lanes : '').length;
+  const states = mindStates(
+    beats.map((b) => b.tags),
+    beats.map((b) => b.start),
+    n,
+  );
+  let was: string[] = [];
+  let amb: SfxEvent | null = null;
+  beats.forEach((b, i) => {
+    const at = (t: number, kind: SfxKind, gain: number, dur?: number): void => {
+      if (t < b.dur) ev.push({ t: b.start + t, kind, gain, ...(dur ? { dur } : {}) });
+    };
+    const acts = mindActs(b.visual, n).map((a) => a.act);
+    const quiet = n > 2 ? 0.75 : 1;
+    let cues = 0;
+    const repeated = new Set<string>();
+    acts.forEach((a, k) => {
+      const c = MIND_ACT_SFX[a];
+      if (!c) return;
+      const fresh = a !== was[k];
+      if (c[3] > 0 && !repeated.has(a) && repeated.size < 2) {
+        repeated.add(a);
+        for (let t = c[0] + k * 0.05; t < b.dur - 0.05; t += c[3]) at(t, c[1], c[2] * quiet * (fresh ? 1 : 0.8));
+      } else if (fresh && cues < 3) {
+        at(c[0] + k * 0.06, c[1], c[2] * quiet);
+        cues++;
+      }
+    });
+    was = acts;
+    const now = states[i];
+    const prev = i > 0 ? states[i - 1] : null;
+    now.forEach((s, k) => {
+      if (s.openAt === i) {
+        if (s.broke) {
+          at(0.02, 'impact', 0.8);
+          at(0.06, 'glass', 0.5);
+          at(0.12, 'stone', 0.5);
+        } else at(0.05, 'door', 0.6);
+        at(0.25, 'riser', 0.3, 0.5);
+      }
+      if (s.outAt === i) {
+        at(0.05 + k * 0.03, 'bass', 0.6);
+        at(0.12, 'thud', 0.4);
+      }
+      if (s.winAt === i) {
+        at(Math.max(0.15, b.dur * 0.35), 'impact', 0.7);
+        at(Math.max(0.2, b.dur * 0.35) + 0.05, 'stinger', 0.6);
+      }
+      const p = prev?.[k];
+      if (p && s.floor !== null && p.floor !== null && s.floor !== p.floor && k === 0) {
+        const steps = Math.min(10, Math.abs(s.floor - p.floor));
+        const span = Math.min(1.2, b.dur * 0.8);
+        for (let q = 0; q < steps; q++) at((span * (q + 0.5)) / steps, 'tick', 0.45);
+      }
+      if (p && s.hp !== null && p.hp !== null && s.hp < p.hp) at(0.05, 'punch', 0.6);
+      if (s.koAt === i) {
+        at(0.05, 'impact', 0.8);
+        at(0.1, 'bass', 0.6);
+        at(0.5, 'thud', 0.6);
+      }
+      if (p && s.deaths !== null && p.deaths !== null && s.deaths > p.deaths && k === 0) at(0.05, 'uierror', 0.5);
+      if (p && s.levels.foehp < p.levels.foehp - 0.02) at(0.12, 'punch', 0.45);
+      if (p && s.levels.work > p.levels.work + 0.02 && k === 0) at(0.4, 'stone', 0.35);
+      if (p && s.levels.dist >= 0.999 && p.levels.dist < 0.999) at(Math.min(b.dur * 0.7, 1), 'stinger', 0.5);
+      if (p && s.levels.waves > p.levels.waves + 0.1 && k === 0) at(0.05, 'thunder', 0.5);
+      if (s.timer && k === 0)
+        for (let sec = Math.ceil(b.start); sec < b.start + b.dur; sec++) {
+          const left = s.timer.left - (sec - s.timer.at);
+          if (left > 0 && left <= 5) at(sec - b.start, 'tick', 0.6);
+        }
+      if (p && s.levels.water > p.levels.water + 0.02 && k === 0) at(0.1, 'splash', 0.35);
+      if (p && s.levels.fire > p.levels.fire + 0.02 && k === 0) at(0.1, 'fire', 0.45);
+      if (s.switches.alarm && k === 0) at(0.05, 'buzzer', 0.22);
+      if (s.switches.quake && k === 0 && !(p?.switches.quake ?? false)) at(0.02, 'boom', 0.6);
+    });
+    const cam = (x: StoryBeat | undefined): string => x?.tags.find((t) => t.startsWith('cam=')) ?? '';
+    if (i > 0 && cam(b) !== cam(beats[i - 1])) at(0.02, 'whoosh', 0.3, 0.3);
+    if (b.tags.includes('card')) {
+      at(0.02, 'impact', 0.55);
+      at(0.05, 'bass', 0.5);
+    }
+    if (b.a.trim()) at(0.03, 'impact', 0.45);
+    if (b.fx.some((x) => (x.kind as string) === 'flash' || (x.kind as string) === 'shake')) at(0.02, 'boom', 0.45);
+    for (const fx of b.fx) if (isFxSound(fx.kind)) at(fx.at, fx.kind as SfxKind, 1);
+    // Underneath: water while any lane has it, else rain.
+    const kind: SfxKind | '' = now.some((s) => s.levels.water > 0.05) ? 'amb_water' : now.some((s) => s.switches.rain) ? 'amb_rain' : '';
+    if (amb && amb.kind === kind) amb.dur = b.start + b.dur - amb.t;
+    else if (kind) {
+      amb = { t: b.start, kind, dur: b.dur, gain: 0.3 };
+      ev.push(amb);
+    } else amb = null;
+  });
+  return ev;
+}
+
 function townSfx(beats: StoryBeat[], f?: Record<string, unknown>): SfxEvent[] {
   const ev: SfxEvent[] = [];
   let place: string = f && typeof f.set === 'string' && isTownPlace(f.set) ? f.set : 'street';
@@ -647,6 +784,51 @@ function townSfx(beats: StoryBeat[], f?: Record<string, unknown>): SfxEvent[] {
       }
     }
     hadHeld = held;
+  });
+  return ev;
+}
+
+// ── 3D scenes ──────────────────────────────────────────────────────────────────
+// Footsteps for whoever leads a row while they travel (stone in the village, grass elsewhere), a swish when the story
+// changes place, applause when a crowd cheers, a hit or a thud on the moves that land.
+const SCENE_HITS: Record<string, [number, SfxKind, number]> = {
+  fall: [0.35, 'thud', 0.5],
+  hit: [0.08, 'impact', 0.45],
+  knocked: [0.08, 'impact', 0.55],
+  punch: [0.22, 'impact', 0.5],
+  jump: [0.05, 'swish', 0.3],
+  roll: [0.1, 'swish', 0.3],
+  throw: [0.3, 'swish', 0.35],
+  slash: [0.2, 'swish', 0.4],
+  open: [0.3, 'creak', 0.45],
+  phone: [0.2, 'phone', 0.5],
+};
+
+function sceneSfx(beats: StoryBeat[], f?: Record<string, unknown>): SfxEvent[] {
+  const ev: SfxEvent[] = [];
+  let set = f && typeof f.set === 'string' ? f.set : 'village';
+  let wasMove = '';
+  beats.forEach((b, i) => {
+    const at = (t: number, kind: SfxKind, gain: number): void => {
+      if (t < b.dur) ev.push({ t: b.start + t, kind, gain });
+    };
+    const before = set;
+    for (const t of b.tags) if (t.startsWith('set=')) set = t.slice(4);
+    const moved = i > 0 && set !== before;
+    if (moved) at(0, 'swish', 0.3);
+    const who = sceneWho(b.visual);
+    const move = who.roles[0]?.move ?? '';
+    const travel = move ? SCENE_MOVES[move].travel ?? 0 : 0;
+    if (travel > 0) {
+      const kind: SfxKind = set === 'village' || set === 'studio' || set === 'void' ? 'step' : 'stepgrass';
+      const every = travel > 3 ? 0.3 : 0.47;
+      for (let t = 0.1; t < b.dur - 0.1; t += every) at(t, kind, travel > 3 ? 0.4 : 0.3);
+    } else if (move && (move !== wasMove || moved)) {
+      const m = SCENE_HITS[move];
+      if (m) at(m[0], m[1], m[2]);
+    }
+    wasMove = move;
+    if (who.crowd && ['cheer', 'dance', 'wave'].includes(who.crowd.move)) at(0.1, 'applause', 0.28);
   });
   return ev;
 }
@@ -780,6 +962,13 @@ function dioSfx(beats: StoryBeat[]): SfxEvent[] {
   return ev;
 }
 
+/** A 3D scene set's background sound: birds by day outdoors, wind at night, a room in the studio. */
+function sceneAmbience(set: string, light: string): 'room' | 'outdoor' | 'birds' | '' {
+  if (set === 'studio') return 'room';
+  if (set === 'void') return '';
+  return light === 'night' ? 'outdoor' : 'birds';
+}
+
 // ── Places ───────────────────────────────────────────────────────────────────
 /** Background sound for each place the reel goes (a loop per stretch), when the reel has places and ambience is on. */
 export function storyAmbience(beats: StoryBeat[], f?: Record<string, unknown>): SfxEvent[] {
@@ -788,7 +977,7 @@ export function storyAmbience(beats: StoryBeat[], f?: Record<string, unknown>): 
   if (!hasPlaces) return [];
   const out: SfxEvent[] = [];
   let set = typeof f.set === 'string' ? f.set : '';
-  let time = typeof f.time === 'string' ? f.time : '';
+  let time = typeof f.time === 'string' ? f.time : f.toon === 'scene' && typeof f.light === 'string' ? f.light : '';
   let weather = '';
   let cur: SfxEvent | null = null;
   // The town: its light and its weather carry on from row to row, and its street is a quiet one.
@@ -804,7 +993,8 @@ export function storyAmbience(beats: StoryBeat[], f?: Record<string, unknown>): 
     }
     const dioRain = f.toon === 'dio' && dioThings(b.visual).some((x) => x.name === 'rain' || x.name === 'storm');
     const rainy = /rain|storm/.test(weather) || b.tags.includes('rain') || dioRain;
-    const a = town ? townAmbience(set, townMood) : ambienceFor(rainy ? 'rain' : set, weather === 'night' ? 'night' : time);
+    if (f.toon === 'scene') for (const t of b.tags) if (t.startsWith('light=') && isSceneLight(t.slice(6))) time = t.slice(6);
+    const a = town ? townAmbience(set, townMood) : f.toon === 'scene' ? sceneAmbience(set, time) : ambienceFor(rainy ? 'rain' : set, weather === 'night' ? 'night' : time);
     const kind = (a === 'room' ? 'roomtone' : a ? `amb_${a}` : '') as SfxKind | '';
     if (cur && cur.kind === kind) {
       cur.dur = b.start + b.dur - cur.t;

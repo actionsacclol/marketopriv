@@ -98,6 +98,8 @@ export const BRIEF_MAX_CHARS = 4000;
 export const BRIEF_FIRST_AFTER = 8;
 /** With a brief: how many verdicts and lessons have to be new before a run rewrites it by itself. */
 export const BRIEF_REFRESH_AFTER = 10;
+/** A brief older than this is rewritten at the next run (it is read against the tests, which change every week). */
+export const BRIEF_MAX_AGE_MS = 7 * 86_400_000;
 /** What the Update button on the Training pages says to Kip. */
 export const BRIEF_PROMPT = 'Update my Training brief: read get_performance with full set to true, then write it with save_brief. Then tell me in two or three lines what it says now.';
 const BRIEF_HOW = 'get_performance with full: true, then save_brief';
@@ -140,7 +142,8 @@ export function briefState(d: Pick<Db, 'reels' | 'training' | 'learnings'>): Bri
     changed: !!brief && !!t.touched && t.touched > brief.at,
     material,
     asked,
-    due: material > 0 && (asked || (brief ? verdicts + lessons >= BRIEF_REFRESH_AFTER : material >= BRIEF_FIRST_AFTER)),
+    // A brief over a week old is rewritten too: the numbers move faster than verdicts come in.
+    due: material > 0 && (asked || (brief ? verdicts + lessons >= BRIEF_REFRESH_AFTER || Date.now() - Date.parse(brief.at) > BRIEF_MAX_AGE_MS : material >= BRIEF_FIRST_AFTER)),
   };
 }
 

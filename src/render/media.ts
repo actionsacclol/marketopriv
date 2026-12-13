@@ -159,6 +159,26 @@ async function decodeFile(path: string, what: string, rate: number): Promise<Aud
   return new OfflineAudioContext(2, rate, rate).decodeAudioData(await res.arrayBuffer());
 }
 
+/** Where in the song the reel starts: the given second, or (-1) a quarter second before the first half second that
+ *  is at least 60% as loud as the loudest one, where the beat comes in. Never so late that the song runs out first. */
+function songStart(buf: AudioBuffer, want: number, seconds: number): number {
+  let at = Math.max(0, want);
+  if (want < 0) {
+    const d = buf.getChannelData(0);
+    const win = Math.round(buf.sampleRate * 0.5);
+    const rms: number[] = [];
+    for (let i = 0; i + win <= d.length; i += win) {
+      let s = 0;
+      for (let j = i; j < i + win; j += 4) s += d[j] * d[j];
+      rms.push(Math.sqrt(s / (win / 4)));
+    }
+    const top = Math.max(0, ...rms);
+    const k = rms.findIndex((r) => r >= top * 0.6);
+    at = k > 0 ? Math.max(0, k * 0.5 - 0.25) : 0;
+  }
+  return Math.max(0, Math.min(at, buf.duration - seconds));
+}
+
 /**
  * The reel's audio: the music bed (trimmed, volume applied, 1.2s fade out;
  * lowered under a voice-over or a clip's own sound) plus the voice track and,
@@ -167,7 +187,7 @@ async function decodeFile(path: string, what: string, rate: number): Promise<Aud
  */
 export async function soundtrack(
   seconds: number,
-  music: { path: string; volume: number } | null,
+  music: { path: string; volume: number; start?: number } | null,
   voice: string | null,
   clip: { path: string; start: number; seconds: number } | null = null,
 ): Promise<AudioBuffer | null> {
@@ -193,7 +213,7 @@ export async function soundtrack(
     gain.gain.setValueAtTime(volume, Math.max(0.05, seconds - fade));
     gain.gain.linearRampToValueAtTime(0, seconds);
     src.connect(gain).connect(ctx.destination);
-    src.start(0);
+    src.start(0, songStart(src.buffer, music.start ?? 0, seconds));
   }
   if (voice) {
     const src = ctx.createBufferSource();

@@ -1,3 +1,4 @@
+import { loc } from '../i18n';
 import { runWhen } from '../lib/autopilotWindow';
 import { SOFT_RUNS_A_DAY } from '@shared/perf';
 import { useCallback, useEffect, useState } from 'react';
@@ -6,7 +7,9 @@ import type { AutopilotAi, AutopilotReport, AutopilotStatus, ClientInfo } from '
 import { Card, GhostButton, Page, PrimaryButton, Section } from '../components/ui';
 import { useApp } from '../state/store';
 import { ModelPicker, usageLine } from '../components/AiUsage';
+import { EndpointPicker } from '../components/EndpointPicker';
 import { cls } from '../lib/format';
+import { CLAUDE_MODELS } from '@shared/aiUsage';
 
 const PRESETS: Array<{ label: string; times: string[] }> = [
   { label: '2 a day', times: ['10:00', '19:00'] },
@@ -19,7 +22,7 @@ const fmtWhen = (iso?: string): string => {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   const today = new Date().toDateString() === d.toDateString();
-  return `${today ? 'today' : d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })} ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
+  return `${today ? 'today' : d.toLocaleDateString(loc(), { weekday: 'short', month: 'short', day: 'numeric' })} ${d.toLocaleTimeString(loc(), { hour: 'numeric', minute: '2-digit' })}`;
 };
 
 /** Goal-driven extra runs: how many a day (the user's number), and what the planner sees right now. */
@@ -302,10 +305,14 @@ export default function Autopilot() {
             <Card className="space-y-2">
               {pick.picksModel ? (
                 <ModelPicker key={pick.id} app={pick.id === 'claude' ? undefined : pick.name} value={pick.id === st.ai ? st.model : undefined} disabled={busy || st.running || pick.id !== st.ai} onPick={(m) => void act(() => window.marketo.autopilot.setModel(m), m ? `Runs now use ${m}.` : 'Runs now use the model the AI app is set to.')} />
+              ) : pick.id === 'opencode' ? (
+                <EndpointPicker st={st} disabled={busy || st.running} act={act} />
               ) : (
                 <p className="text-sm text-krypt-muted">{pick.name} picks its own model: set it in {pick.name} itself.</p>
               )}
               {st.running && <p className="text-xs text-krypt-muted">A run is going now; the model can be changed when it ends.</p>}
+              {st.ai === 'claude' && <HelpersPicker st={st} disabled={busy || st.running} onSet={(input, done) => void act(() => window.marketo.autopilot.setHelpers(input), done)} />}
+              <LimitPicker st={st} disabled={busy || st.running} onPick={(m) => void act(() => window.marketo.autopilot.setLimitModel(m), m ? `When the limit runs out, runs use ${m} until it resets.` : 'When the limit runs out, runs are skipped until it resets.')} />
               <div className="flex items-center gap-2 border-t border-white/5 pt-2 text-xs text-krypt-muted">
                 <span className="min-w-0 flex-1">What each model is likely to use in a day, and what past runs used.</span>
                 <GhostButton small onClick={() => go('usage')}>
@@ -371,6 +378,70 @@ function Check2({ ok, text, action }: { ok: boolean; text: string; action?: { la
           {action.label}
         </GhostButton>
       )}
+    </div>
+  );
+}
+
+/** What runs do once the AI plan's usage limit is used up: skip until it resets, or go on with another model. */
+function LimitPicker({ st, disabled, onPick }: { st: AutopilotStatus; disabled: boolean; onPick: (model: string) => void }) {
+  const app = st.ais.find((a) => a.id === st.ai);
+  const until = st.limit ? new Date(st.limit.until).toLocaleString(loc(), { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : '';
+  return (
+    <div className="space-y-1.5 border-t border-white/5 pt-2">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span>When the limit runs out</span>
+        {st.ai === 'claude' ? (
+          <select disabled={disabled} value={st.limitModel ?? ''} onChange={(e) => onPick(e.target.value)} className="input w-64 py-2 text-sm" title="What runs do while your AI plan's limit is used up">
+            <option value="" className="bg-krypt-panel">
+              Skip runs until it resets
+            </option>
+            {CLAUDE_MODELS.filter((m) => m.id && m.id !== st.model).map((m) => (
+              <option key={m.id} value={m.id} className="bg-krypt-panel">
+                Use {m.label} until it resets
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span className="text-krypt-muted">runs are skipped until it resets{app?.picksModel ? '' : ` (${app?.name ?? 'this app'} picks its own model)`}.</span>
+        )}
+      </div>
+      <p className="text-xs text-krypt-muted">
+        {st.limit
+          ? `Used up now${st.limit.model ? ` (${st.limit.model})` : ''}: resets ${until}. ${st.limit.fallback ? `Runs use ${st.limit.fallback} until then.` : 'Runs are skipped until then.'}`
+          : 'A run that finds your plan used up stops at once. Marketo then says so on Home (and in Discord), and does this until the limit resets.'}
+      </p>
+    </div>
+  );
+}
+
+/** Helpers: each platform's engagement and posting in a helper agent with a small memory of its own (Claude Code only). */
+function HelpersPicker({ st, disabled, onSet }: { st: AutopilotStatus; disabled: boolean; onSet: (input: { on?: boolean; model?: string }, done: string) => void }) {
+  const on = st.helpers !== false;
+  return (
+    <div className="space-y-1.5 border-t border-white/5 pt-2">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={on} disabled={disabled} onChange={(e) => onSet({ on: e.target.checked }, e.target.checked ? 'Runs hand each platform to a helper.' : 'Runs do everything in one session again.')} />
+          Helpers for each platform
+        </label>
+        {on && (
+          <select disabled={disabled} value={st.helperModel ?? ''} onChange={(e) => onSet({ model: e.target.value }, e.target.value ? `Helpers use ${e.target.value}.` : "Helpers use the run's model.")} className="input w-56 py-2 text-sm" title="The model the helpers use">
+            <option value="" className="bg-krypt-panel">
+              Same model as the run
+            </option>
+            {CLAUDE_MODELS.filter((m) => m.id).map((m) => (
+              <option key={m.id} value={m.id} className="bg-krypt-panel">
+                Helpers on {m.label}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      <p className="text-xs text-krypt-muted">
+        {on
+          ? "The run plans and makes the reels; each platform's likes, comments, follows and posting go to a helper that starts with a small memory and reports back in a few lines. A run re-reads everything it did on every step, so this uses a fraction of the tokens. A cheaper model for the helpers saves more."
+          : 'One session does everything. It re-reads its whole run on every step, so a full run uses several times the tokens.'}
+      </p>
     </div>
   );
 }

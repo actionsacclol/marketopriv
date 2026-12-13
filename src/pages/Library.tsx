@@ -89,7 +89,7 @@ function Detail({ reel, onDelete }: { reel: Reel; onDelete: () => void }) {
       )}
       <div>
         <div className="flex items-center gap-2">
-          <div className="truncate text-lg font-semibold">{reel.title}</div>
+          <div data-notranslate="" className="truncate text-lg font-semibold">{reel.title}</div>
           <StatusChip status={reel.status} />
         </div>
         <div className="mt-1 font-mono text-xs text-krypt-muted">
@@ -291,7 +291,7 @@ export default function Library() {
                 <div key={r.id} className="group relative" data-reel={r.id}>
                   <button onClick={() => select(r.id)} className="block w-full text-left">
                     <ReelThumb reel={r} className={cls('rounded-xl border transition', ticked ? 'border-krypt-purple' : r.id === current?.id ? 'border-krypt-purple shadow-krypt-glow' : 'border-white/10 group-hover:border-white/25')} />
-                    <div className="mt-2 truncate text-sm font-medium">{r.title}</div>
+                    <div data-notranslate="" className="mt-2 truncate text-sm font-medium">{r.title}</div>
                     <div className="mt-1 flex items-center gap-2">
                       <StatusChip status={r.status} />
                       {r.postedUrl && <span className="truncate font-mono text-[10px] text-krypt-muted">{shortUrl(r.postedUrl)}</span>}

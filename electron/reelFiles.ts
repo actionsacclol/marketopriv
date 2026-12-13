@@ -17,7 +17,10 @@ function voiceRefs(): Set<string> {
   for (const r of store.get().reels) {
     if (!isVoiced(r.preset)) continue;
     const c = readVoiceCache(r.fields.vo_cache);
-    for (const clip of Object.values(c.clips)) if (clip?.file) keep.add(path.basename(clip.file).toLowerCase());
+    for (const clip of Object.values(c.clips)) {
+      if (clip?.file) keep.add(path.basename(clip.file).toLowerCase());
+      if (clip?.raw?.file) keep.add(path.basename(clip.raw.file).toLowerCase());
+    }
     if (c.track) keep.add(path.basename(c.track).toLowerCase());
   }
   return keep;

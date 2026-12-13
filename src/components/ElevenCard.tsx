@@ -1,3 +1,4 @@
+import { loc } from '../i18n';
 import { useEffect, useRef, useState } from 'react';
 import { Check, ExternalLink, KeyRound, Loader2, Play, Plus, RefreshCw, Square, Star } from 'lucide-react';
 import type { ElevenModel, ElevenSettings, ElevenStatus } from '@shared/types';
@@ -16,7 +17,7 @@ const MODELS: Array<[ElevenModel, string, string]> = [
   ['eleven_v3', 'v3', 'Most expressive. 1 credit per character; less tested here.'],
 ];
 
-const n = (x: number | undefined): string => (x ?? 0).toLocaleString();
+const n = (x: number | undefined): string => (x ?? 0).toLocaleString(loc());
 
 export function ElevenCard() {
   const db = useApp((s) => s.db)!;
@@ -126,7 +127,7 @@ export function ElevenCard() {
             <div className="mt-1 text-sm text-rose-300">{st.error}</div>
           ) : (
             <div className="mt-1 font-mono text-sm text-white">
-              {n(st.used)} / {n(cap)} credits this cycle{st.resetAt ? <span className="text-krypt-muted"> · resets {new Date(st.resetAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span> : null}
+              {n(st.used)} / {n(cap)} credits this cycle{st.resetAt ? <span className="text-krypt-muted"> · resets {new Date(st.resetAt).toLocaleDateString(loc(), { month: 'short', day: 'numeric' })}</span> : null}
             </div>
           )}
         </div>

@@ -5,6 +5,7 @@
 import type { Db, IgAccount, Session, Site } from './types';
 import { humanCheckUntil } from './humanCheck';
 import { linkOn, localDate, postGap, postTarget, sameHandle, sitesOf, watchOnlyOn } from './warmup';
+import { holdFor } from './postTime';
 
 /** Extra runs a day when the user has not set a number (0 = none). */
 export const EXTRA_RUNS_DEFAULT = 4;
@@ -65,7 +66,7 @@ export function lastPostAt(d: Pick<Db, 'reels' | 'posts'> & Partial<Pick<Db, 'se
 }
 
 /** Every platform where posts are still owed today (target not met), with when the next one may go. */
-export function postsOwed(d: Pick<Db, 'igAccounts' | 'sessions' | 'reels' | 'posts'>, now = Date.now()): PostOwed[] {
+export function postsOwed(d: Pick<Db, 'igAccounts' | 'sessions' | 'reels' | 'posts'> & { settings?: Pick<Db['settings'], 'postTime'>; learnUndo?: string[] }, now = Date.now()): PostOwed[] {
   const today = localDate(new Date(now));
   const out: PostOwed[] = [];
   for (const a of d.igAccounts) {
@@ -77,14 +78,16 @@ export function postsOwed(d: Pick<Db, 'igAccounts' | 'sessions' | 'reels' | 'pos
       const t = postTarget(a, site, d.sessions, today, d.reels, d.igAccounts.length === 1);
       if (t.target - t.done <= 0) continue;
       const last = lastPostAt(d, a, site);
-      out.push({ handle: a.handle, site, left: t.target - t.done, done: t.done, at: last ? last + postGap(a, site) * 60_000 : now });
+      // Held for the platform's best posting slot when it is still ahead today (shared/postTime.ts; Settings.postTime).
+      const hold = d.settings ? holdFor(d.reels, d.settings.postTime, a, site, t.target - t.done, postGap(a, site), now, new Set(d.learnUndo ?? [])) : 0;
+      out.push({ handle: a.handle, site, left: t.target - t.done, done: t.done, at: Math.max(last ? last + postGap(a, site) * 60_000 : now, hold) });
     }
   }
   return out;
 }
 
 /** Owed and allowed now (or within a couple of minutes). */
-export const postsDueNow = (d: Pick<Db, 'igAccounts' | 'sessions' | 'reels' | 'posts'>, now = Date.now()): PostOwed[] => postsOwed(d, now).filter((p) => p.at <= now + 2 * 60_000);
+export const postsDueNow = (d: Pick<Db, 'igAccounts' | 'sessions' | 'reels' | 'posts'> & { settings?: Pick<Db['settings'], 'postTime'>; learnUndo?: string[] }, now = Date.now()): PostOwed[] => postsOwed(d, now).filter((p) => p.at <= now + 2 * 60_000);
 
 /** A report file is an extra run's ("run-…-extra.txt"). */
 export const isExtraReport = (file: string): boolean => /-extra\.(txt|json)$/.test(file);

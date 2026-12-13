@@ -397,7 +397,7 @@ export function drawReel(ctx: Ctx, input: FrameInput): Timing {
   // Slideshows write the disclaimer into their own footer, inside the part every picture shape keeps.
   // Duo reels: on the desk's front, under the two characters.
   // Lecture reels place their own (under the board, lower on the closing card).
-  if (input.preset !== 'slides' && input.preset !== 'lecture') disclaimer(ctx, env, input.preset === 'duo' ? 1672 : input.preset === 'pixel' ? 1884 : input.preset === 'hose' ? 1770 : input.preset === 'tv' ? 1700 : 1585);
+  if (input.preset !== 'slides' && input.preset !== 'lecture') disclaimer(ctx, env, input.preset === 'duo' ? 1672 : input.preset === 'pixel' ? 1884 : input.preset === 'hose' ? 1770 : input.preset === 'tv' ? 1700 : input.preset === 'mind' ? 1790 : 1585);
   finish(ctx, env);
   // Over the vignette and grain, so the brand's banner shows as they made it.
   if (banner) drawBanner(ctx, banner);
@@ -492,14 +492,20 @@ export function imagePaths(fields: Fields): string[] {
 }
 
 /** Load every picture a reel needs before frames are drawn for export or stills. */
+/** Presets with files of their own (3D models, skies) load them here, before frames are drawn for good. */
+type Preloader = (fields: Fields, onLoad?: () => void) => Promise<void>;
+const preloaders: Preloader[] = [];
+export const registerPreloader = (fn: Preloader): void => void preloaders.push(fn);
+
 export async function preloadImages(fields: Fields, onLoad?: () => void): Promise<void> {
-  await Promise.all(
-    imagePaths(fields).map((p) =>
+  await Promise.all([
+    ...imagePaths(fields).map((p) =>
       imageEntry(p).ready.then(() => {
         onLoad?.();
       }),
     ),
-  );
+    ...preloaders.map((fn) => fn(fields, onLoad).catch((e) => console.warn('[preload]', e))),
+  ]);
 }
 
 /** Webfonts load lazily; make sure every face the engine uses is ready before drawing frames that get encoded. */

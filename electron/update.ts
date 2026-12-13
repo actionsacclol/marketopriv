@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { UpdateInfo } from '../shared/types';
 import { pickRelease, releaseFileName, trustedDownload } from '../shared/release';
+import * as instance from './instance';
 
 // When Marketo starts, and every 12 hours after, it reads its own download page on krypt.cc. If an installer there
 // has a higher version than this install, the sidebar says so. One click downloads the installer to Downloads, and a
@@ -148,6 +149,10 @@ export async function installUpdate(): Promise<void> {
   if (runGoing()) throw new Error('An autopilot run is working right now. Install when it has finished (the Autopilot page shows it), so the run is not cut off.');
   const file = download.path;
   if (process.platform === 'win32') {
+    // The other profile windows close themselves first (each saves its data): the installer would kill them.
+    const others = [...instance.running().keys()].filter((id) => id !== instance.OWN);
+    for (const id of others) instance.requestStop(id);
+    for (let i = 0; i < 30 && [...instance.running().keys()].some((id) => id !== instance.OWN); i++) await new Promise((r) => setTimeout(r, 1000));
     spawn(file, [], { detached: true, stdio: 'ignore' }).unref();
     logFn('info', `Running the installer ${file} and closing the hub`);
     setTimeout(() => app.quit(), 800);

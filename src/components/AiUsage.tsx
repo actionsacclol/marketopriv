@@ -1,3 +1,4 @@
+import { loc } from '../i18n';
 import { useEffect, useState } from 'react';
 import { refreshAutopilot, useApp } from '../state/store';
 import { Check } from 'lucide-react';
@@ -11,6 +12,7 @@ import {
   USAGE_TIER_IDS,
   costAt,
   withSaver,
+  planShares,
   fmtTokens,
   fmtUsd,
   priceOf,
@@ -82,7 +84,7 @@ export function ModelPicker({ value, onPick, disabled, app }: { value: string | 
 
 const dayLabel = (d: string): string => {
   const t = new Date(`${d}T12:00`);
-  return Number.isNaN(t.getTime()) ? d : t.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  return Number.isNaN(t.getTime()) ? d : t.toLocaleDateString(loc(), { weekday: 'short', month: 'short', day: 'numeric' });
 };
 
 /** One line for a run's report: steps, tokens, cost, model. */
@@ -290,6 +292,11 @@ export function HistoryCard({ rows, measurable }: { rows: RunUsage[]; measurable
   };
   const week = sum(within(7));
   const month = sum(within(30));
+  // The AI plan's own meter (Claude Code reports it in every run): what each run took of the week.
+  const shares = planShares(rows);
+  const lastPlan = [...rows].sort((a, b) => b.at.localeCompare(a.at)).find((r) => r.plan?.week !== undefined)?.plan;
+  const hasPlan = shares.size > 0;
+  const pctOf = (v: number): string => `${Math.round(v * 100)}%`;
   return (
       <Card className="space-y-3">
         <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
@@ -297,6 +304,12 @@ export function HistoryCard({ rows, measurable }: { rows: RunUsage[]; measurable
             <div className="text-xs text-white/70">
               Last 7 days: <span className="font-mono text-white">{fmtTokens(week.tokens)}</span> tokens{week.priced ? `, ${fmtUsd(week.cost)}` : ''} · last 30: <span className="font-mono text-white">{fmtTokens(month.tokens)}</span>
               {month.priced ? `, ${fmtUsd(month.cost)}` : ''}
+            </div>
+          )}
+          {lastPlan?.week !== undefined && (
+            <div className="text-xs text-white/70">
+              Your AI plan: <span className="font-mono text-white">{pctOf(lastPlan.week)}</span> of this week used when the last run started
+              {lastPlan.resetsAt ? `, resets ${new Date(lastPlan.resetsAt * 1000).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}` : ''}
             </div>
           )}
         </div>
@@ -312,6 +325,7 @@ export function HistoryCard({ rows, measurable }: { rows: RunUsage[]; measurable
                   <th className="px-3 py-1.5 text-right font-medium">Tokens</th>
                   <th className="px-3 py-1.5 text-right font-medium">Written</th>
                   <th className="px-3 py-1.5 text-right font-medium">API price</th>
+                  {hasPlan && <th className="px-3 py-1.5 text-right font-medium">Plan</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5">
@@ -329,6 +343,11 @@ export function HistoryCard({ rows, measurable }: { rows: RunUsage[]; measurable
                       <td className="px-3 py-1.5 text-right font-mono">{fmtTokens(s.tokens)}</td>
                       <td className="px-3 py-1.5 text-right font-mono">{fmtTokens(list.reduce((n, r) => n + r.output, 0))}</td>
                       <td className="px-3 py-1.5 text-right font-mono">{s.priced ? fmtUsd(s.cost) : '—'}</td>
+                      {hasPlan && (
+                        <td className="px-3 py-1.5 text-right font-mono">
+                          {list.some((r) => shares.has(r.key)) ? `${pctOf(list.reduce((n, r) => n + (shares.get(r.key) ?? 0), 0))} of week` : '—'}
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -337,7 +356,7 @@ export function HistoryCard({ rows, measurable }: { rows: RunUsage[]; measurable
           </div>
         )}
         <p className="text-[11px] leading-relaxed text-krypt-muted">
-          Counted: autopilot runs (as the AI app reports them when a run ends) and the built-in chat. Not counted: anything you do by talking to your own AI app yourself. Marketo never sees those tokens. "Written" is what the AI wrote; the rest is what it read.
+          Counted: autopilot runs (as the AI app reports them when a run ends) and the built-in chat. Not counted: anything you do by talking to your own AI app yourself. Marketo never sees those tokens. "Written" is what the AI wrote; the rest is what it read. "Plan" is how far your AI plan's weekly meter moved over those runs, as Claude Code reports it; it also counts anything else you used the plan for in between.
         </p>
       </Card>
   );

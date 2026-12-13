@@ -27,6 +27,52 @@ export interface RunUsage {
   turns?: number;
   minutes?: number;
   profileId?: string;
+  /** The AI plan's own meter as Claude Code reported it at the run's start (rate_limit_event). */
+  plan?: PlanMeter;
+}
+
+/** How much of the AI plan's windows is used (0-1), and when the week window resets (unix seconds). */
+export interface PlanMeter {
+  week?: number;
+  fiveHour?: number;
+  resetsAt?: number;
+}
+
+/** The plan meter at the START of a run (Claude Code sends it once, before the run's own use counts): the first one in
+ *  the stream-json, filled in from later ones field by field (token swarm 2026-12-12; release audit). */
+export function planMeterIn(raw: string): PlanMeter | undefined {
+  let found: PlanMeter | undefined;
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line.includes('rate_limit_event')) continue;
+    try {
+      const o = JSON.parse(line) as { type?: string; rate_limit_info?: { unifiedWindows?: Record<string, { utilization?: unknown; resetsAt?: unknown }> } };
+      const w = o.type === 'rate_limit_event' ? o.rate_limit_info?.unifiedWindows : undefined;
+      if (!w) continue;
+      const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+      const wk = w.seven_day;
+      const fh = w.five_hour;
+      const m: PlanMeter = { week: num(wk?.utilization), fiveHour: num(fh?.utilization), resetsAt: num(wk?.resetsAt) };
+      if (m.week === undefined && m.fiveHour === undefined) continue;
+      found = { week: found?.week ?? m.week, fiveHour: found?.fiveHour ?? m.fiveHour, resetsAt: found?.week !== undefined ? found.resetsAt : m.week !== undefined ? m.resetsAt : found?.resetsAt };
+    } catch {
+      /* not a whole event */
+    }
+  }
+  return found;
+}
+
+/** What each run took of the plan's week: the meter at the start of the NEXT run in the same week minus its own (the
+ *  meter is read at a run's start). The newest run has no share yet; nor does one whose next run is in another week. */
+export function planShares(rows: RunUsage[]): Map<string, number> {
+  const out = new Map<string, number>();
+  const list = [...rows].sort((a, b) => a.at.localeCompare(b.at)).filter((r) => r.plan?.week !== undefined);
+  for (let i = 0; i + 1 < list.length; i++) {
+    const p = list[i].plan!;
+    const n = list[i + 1].plan!;
+    if (p.resetsAt !== n.resetsAt) continue;
+    out.set(list[i].key, Math.max(0, n.week! - p.week!));
+  }
+  return out;
 }
 
 export interface TokenCount {
@@ -121,7 +167,7 @@ export const tierOf = (t: string | undefined): TierSpec => USAGE_TIERS[(USAGE_TI
 /** What the tier's settings are, in one line ("Sonnet · 1 run a day · 2 platforms a run · token saver"). */
 export function tierSummary(t: TierSpec): string {
   const model = CLAUDE_MODELS.find((m) => m.id === t.model)?.label ?? t.model;
-  return [model, `${t.times.length} run${t.times.length === 1 ? '' : 's'} a day`, t.platformsPerRun ? `${t.platformsPerRun} platforms a run` : 'every platform each run', `~${t.runMin} min a run`, t.saver ? 'token saver' : ''].filter(Boolean).join(' · ');
+  return [model, `${t.times.length} run${t.times.length === 1 ? '' : 's'} a day`, t.platformsPerRun ? `${t.platformsPerRun} platforms a run` : 'every platform each run', t.id === 'low' ? '1 account a run' : t.id === 'medium' ? '2 accounts a run' : '', `~${t.runMin} min a run`, t.saver ? 'token saver' : ''].filter(Boolean).join(' · ');
 }
 
 /**
@@ -207,7 +253,7 @@ export function fmtUsd(n: number): string {
  * the report text, the usage, and anything that should be shown as a warning. `out` is that JSON file's content
  * ('' when there is none, as with an app that only prints text).
  */
-export function readRunOutput(out: string): { text: string; usage?: TokenCount & { model?: string; cost?: number; turns?: number; minutes?: number }; warnings: string[] } {
+export function readRunOutput(out: string): { text: string; usage?: TokenCount & { model?: string; cost?: number; turns?: number; minutes?: number; plan?: PlanMeter }; warnings: string[] } {
   const raw = out.trim();
   if (!raw) return { text: '', warnings: [] };
   type Result = {
@@ -262,4 +308,73 @@ export function readRunOutput(out: string): { text: string; usage?: TokenCount &
     warnings,
     usage: { ...usage, model: main, cost: typeof j.total_cost_usd === 'number' ? j.total_cost_usd : undefined, turns: j.num_turns, minutes: typeof j.duration_ms === 'number' ? Math.round(j.duration_ms / 60_000) : undefined },
   };
+}
+
+// ── The AI plan's usage limit ──
+// A run that starts after the user's plan ran out ends at once with a line like Claude Code's "You've hit your Fable
+// limit · resets Dec 11, 6am (America/Chicago)". The hub reads that line to know until when runs would fail the same way.
+
+export interface AiLimit {
+  /** The model or plan part that ran out ("Fable"), when the line names it. */
+  model?: string;
+  /** When it resets (ms since 1970); a guess an hour ahead when the line gives no time. */
+  until: number;
+  /** The line as the AI app wrote it. */
+  line: string;
+}
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+/** The offset of a time zone from UTC at a moment, in ms (local wall time minus UTC). */
+function zoneOffset(at: number, zone: string): number {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' }).formatToParts(new Date(at));
+  const n = (t: string): number => Number(parts.find((p) => p.type === t)?.value ?? 0);
+  return Date.UTC(n('year'), n('month') - 1, n('day'), n('hour') % 24, n('minute'), n('second')) - Math.floor(at / 1000) * 1000;
+}
+
+/** A wall time (year, month 0-11, day, hour, minute) in a time zone (or this computer's), as ms since 1970. */
+function wallTime(y: number, mo: number, d: number, h: number, mi: number, zone?: string): number {
+  if (!zone) return new Date(y, mo, d, h, mi).getTime();
+  const guess = Date.UTC(y, mo, d, h, mi);
+  let t = guess - zoneOffset(guess, zone);
+  t = guess - zoneOffset(t, zone);
+  return t;
+}
+
+/** The usage-limit line in what a run printed, and when that limit resets. Null when the run did not hit one. */
+export function parseLimit(text: string, now = Date.now()): AiLimit | null {
+  // Older Claude Code: "Claude AI usage limit reached|1733900000".
+  const epoch = /usage limit reached\|(\d{10})\b/i.exec(text);
+  if (epoch) return { until: Number(epoch[1]) * 1000, line: 'Claude AI usage limit reached' };
+  const m = /(?:\b(?:you(?:'|’)ve|you have) |^Limit: )?(?:hit|reached) your ([^\n·.]{0,30}?)\s*(?:usage )?limit[^\n]{0,120}|\b(?:usage|session|weekly|5-hour) limit reached[^\n]{0,120}/i.exec(text);
+  if (!m) return null;
+  const line = m[0].replace(/\\n.*$/, '').replace(/["\\]+$/, '').trim();
+  const model = m[1]?.trim() && !/^usage$/i.test(m[1].trim()) ? m[1].trim() : undefined;
+  const r = /resets\s+(?:(?:at|on)\s+)?(?:([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([A-Za-z_]+(?:\/[A-Za-z_+-]+)*)\))?/i.exec(line);
+  let until = now + 3600_000;
+  if (r) {
+    let zone: string | undefined = r[6];
+    try {
+      if (zone) new Intl.DateTimeFormat('en-US', { timeZone: zone });
+    } catch {
+      zone = undefined;
+    }
+    let h = Number(r[3]) % 12;
+    if (!r[5]) h = Number(r[3]) % 24;
+    else if (r[5].toLowerCase() === 'pm') h += 12;
+    const mi = Number(r[4] ?? 0);
+    // Today's date where the limit's clock is.
+    const here = zone ? new Date(now + zoneOffset(now, zone)) : new Date(now);
+    const [y, mo0, d0] = zone ? [here.getUTCFullYear(), here.getUTCMonth(), here.getUTCDate()] : [here.getFullYear(), here.getMonth(), here.getDate()];
+    const mo = r[1] ? MONTHS.indexOf(r[1].slice(0, 3).toLowerCase()) : mo0;
+    if (mo >= 0) {
+      const d = r[2] ? Number(r[2]) : d0;
+      let t = wallTime(y, mo, d, h, mi, zone);
+      // A date that already went by is next year's (Dec 31 seen in January); a bare time that went by is tomorrow's.
+      if (r[1] && t < now - 86_400_000 * 2) t = wallTime(y + 1, mo, d, h, mi, zone);
+      else if (!r[1] && t <= now) t += 86_400_000;
+      if (Number.isFinite(t) && t > now - 3600_000 && t < now + 31 * 86_400_000) until = t;
+    }
+  }
+  return { model, until, line };
 }

@@ -1,7 +1,7 @@
 {
   "name": "krypt-marketo",
   "productName": "Krypt Marketo",
-  "version": "1.6.2",
+  "version": "2.0.0",
   "description": "Make Instagram reels and run Instagram accounts with any AI: preset reel generator, built-in Instagram browser with enforced limits, stats, and an MCP server.",
   "main": "dist-electron/main.js",
   "author": {
@@ -84,6 +84,10 @@
       {
         "from": "resources/tools",
         "to": "resources/tools"
+      },
+      {
+        "from": "resources/myvoice",
+        "to": "resources/myvoice"
       }
     ],
     "asar": true,

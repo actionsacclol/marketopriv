@@ -1,3 +1,4 @@
+import { LanguagePicker } from '../components/LanguagePicker';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, AtSign, Bot, RefreshCw, Boxes, Briefcase, Check, Chrome, Clapperboard, CircleAlert, CircleCheck, Copy, ExternalLink, Facebook, ImageIcon, Instagram, MessageCircle, Music2, Pin, Play, Scissors, X, Youtube } from 'lucide-react';
 import type { Brand, ClientInfo, ClipSettings, IgAccount, NetProfile, Network, ProfileScan, Site } from '@shared/types';
@@ -470,6 +471,9 @@ export default function Wizard() {
     canNext = mode !== null;
     body = (
       <>
+        <div className="mb-4 flex justify-end">
+          <LanguagePicker />
+        </div>
         <h1 className="text-3xl font-bold tracking-tight text-white">Welcome to Krypt Marketo</h1>
         <p className="mt-2 max-w-2xl text-sm text-krypt-muted">
           Marketo makes short videos and runs your social accounts with the AI you already use: posting, warming up new accounts, replying to comments and messages, and learning what works. Setup takes 10 to 20 minutes, most of it in Chrome and in your AI app. You can look around first and finish it later from Home.

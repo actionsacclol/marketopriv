@@ -1,3 +1,4 @@
+import { loc } from '../i18n';
 import { useState } from 'react';
 import { AlertTriangle, Check, Copy, ExternalLink, Flame, Users, Youtube } from 'lucide-react';
 import type { IgAccount, Site } from '@shared/types';
@@ -76,7 +77,7 @@ function Calendar({ a, site, start }: { a: IgAccount; site: Site; start: string 
       <div className="mt-2 min-h-4 text-[11px] text-krypt-muted">
         {hv ? (
           <span className="font-mono">
-            {hv.d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })} · {Math.round(hv.t.minutes)} min
+            {hv.d.toLocaleDateString(loc(), { weekday: 'short', month: 'short', day: 'numeric' })} · {Math.round(hv.t.minutes)} min
             {keys.map((k) => ` · ${hv.t[k]} ${quotaLabel(k, site) === 'messages' ? 'DMs' : quotaLabel(k, site)}`).join('')}
           </span>
         ) : (
@@ -233,7 +234,7 @@ function AccountWarmup({ a }: { a: IgAccount }) {
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-100">
             <AlertTriangle className="h-4 w-4 shrink-0" />
             <span className="min-w-0 flex-1">
-              Read-only on {L} until {new Date(hold).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' })}: {L} asked this account to prove it is human, so the browser only scrolls and reads there. Clear it if that was you signing in.
+              Read-only on {L} until {new Date(hold).toLocaleString(loc(), { weekday: 'short', hour: 'numeric', minute: '2-digit' })}: {L} asked this account to prove it is human, so the browser only scrolls and reads there. Clear it if that was you signing in.
             </span>
             <GhostButton small onClick={() => patch({ humanCheck: Object.fromEntries(Object.entries(a.humanCheck ?? {}).filter(([k]) => k !== site)) })}>
               Clear
@@ -247,7 +248,7 @@ function AccountWarmup({ a }: { a: IgAccount }) {
       ) : (
         <>
           <div className="grid gap-6 xl:grid-cols-2">
-            <Section title={`Today on ${L} · ${new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}`} description="Ceilings for this phase. The browser stops each action when its ceiling is reached. Each post adds a few minutes on top for uploading.">
+            <Section title={`Today on ${L} · ${new Date().toLocaleDateString(loc(), { weekday: 'long', month: 'short', day: 'numeric' })}`} description="Ceilings for this phase. The browser stops each action when its ceiling is reached. Each post adds a few minutes on top for uploading.">
               <Card className="space-y-3">
                 {keys.map((k) => (
                   <Meter key={k} label={label(k, site)} done={Math.round(plan.done[k] * 10) / 10} limit={k === 'minutes' ? q.minutes + POST_MINUTES * plan.done.posts : q[k]} />

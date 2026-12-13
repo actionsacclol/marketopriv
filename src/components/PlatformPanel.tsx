@@ -1,3 +1,4 @@
+import { loc } from '../i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Check, ExternalLink, Plus, X } from 'lucide-react';
 import type { IgAccount, Site } from '@shared/types';
@@ -145,7 +146,7 @@ function PanelBody({ a, s, home, onPick, onClose }: { a: IgAccount; s: SiteState
                 <tbody className="divide-y divide-white/5 text-white/85">
                   {days.map((d, i) => (
                     <tr key={d.day}>
-                      <td className="px-3 py-1.5">{i === 0 ? 'Today' : new Date(d.day + 'T12:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}</td>
+                      <td className="px-3 py-1.5">{i === 0 ? 'Today' : new Date(d.day + 'T12:00').toLocaleDateString(loc(), { weekday: 'short', month: 'short', day: 'numeric' })}</td>
                       <td className="px-2 py-1.5 text-right">{d.posts || '·'}</td>
                       {showEngagement && <td className="px-2 py-1.5 text-right">{d.minutes || '·'}</td>}
                       {showEngagement && <td className="px-2 py-1.5 text-right">{d.likes || '·'}</td>}
@@ -158,7 +159,7 @@ function PanelBody({ a, s, home, onPick, onClose }: { a: IgAccount; s: SiteState
             </div>
             <p className="text-xs text-krypt-muted">
               {last
-                ? `${fmtNum(last.followers)} followers${weekAgo ? ` (${last.followers - weekAgo.followers >= 0 ? '+' : ''}${fmtNum(last.followers - weekAgo.followers)} in a week)` : ''} · ${fmtNum(last.following)} following, as of ${new Date(last.at).toLocaleDateString()}`
+                ? `${fmtNum(last.followers)} followers${weekAgo ? ` (${last.followers - weekAgo.followers >= 0 ? '+' : ''}${fmtNum(last.followers - weekAgo.followers)} in a week)` : ''} · ${fmtNum(last.following)} following, as of ${new Date(last.at).toLocaleDateString(loc())}`
                 : 'No follower count read yet on this platform.'}
             </p>
           </section>

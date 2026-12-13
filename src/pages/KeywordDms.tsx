@@ -1,3 +1,4 @@
+import { loc } from '../i18n';
 import { useState } from 'react';
 import { Check, CircleAlert, MessageSquareText, Pencil, Plus, Trash2, X } from 'lucide-react';
 import type { KeywordDm, KeywordSite } from '@shared/keywordDms';
@@ -27,7 +28,7 @@ const when = (iso: string): string => {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   const today = new Date().toDateString() === d.toDateString();
-  return today ? d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  return today ? d.toLocaleTimeString(loc(), { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString(loc(), { month: 'short', day: 'numeric' });
 };
 
 export default function KeywordDms() {

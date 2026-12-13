@@ -1,9 +1,13 @@
+import { followersAll, type PostFollowers } from '@shared/grow';
 import { MessagesSquare, AtSign, ExternalLink, Facebook, Instagram, Lightbulb, MessageCircle, Music2, Pin, Trash2, TrendingUp, Youtube } from 'lucide-react';
 import type { IgAccount, Reel, Site } from '@shared/types';
 import { hookGroups, hookLine, pct, resultOf, type ReelResult } from '@shared/score';
 import { SITES, SITE_LABEL, linkOn, localDate, netOf, postTarget, sameHandle, siteOn } from '@shared/warmup';
 import { formatById } from '@shared/formats';
+import { METRIC_LABEL, coverage } from '@shared/metricsGuide';
+import { useMemo, useState } from 'react';
 import { Card, Empty, Page, Section, Stat } from '../components/ui';
+import { LearnedPanel } from '../components/LearnedPanel';
 import { useShowMore } from '../components/ShowMore';
 import { useApp } from '../state/store';
 import { cls, fmtDate, fmtNum } from '../lib/format';
@@ -78,7 +82,9 @@ function PlatformCard({ site }: { site: Site }) {
 
 const scoreTone = (s: number): string => (s >= 60 ? 'text-emerald-400' : s >= 35 ? 'text-amber-300' : 'text-white/60');
 
-function Row({ x, rank }: { x: ReelResult; rank: number }) {
+type SiteResult = ReelResult & { site: Site };
+
+function Row({ x, rank, fol }: { x: SiteResult; rank: number; fol?: PostFollowers }) {
   const go = useApp((s) => s.go);
   const m = x.m;
   return (
@@ -86,9 +92,9 @@ function Row({ x, rank }: { x: ReelResult; rank: number }) {
       <td className="py-2 pl-3 pr-2 font-mono text-xs text-krypt-muted">{rank}</td>
       <td className={cls('px-2 font-mono text-base font-semibold', scoreTone(x.score))}>{x.score}</td>
       <td className="max-w-[320px] px-2">
-        <div className="truncate text-sm font-medium">{x.reel.title}</div>
+        <div data-notranslate="" className="truncate text-sm font-medium">{x.reel.title}</div>
         <div className="truncate text-[11px] text-krypt-muted">
-          {x.reel.format ? formatById(x.reel.format)?.name ?? x.reel.format : x.reel.preset}
+          {x.reel.format ? formatById(x.reel.format)?.name ?? x.reel.format : x.reel.preset} ·           {SITE_LABEL[x.site]}
           {x.reel.trial ? ' · trial' : ''} · “{x.reel.hook ?? hookLine(x.reel)}”
         </div>
       </td>
@@ -98,7 +104,10 @@ function Row({ x, rank }: { x: ReelResult; rank: number }) {
       <td className="px-2 text-right font-mono text-xs">{pct(x.shareRate)}</td>
       <td className="px-2 text-right font-mono text-xs">{pct(x.saveRate)}</td>
       <td className="px-2 text-right font-mono text-xs">{pct(x.likeRate)}</td>
-      <td className="px-2 pr-3 text-right font-mono text-xs">{pct(x.followRate, 2)}</td>
+      <td className="px-2 text-right font-mono text-xs">{pct(x.followRate, 2)}</td>
+      <td className="px-2 pr-3 text-right font-mono text-xs" title={fol ? (fol.source === 'read' ? 'The platform\'s own count' : 'Estimated from the follower count before and about two days after the post, less the usual daily growth') : 'Not enough follower readings around this post'}>
+        {fol ? `${fol.source === 'estimate' ? '≈' : ''}${fol.gain > 0 ? '+' : ''}${fol.gain}` : '—'}
+      </td>
     </tr>
   );
 }
@@ -106,10 +115,24 @@ function Row({ x, rank }: { x: ReelResult; rank: number }) {
 export default function Results() {
   const db = useApp((s) => s.db)!;
   const toast = useApp((s) => s.toast);
-  const results = db.reels
-    .map((r) => resultOf(r))
-    .filter((x): x is ReelResult => !!x)
-    .sort((a, b) => b.score - a.score);
+  // Every platform's numbers, not only Instagram's (user, 2026-12-12: the share rate read 0% because Instagram reads
+  // rarely had shares). A number never read is left out of the averages, not counted as 0.
+  const [only, setOnly] = useState<Site | 'all'>('all');
+  const all = useMemo(
+    () => db.reels.flatMap((r) => SITES.filter((s) => s !== 'discord').map((s) => { const x = resultOf(r, s); return x ? ({ ...x, site: s } as SiteResult) : null; })).filter((x): x is SiteResult => !!x),
+    [db.reels],
+  );
+  const shownSites = SITES.filter((s) => all.some((x) => x.site === s));
+  // Followers each post brought (shared/grow.ts): read when the platform says, else estimated.
+  const fols = useMemo(() => followersAll(db), [db.reels, db.accounts, db.igAccounts]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Ranked only with 100+ views and two or more numbers read: a 4-view post with only its likes read scored 100.
+  const known = (x: ReelResult): number => [x.hold, x.skip, x.shareRate, x.saveRate, x.likeRate, x.commentRate, x.followRate].filter((v) => v !== null && v !== undefined).length;
+  const rankable = (x: ReelResult): boolean => x.base >= 100 && known(x) >= 2;
+  const inSite = all.filter((x) => only === 'all' || x.site === only);
+  const results = inSite.filter(rankable).sort((a, b) => b.score - a.score);
+  const small = inSite.length - results.length;
+  const cover = (only === 'all' ? shownSites : [only]).map((s) => ({ s, c: coverage(all.filter((x) => x.site === s).map((x) => x.m), s) })).filter((x) => x.c.length);
+  const count = (f: (x: ReelResult) => number | null): number => results.filter((x) => f(x) !== null).length;
   const groups = hookGroups(db.reels);
   const posted = db.reels.filter((r) => r.status === 'posted');
   const waiting = posted.filter((r) => !r.metrics?.length);
@@ -127,10 +150,14 @@ export default function Results() {
       <div className="space-y-6">
         <div className="grid grid-cols-4 gap-4">
           <Stat label="Posted" value={posted.length} sub={waiting.length ? `${waiting.length} waiting for numbers` : 'all measured'} />
-          <Stat label="Avg hold" value={pct(avg((x) => x.hold), 0)} sub="avg watch / length" accent />
-          <Stat label="Avg share rate" value={pct(avg((x) => x.shareRate))} sub="sends per account reached" />
+          <Stat label="Avg hold" value={pct(avg((x) => x.hold), 0)} sub={count((x) => x.hold) ? `avg watch / length · ${count((x) => x.hold)} of ${results.length} reads` : 'no watch times read yet'} accent />
+          <Stat label="Avg share rate" value={pct(avg((x) => x.shareRate))} sub={count((x) => x.shareRate) ? `per reach · ${count((x) => x.shareRate)} of ${results.length} reads` : 'no shares read yet'} />
           <Stat label="Hook tests" value={groups.length} sub={`${db.learnings.length} learning${db.learnings.length === 1 ? '' : 's'}`} />
         </div>
+
+        <Section title="What Marketo learned" description="The self-improving loop: what the numbers say on each platform so far, and what runs do about it.">
+          <LearnedPanel />
+        </Section>
 
         <Section title="Accounts by platform" description="Every account on each platform: followers (change over the last week), today's posts against its target, and what Marketo posted there. Your AI records follower counts with record_account_stats.">
           <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-4">
@@ -140,7 +167,30 @@ export default function Results() {
           </div>
         </Section>
 
-        <Section title="Ranked" description="Score 0–100: hold 30, shares 20, follows 15, saves 10, likes 10, skip 10, comments 5 (per account reached). For comparing our own reels.">
+        <Section title="Ranked" description="Score 0–100: hold 30, shares 20, follows 15, saves 10, likes 10, skip 10, comments 5 (per account reached). A number that was not read is left out, never counted as 0. Posts under 100 views or with only one number read are not ranked.">
+          <div className="mb-3 flex flex-wrap gap-1.5">
+            {(['all', ...shownSites] as Array<Site | 'all'>).map((s) => (
+              <button key={s} onClick={() => setOnly(s)} className={cls('rounded-full border px-3 py-1 text-xs transition', only === s ? 'border-krypt-purple/60 bg-krypt-purple/15 text-white' : 'border-white/10 text-krypt-muted hover:text-white')}>
+                {s === 'all' ? 'All platforms' : SITE_LABEL[s]}
+              </button>
+            ))}
+          </div>
+          {cover.length > 0 && (
+            <Card className="mb-3 space-y-1.5">
+              <div className="text-xs font-semibold text-white">How complete the numbers are</div>
+              {cover.map(({ s, c }) => (
+                <div key={s} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                  <span className="w-28 shrink-0 text-white/85">{SITE_LABEL[s]}</span>
+                  {c.map((k) => (
+                    <span key={k.key} className={cls('font-mono', k.have === 0 ? 'text-rose-300/90' : k.have < k.of / 2 ? 'text-amber-200/90' : 'text-emerald-200/90')}>
+                      {`${METRIC_LABEL[k.key]} ${k.have}/${k.of}`}
+                    </span>
+                  ))}
+                </div>
+              ))}
+              <p className="text-[11px] text-krypt-muted">Runs now read each post from the platform's analytics page and read a thin one again once, so the gaps fill in on new posts.</p>
+            </Card>
+          )}
           {results.length ? (
             <Card padded={false} className="overflow-hidden">
               <table className="w-full">
@@ -155,16 +205,18 @@ export default function Results() {
                     <th className="px-2 text-right">Shares</th>
                     <th className="px-2 text-right">Saves</th>
                     <th className="px-2 text-right">Likes</th>
-                    <th className="px-2 pr-3 text-right">Follows</th>
+                    <th className="px-2 text-right">Follows</th>
+                    <th className="px-2 pr-3 text-right" title="Followers this post brought (≈ = estimated from follower readings)">New followers</th>
                   </tr>
                 </thead>
                 <tbody>
                   {ranked.shown.map((x, i) => (
-                    <Row key={x.reel.id} x={x} rank={i + 1} />
+                    <Row key={`${x.reel.id}-${x.site}`} x={x} rank={i + 1} fol={fols.get(x.site)?.get(x.reel.id)} />
                   ))}
                 </tbody>
               </table>
               {ranked.more && <div className="border-t border-white/5">{ranked.more}</div>}
+              {small > 0 && <div className="border-t border-white/5 px-3 py-2 text-[11px] text-krypt-muted">{`${small} more not ranked yet (under 100 views or only one number read).`}</div>}
             </Card>
           ) : (
             <Empty icon={<TrendingUp className="h-6 w-6" />} title="No numbers yet">

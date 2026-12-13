@@ -1,3 +1,4 @@
+import { loc } from '../i18n';
 import type { AutopilotStatus, BrowserStatus, ChatState, ChromeStatus, ClientInfo, Db, IgAccount, McpStatus, Site } from '@shared/types';
 import { DEFAULT_TARGETS, SITES, SITE_LABEL, isNetwork, limitsOf, linkOn, localDate, netOf, postTarget, sameHandle, sitesOf, warmupDay, ytRecommended, ytWarmDay } from '@shared/warmup';
 import { isLongform } from '@shared/longform';
@@ -125,7 +126,7 @@ export function firstPostDue(a: IgAccount, db: Db, horizon = 30): FirstPost | nu
 /** "today", "tomorrow (Dec 1)" or "Dec 4". */
 export function dueWord(p: FirstPost): string {
   const [y, m, d] = p.date.split('-').map(Number);
-  const date = new Date(y, m - 1, d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const date = new Date(y, m - 1, d).toLocaleDateString(loc(), { month: 'short', day: 'numeric' });
   return p.inDays === 0 ? 'today' : p.inDays === 1 ? `tomorrow (${date})` : date;
 }
 

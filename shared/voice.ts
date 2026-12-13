@@ -57,6 +57,16 @@ export function setElevenNames(list: Array<{ id: string; name: string }>): void 
   for (const v of list) elNames.set(v.id, v.name);
 }
 
+// ── The user's own voices ("me:<id>", My voice) ─────────────────────────────
+/** Made from the user's own recordings and spoken on their computer (Chatterbox), free. */
+export const isMine = (v: string): boolean => /^me:[a-z0-9][a-z0-9-]{0,39}$/.test(v);
+const myNames = new Map<string, string>();
+/** The user's own voices by id (from the hub), so a reel can name one ("my voice", or its name). */
+export function setMyNames(list: Array<{ id: string; name: string }>): void {
+  myNames.clear();
+  for (const v of list) if (isMine(v.id)) myNames.set(v.id, v.name);
+}
+
 /** The ones to try first on the Voices page: the clearest of each kind. */
 export const FEATURED_VOICES = ['am_michael', 'am_fenrir', 'am_puck', 'af_heart', 'af_bella', 'af_nicole', 'bm_george', 'bf_emma'];
 
@@ -65,14 +75,17 @@ export function voiceId(name: string): string | null {
   const raw = name.trim();
   const k = raw.toLowerCase();
   if (!k) return null;
-  if (isEleven(raw)) return raw;
+  if (isEleven(raw) || isMine(raw)) return raw;
+  // "my voice" / "me" = the user's own voice (the first one, if they made several).
+  if (/^(my( own)? voice|me|mine)$/.test(k) && myNames.size) return [...myNames.keys()][0];
+  for (const [id, n] of myNames) if (n.toLowerCase() === k) return id;
   const kokoro = VOICES.find(([id, n]) => id === k || n.toLowerCase() === k)?.[0];
   if (kokoro) return kokoro;
   for (const [id, n] of elNames) if (n.toLowerCase() === k || id === raw || n.toLowerCase().split(/\s+-\s+/)[0] === k) return `el:${id}`;
   return null;
 }
 
-export const voiceName = (id: string): string => (isEleven(id) ? `${elNames.get(id.slice(3)) ?? 'ElevenLabs voice'} (ElevenLabs)` : (VOICES.find((v) => v[0] === id)?.[1] ?? id));
+export const voiceName = (id: string): string => (isMine(id) ? `${myNames.get(id) ?? 'My voice'} (your voice)` : isEleven(id) ? `${elNames.get(id.slice(3)) ?? 'ElevenLabs voice'} (ElevenLabs)` : (VOICES.find((v) => v[0] === id)?.[1] ?? id));
 
 // ── A tuned voice ──────────────────────────────────────────────────────────
 /** A built-in voice plus the user's tuning. Reels carry it as their voice_* fields. */
@@ -118,9 +131,11 @@ const clampTo = (v: unknown, r: { min: number; max: number }, d: number): number
 export function cleanTune(t: Partial<VoiceTune> | undefined): VoiceTune {
   const voice = voiceId(String(t?.voice ?? '')) ?? DEFAULT_TUNE.voice;
   const el = isEleven(voice);
+  // The user's own voice: spoken as it is (its pace is the user's own; no mixing, no pitch).
+  if (isMine(voice)) return { voice, blend: '', blendAmount: 0, speed: 1, pitch: 0, warmth: clampTo(t?.warmth, TUNE_RANGE.warmth, 0), clarity: clampTo(t?.clarity, TUNE_RANGE.clarity, 0) };
   const second = el ? null : voiceId(String(t?.blend ?? ''));
   const amount = clampTo(t?.blendAmount, TUNE_RANGE.blendAmount, 0);
-  const on = !!second && !isEleven(second) && second !== voice && amount > 0;
+  const on = !!second && !isEleven(second) && !isMine(second) && second !== voice && amount > 0;
   return {
     voice,
     blend: on ? second! : '',
@@ -182,15 +197,18 @@ export function describeTune(t: VoiceTune): string {
  */
 export function clipKey(t: VoiceTune, speed: number, say: string): string {
   const extra = [t.blend && t.blendAmount > 0 ? `b=${t.blend}:${t.blendAmount}` : '', t.pitch ? `p=${t.pitch}` : '', t.warmth ? `w=${t.warmth}` : '', t.clarity ? `c=${t.clarity}` : '', pronounceSig(say) ? `x=${pronounceSig(say)}` : ''].filter(Boolean).join(';');
-  return hashKey(`${t.voice}|${speed}|${say}${extra ? `|${extra}` : ''}`);
+  // k2: local voice clips made before the graphics-card check (2026-12-11) may be noise on some computers.
+  return hashKey(`${t.voice}|${speed}|${say}${extra ? `|${extra}` : ''}${isEleven(t.voice) ? '' : '|k2'}`);
 }
 
 /** The voice cache field: generated clips by key, and the mixed track for the current timing. */
 export interface VoiceCache {
   /** words = when each spoken word starts in the clip (ElevenLabs lines, from its timings).
    *  take = cut out of a longer take: it plays straight after the line before it, with no gap added, at the take's
-   *  own level (gain) so the loudness does not jump from sentence to sentence. */
-  clips: Record<string, { file: string; dur: number; words?: number[]; take?: 1; gain?: number }>;
+   *  own level (gain) so the loudness does not jump from sentence to sentence.
+   *  tight = a take line whose pauses were cut down (town stories, src/render/voice/index.ts tighten), with raw = the
+   *  line as it was bought, kept so a later version of the cut starts from it. */
+  clips: Record<string, { file: string; dur: number; words?: number[]; take?: 1; gain?: number; tight?: number; raw?: { file: string; dur: number; words?: number[] } }>;
   track?: string;
   sig?: string;
 }

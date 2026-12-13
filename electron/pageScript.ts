@@ -14,9 +14,51 @@ const RAW = String.raw`
   const DC = /^(www\.|canary\.|ptb\.)?discord\.com$/i.test(location.hostname);
   const INTER = 'a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=textbox],[role=searchbox],[role=combobox],[role=menuitem],[role=menuitemradio],[role=tab],[role=checkbox],[role=radio],[role=switch],[role=option],[contenteditable=""],[contenteditable=true]' + (DC ? ',[role=treeitem]' : '');
   const FIELDS = 'textarea,input[type=text],input[type=search],input:not([type]),[contenteditable=""],[contenteditable=true],[role=textbox]';
-  const M = { n: 0, els: new Map(), ids: new WeakMap(), path: '' };
+  const M = { n: 0, els: new Map(), ids: new WeakMap(), path: '', desc: new Map() };
   /** An element's number: the one it already has on this page, else the next free one. */
-  const numOf = (el) => { let id = M.ids.get(el); if (!id) { id = ++M.n; M.ids.set(el, id); } M.els.set(id, el); return id; };
+  const numOf = (el) => {
+    let id = M.ids.get(el);
+    if (!id) { id = ++M.n; M.ids.set(el, id); }
+    M.els.set(id, el);
+    if (!M.desc.has(id)) { try { M.desc.set(id, describe(el)); } catch (e) { /* found again only by number */ } }
+    return id;
+  };
+  /** The post a control sits in, by its link (the same post re-drawn by the page has the same one). */
+  function ctxOf(el) {
+    const art = el.closest('article,[role=article]');
+    if (!art) return '';
+    const a = art.querySelector('a[href*="/status/"],a[href*="/p/"],a[href*="/reel/"],a[href*="/video/"],a[href*="/post/"],a[href*="/pin/"],a[href*="/shorts/"],a[href*="watch?v="]');
+    return a ? (a.getAttribute('href') || '') : '';
+  }
+  /** What a numbered element is, kept so the same control can be found again after the page re-draws it. */
+  function describe(el) {
+    return { role: roleOf(el), name: nameOf(el), tag: el.tagName.toLowerCase(), href: el.getAttribute('href') || '', ctx: ctxOf(el), inDialog: !!el.closest('[role=dialog],dialog') };
+  }
+  /**
+   * A numbered element the page threw away and drew again (a re-render, a feed that refreshed): the one control
+   * now on the page with the same role, name, link and post takes over its number. Only when exactly one matches,
+   * so a "Like" among many is never guessed at.
+   */
+  function refind(ref) {
+    const d = M.desc.get(ref);
+    if (!d || !(d.name || d.href)) return null;
+    const hits = [];
+    for (const el of deepAll(INTER)) {
+      if (!el.isConnected || el.tagName.toLowerCase() !== d.tag || hidden(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1) continue;
+      if (roleOf(el) !== d.role || nameOf(el) !== d.name || (el.getAttribute('href') || '') !== d.href) continue;
+      if (!!el.closest('[role=dialog],dialog') !== d.inDialog || ctxOf(el) !== d.ctx) continue;
+      hits.push(el);
+      if (hits.length > 1) return null;
+    }
+    if (hits.length !== 1) return null;
+    M.els.set(ref, hits[0]);
+    M.ids.set(hits[0], ref);
+    return hits[0];
+  }
+  /** The element behind a number: the one listed, or the same control drawn again. */
+  const elOf = (ref) => { const el = M.els.get(ref); return el && el.isConnected ? el : refind(ref); };
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const cut = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
   const hidden = (el) => { const s = getComputedStyle(el); return s.display === 'none' || s.visibility === 'hidden' || s.visibility === 'collapse'; };
@@ -646,7 +688,10 @@ const RAW = String.raw`
     if (/\/(p|reel|reels)\/[A-Za-z0-9_-]+/.test(location.pathname)) url = location.href;
     else if (link) url = link.href;
     let creator = '';
-    for (const a of art.querySelectorAll('a[href^="/"]')) {
+    // A profile's own buttons (its header: Follow, Message) belong to the profile the page is.
+    const own = art === document && el.closest('header') ? /^\/([A-Za-z0-9._]{1,30})\/?$/.exec(location.pathname) : null;
+    if (own && !/^(explore|reels|direct|accounts|stories|p|reel)$/i.test(own[1])) creator = '@' + own[1];
+    else for (const a of art.querySelectorAll('a[href^="/"]')) {
       const m = /^\/([A-Za-z0-9._]{1,30})\/$/.exec(a.getAttribute('href') || '');
       if (m && clean(a.innerText).toLowerCase() === m[1].toLowerCase()) { creator = '@' + m[1]; break; }
     }
@@ -658,7 +703,7 @@ const RAW = String.raw`
     // every listing, so every listing was all new text and a number from the listing before could point at
     // something else). A new page, or a very long scroll, starts the numbers again.
     M.els = new Map();
-    if (location.pathname !== M.path || M.n > 1200) { M.path = location.pathname; M.n = 0; M.ids = new WeakMap(); }
+    if (location.pathname !== M.path || M.n > 1200) { M.path = location.pathname; M.n = 0; M.ids = new WeakMap(); M.desc = new Map(); }
     const lines = [];
     let chars = 0, more = 0;
     const maxLines = full ? 420 : 260, maxChars = full ? 26000 : 14000;
@@ -688,15 +733,32 @@ const RAW = String.raw`
         if (v) s += el.type === 'password' ? ' value=(hidden)' : ' value="' + cut(v, 140) + '"';
       }
       if (tag === 'a') {
-        const h = (el.getAttribute('href') || '').replace(/^https?:\/\/((www|studio|m|mobile)\.)?(instagram|youtube|x|twitter|discord)\.com/, '');
-        if (h && h !== '#') s += ' -> ' + cut(h, 70);
+        // The open page's own origin, tracking parameters and a link that only repeats its own name are left out (token
+        // swarm 2026-12-12). Other hosts stay whole (a youtube.com link on Studio, an x.com link in Discord) and so do ids
+        // such as ?v= and ?id= (release audit).
+        const raw = el.getAttribute('href') || '';
+        let h = raw;
+        if (raw && raw.charAt(0) !== '#' && !/^javascript:/i.test(raw)) {
+          try {
+            const u = new URL(raw, location.href);
+            ['pp', 'si', 'igsh', 'igshid', '__tn__', 'is_from_webapp', 'sender_device', 'ref_src', 'ref_url', 'fbclid', 'feature', 'xmt', 'mibextid', 'rdid', 'share_url'].forEach(function (k) { u.searchParams.delete(k); });
+            Array.from(u.searchParams.keys()).forEach(function (k) { if (/^(utm_|__cft__|embeds_)/.test(k)) u.searchParams.delete(k); });
+            const q = u.searchParams.toString();
+            h = (u.origin === location.origin ? '' : u.origin) + u.pathname + (q ? '?' + q : '');
+          } catch (e) {
+            h = raw;
+          }
+        }
+        const tailPart = h.split('?')[0].replace(/\/$/, '').split('/').pop() || '';
+        const echoes = !!tailPart && tailPart.toLowerCase().replace(/^@/, '') === name.toLowerCase().replace(/^@/, '').trim();
+        if (h && h !== '#' && !echoes) s += ' -> ' + cut(h, 70);
       }
       const st = [];
       if (el.disabled || el.getAttribute('aria-disabled') === 'true') st.push('disabled');
       if (el.getAttribute('aria-pressed') === 'true') st.push('pressed');
       if (el.getAttribute('aria-selected') === 'true') st.push('selected');
       const ex = el.getAttribute('aria-expanded');
-      if (ex) st.push(ex === 'true' ? 'expanded' : 'collapsed');
+      if (ex === 'true') st.push('expanded');
       if ((role === 'checkbox' || role === 'radio' || role === 'switch') && (el.checked || el.getAttribute('aria-checked') === 'true')) st.push('checked');
       if (deepActive() === el) st.push('focused');
       if (st.length) s += ' (' + st.join(', ') + ')';
@@ -851,8 +913,10 @@ const RAW = String.raw`
 
   /** Where to click for a numbered element, and what it is (the main process decides whether the click is allowed). */
   function target(ref) {
-    const el = M.els.get(ref);
-    if (!el || !el.isConnected) return { gone: true };
+    const was = M.els.get(ref);
+    const el = elOf(ref);
+    if (!el) return { gone: true };
+    const refound = el !== was;
     // A tick box drawn by the page is clicked on its drawn box or its label.
     const sub = tickStand(el);
     const at = sub || el;
@@ -898,6 +962,7 @@ const RAW = String.raw`
       dialog: dlg ? clean(dlg.getAttribute('aria-label') || (dlg.querySelector('h1,h2,[role=heading]') || {}).textContent || '') : '',
       dialogText: dlg ? cut(clean(dlg.innerText), 400) : '',
       testid: idOf(el),
+      refound,
       words: postWords(el),
       pressed: el.getAttribute('aria-pressed') === 'true',
       texts,
@@ -914,8 +979,8 @@ const RAW = String.raw`
 
   /** Mark the file picker that belongs to a numbered element (inside it, or in the nearest box around it). */
   function markFile(ref) {
-    const el = M.els.get(ref);
-    if (!el || !el.isConnected) return false;
+    const el = elOf(ref);
+    if (!el) return false;
     for (const old of document.querySelectorAll('[data-mk-pick]')) old.removeAttribute('data-mk-pick');
     let box = el;
     for (let i = 0; i < 7 && box; i++, box = box.parentElement) {
@@ -988,8 +1053,8 @@ const RAW = String.raw`
 
   /** Select all text in a field (input, textarea or rich editor) so the next Backspace empties it. */
   function selectAll(ref) {
-    const el = M.els.get(ref);
-    if (!el || !el.isConnected) return false;
+    const el = elOf(ref);
+    if (!el) return false;
     if (typeof el.select === 'function') { el.focus(); el.select(); return true; }
     const ed = el.isContentEditable ? el : el.querySelector('[contenteditable=true],[contenteditable=""]');
     if (!ed) return false;
@@ -1091,7 +1156,98 @@ const RAW = String.raw`
     return { ok: !!a && (within(el, a) || within(a, el)), value: clean(valueOf(el)) };
   }
 
-  window.__mk = { v: '__MK_VERSION__', captionBox, captionEnd, aiLabel, snap, target, nameNow, focus, captcha, selectAll, markFile, byName, byHref, byGuild, dcCaptcha, dcLimit, dcFeed, dialogState };
+  /** Inside a pop-up: a dialog, or a large fixed box over the page (TikTok's cover editor has no dialog role). */
+  function inModal(el) {
+    for (let p = el; p && p !== document.body && p.nodeType === 1; p = p.parentElement) {
+      if (p.matches('[role=dialog],dialog,[aria-modal=true]')) return true;
+      if (getComputedStyle(p).position === 'fixed') {
+        const r = p.getBoundingClientRect();
+        if (r.width > 280 && r.height > 180) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Where a piece of text that works as a control sits (TikTok's "Edit cover", which is no button to a screen reader,
+   * so it is never numbered in a listing): the deepest visible element whose whole text matches, the last one in the
+   * page (a pop-up's comes after the page's). modal = only inside a pop-up. Scrolled into view first. null = none.
+   */
+  function textSpot(src, modal) {
+    const re = new RegExp(src, 'i');
+    const hit = (el) => { const t = clean(el.innerText || ''); return !!t && t.length <= 40 && re.test(t); };
+    let best = null;
+    for (const el of deepAll('div,span,button,a,p,label,li,[role=tab],[role=button]')) {
+      if (!hit(el) || [...el.children].some(hit) || hidden(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) continue;
+      if (modal && !inModal(el)) continue;
+      best = el;
+    }
+    if (!best) return null;
+    let r = best.getBoundingClientRect();
+    if (!inView(r, 0) || r.top < 40 || r.bottom > innerHeight - 20) { best.scrollIntoView({ block: 'center', inline: 'nearest' }); r = best.getBoundingClientRect(); }
+    if (!onTop(best, r)) return null;
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  }
+
+  /**
+   * TikTok's hashtag suggestions under the caption box. phase 'before' (just before the tag is typed) notes what
+   * already reads as that tag (the "History" list, the preview); 'after' gives the new row for exactly that tag near
+   * the box, the top one, or null. TikTok makes a typed tag a real hashtag only when it is picked from that list.
+   */
+  function tagPick(tag, phase) {
+    const want = String(tag).toLowerCase().replace(/^#/, '');
+    const ed = deepActive();
+    const box = ed && ed.closest ? ed.closest('[contenteditable=true],[contenteditable=""]') || ed : null;
+    if (!box) return null;
+    M.tagEd = box;
+    const is = (el) => {
+      const t = clean(el.innerText || '').toLowerCase();
+      const m = /^#?\s*([\p{L}\p{N}_]+)(\s|$)/u.exec(t);
+      return !!m && m[1] === want && t.length <= want.length + 32;
+    };
+    const er = box.getBoundingClientRect();
+    const found = [];
+    for (const el of deepAll('div,span,li,p,a,[role=option]')) {
+      if (within(box, el) || !is(el) || [...el.children].some(is) || hidden(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) continue;
+      found.push(el);
+    }
+    if (phase === 'before') { M.tagBefore = new Set(found); return null; }
+    let best = null;
+    for (const el of found) {
+      if (M.tagBefore && M.tagBefore.has(el)) continue;
+      const row = el.closest('[role=option],li') || el;
+      const r = row.getBoundingClientRect();
+      // Under (or over) the box, in its column: the preview of the post on the right also shows the tags.
+      if (r.top < er.top - 420 || r.top > er.bottom + 480 || r.right < er.left - 40 || r.left > er.right + 40) continue;
+      if (!inView(r, 0) || !onTop(row, r)) continue;
+      if (!best || r.top < best.top) best = r;
+    }
+    return best ? { x: best.left + Math.min(best.width / 2, 120), y: best.top + best.height / 2 } : null;
+  }
+  /** The text in the caption box tagPick last looked at (raw, to see the space after a picked tag). */
+  function tagText() {
+    const el = M.tagEd;
+    return el && el.isConnected ? String(el.innerText || el.value || '').replace(/ /g, ' ') : null;
+  }
+  /** The focus back in that box, with the caret at its end (after a click on the list moved it). */
+  function tagRefocus() {
+    const el = M.tagEd;
+    if (!el || !el.isConnected) return false;
+    el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    return true;
+  }
+
+  window.__mk = { v: '__MK_VERSION__', captionBox, captionEnd, aiLabel, snap, target, nameNow, focus, captcha, selectAll, markFile, byName, byHref, byGuild, dcCaptcha, dcLimit, dcFeed, dialogState, textSpot, tagPick, tagText, tagRefocus };
 })();
 `;
 

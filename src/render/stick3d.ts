@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { airFor, makeAir, type Air, type AirKind } from './kit';
 import { perfNow } from '../lib/perf';
 import { makeRenderer } from './char3d';
 
@@ -745,6 +746,8 @@ interface Stage {
   h: number;
 }
 let stage: Stage | null = null;
+const stickAir = new Map<AirKind, Air>();
+const STICK_AT = new THREE.Vector3();
 
 function placeOf(st: Stage, name: string): Built {
   let b = st.places.get(name);
@@ -796,6 +799,22 @@ export function renderStick3d(f: Stick3dFrame): Stick3dOut {
   for (const l of here.lamps) l.light.intensity = l.always ? l.power : l.power * L.lamp;
   for (const m of here.windows) m.color.set(L.win);
   for (const tk of here.ticks) tk(f.t, f);
+  // What floats in the air (kit/air.ts, 2026-12-12): dust in a room's light, motes at dusk, fireflies at night in
+  // the green places, pollen there by day. The ink look stays the style's own; this only adds life.
+  const kind = interior ? 'room' : /^(forest|park|camp)$/.test(f.place) ? (f.place === 'forest' ? 'forest' : 'nature') : 'town';
+  const light = interior ? (f.look === 'night' ? 'interiorNight' : 'interior') : f.look === 'dusk' ? 'golden' : f.look;
+  const wantAir = airFor({ light, place: kind as 'town' });
+  for (const [k2, a] of stickAir) a.mesh.visible = wantAir.includes(k2);
+  for (const k2 of wantAir) {
+    let a = stickAir.get(k2);
+    if (!a) {
+      a = makeAir(k2, { scale: 1.4, seed: 2 });
+      stickAir.set(k2, a);
+      st.scene.add(a.mesh);
+    }
+    a.mesh.visible = true;
+    a.update(f.t, STICK_AT.set(f.cam.x, 0, 0));
+  }
 
   // The camera orbits the point it looks at on the figures' plane; at yaw 0 the plane is framed like the flat stage.
   const c = f.cam;

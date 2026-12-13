@@ -2,6 +2,7 @@ import React, { Component, type ReactNode } from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import './index.css';
+import { loadLanguage } from './i18n';
 
 // An error outside a page (the sidebar, the backdrop, the wizard) used to take the whole screen down and leave an empty
 // window that answers no tool. It is written to the hub's log, and the window loads again by itself: once, and not
@@ -43,10 +44,15 @@ class RootBoundary extends Component<{ children: ReactNode }, { error: string | 
   }
 }
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <RootBoundary>
-      <App />
-    </RootBoundary>
-  </React.StrictMode>,
-);
+// The saved language's dictionary is loaded before the first page draws (Setup > Language).
+void loadLanguage()
+  .catch((e) => console.error(`[language] ${e instanceof Error ? e.message : String(e)}`))
+  .finally(() =>
+    ReactDOM.createRoot(document.getElementById('root')!).render(
+      <React.StrictMode>
+        <RootBoundary>
+          <App />
+        </RootBoundary>
+      </React.StrictMode>,
+    ),
+  );

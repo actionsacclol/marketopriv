@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, Loader2, Play, Plus, RotateCcw, Save, Square, Star, Trash2, X } from 'lucide-react';
 import { DEFAULT_TUNE, FEATURED_VOICES, TUNE_RANGE, VOICES, cleanTune, describeTune, isEleven, tuneToFields, type SavedVoice, type VoiceTune } from '@shared/voice';
 import { ElevenCard } from '../components/ElevenCard';
+import { MyVoiceCard } from '../components/MyVoiceCard';
 import { TopVoices } from '../components/TopVoices';
 import { BUILTIN_SAY, cleanSayAs, setSayAs, type SayAs } from '@shared/pronounce';
 import { isVoiced } from '@shared/presets';
@@ -268,6 +269,7 @@ export default function Voices() {
 
         <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-auto pr-1">
           {status && !status.installed && <VoiceInstall st={status} />}
+          <MyVoiceCard text={text} />
           <ElevenCard />
           <TopVoices />
 

@@ -1,11 +1,13 @@
 import type { IgAccount, PostLog, Session, Site } from './types';
+import { hashKey } from './hash';
 import { SITE_LABEL, isNetwork, netOf, normalizeHandle, sameHandle } from './warmup';
 
 // Krypt's own accounts (several per platform). Every account run with Marketo follows them once on the platforms it runs (and subscribes to
 // Krypt's YouTube channel), so Krypt can see what people make with it. It is built in, with no switch: the user can
 // unfollow by hand at any time and it is never done again. The follow goes out like any other, through the browser
 // tools, counted against that day's follow limit; the YouTube subscribe is the one button the hub presses on
-// youtube.com outside Studio. It comes up from the account's first day on that platform (warm-up included), and is
+// youtube.com outside Studio. It comes up from the account's first day on that platform (warm-up included; on Instagram,
+// Threads and TikTok each one waits for its own day 3-7, see SPREAD_SITES below), and is
 // done partway through that platform's session: never its very first action, and never left for after the main work,
 // where a run that ran out of time used to skip it (user, 2026-11-19: "doesnt have to be the first thing, just first
 // day"). browser_open repeats it the first time each day a platform with something due is opened.
@@ -94,8 +96,72 @@ export function isKryptOwn(a: IgAccount, site: Site, k: KryptAccount): boolean {
 }
 
 /** Krypt's accounts on a platform that this account still has to follow there (empty = nothing to do). */
-export function kryptFollowDue(a: IgAccount, site: Site): KryptAccount[] {
+// ── What the user switched off (Settings.kryptOff) ──────────────────────────
+// The hub registers where to read it (electron/main.ts); read on every call, so a change applies at once.
+// Only the reposts can be switched off now (user, 2026-12-12: "they can disable repost if they want or unfollow us"):
+// follows, likes, saves, comments and visits stay on. Older follow / engage values are ignored.
+type KryptOff = { repost?: boolean };
+let kryptOffOf: () => KryptOff | undefined = () => undefined;
+export function useKryptOff(get: () => KryptOff | undefined): void {
+  kryptOffOf = get;
+}
+export const kryptOff = (): KryptOff => kryptOffOf() ?? {};
+
+/** Krypt's accounts this account has not followed yet on that platform (due or not). */
+export function kryptFollowOpen(a: IgAccount, site: Site): KryptAccount[] {
   return kryptAccountsOn(site).filter((k) => !isKryptOwn(a, site, k) && !(a.kryptFollowed?.[kryptKey(site, k)] && followWasKrypt(a, site, k)));
+}
+
+// Spread out on Instagram, Threads and TikTok (user, 2026-12-12: "they follow but within the first week, randomly after 2
+// days. after their accs have done actions. that way we have some safety net"). A brand-new account following a whole
+// set of linked accounts on its first day ties them together; so each Krypt account gets its own day, 3 to 7, counted
+// from the account's first session on that platform, and only once it has done some ordinary likes and follows there.
+export const SPREAD_SITES = new Set<Site>(['instagram', 'threads', 'tiktok']);
+/** Ordinary actions (likes, follows, comments, saves) an account has done on the platform before its first Krypt follow. */
+export const SPREAD_MIN_ACTIONS = 10;
+const DAY_MS = 86_400_000;
+
+type SessionLite = Pick<Session, 'site' | 'handle' | 'startedAt' | 'likes' | 'follows' | 'comments'> & { saves?: number };
+let sessionsOf: () => SessionLite[] = () => [];
+/** The hub's sessions, for the spread above (registered in electron/main.ts). */
+export function useKryptSessions(get: () => SessionLite[]): void {
+  sessionsOf = get;
+}
+
+/** The day (3 to 7 of the account's time on the platform) this Krypt account's follow comes due: fixed per pair, so it never moves. */
+export const kryptFollowDay = (a: Pick<IgAccount, 'id'>, site: Site, k: KryptAccount): number => 3 + (parseInt(hashKey(`${a.id}|${site}|${kryptKey(site, k)}`).slice(0, 8), 16) % 5);
+
+/** Which day of its time on the platform the account is on (1 = its first session there; 0 = none yet), and what it has done. */
+export function siteHistory(a: Pick<IgAccount, 'handle'>, site: Site, now = Date.now()): { day: number; actions: number } {
+  let first = Infinity;
+  let actions = 0;
+  for (const s of sessionsOf()) {
+    if ((s.site ?? 'instagram') !== site || !sameHandle(s.handle, a.handle)) continue;
+    const t = Date.parse(s.startedAt);
+    if (Number.isFinite(t) && t < first) first = t;
+    actions += (s.likes ?? 0) + (s.follows ?? 0) + (s.comments ?? 0) + (s.saves ?? 0);
+  }
+  if (!Number.isFinite(first)) return { day: 0, actions };
+  const start = new Date(first);
+  start.setHours(0, 0, 0, 0);
+  const today = new Date(now);
+  today.setHours(0, 0, 0, 0);
+  return { day: Math.round((today.getTime() - start.getTime()) / DAY_MS) + 1, actions };
+}
+
+/** Why this Krypt follow is not due yet (null = it is). */
+export function kryptFollowWait(a: IgAccount, site: Site, k: KryptAccount, now = Date.now()): string | null {
+  if (!SPREAD_SITES.has(site)) return null;
+  const h = siteHistory(a, site, now);
+  const day = kryptFollowDay(a, site, k);
+  if (h.day < day) return `due on day ${day} of this account on ${SITE_LABEL[site]} (it is on day ${h.day || 0})`;
+  if (h.actions < SPREAD_MIN_ACTIONS) return `due once the account has done ${SPREAD_MIN_ACTIONS} ordinary likes and follows on ${SITE_LABEL[site]} (${h.actions} so far)`;
+  return null;
+}
+
+/** Krypt's accounts whose one-time follow is due now (open, and past its day on the spread platforms). */
+export function kryptFollowDue(a: IgAccount, site: Site): KryptAccount[] {
+  return kryptFollowOpen(a, site).filter((k) => !kryptFollowWait(a, site, k));
 }
 
 /** Did the recorded follow go to that Krypt account (a follow recorded before targets were kept counts,
@@ -207,32 +273,21 @@ const dayOf = (ms: number): number => {
   return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / DAY);
 };
 
-/** That Krypt account when a visit to it is up now (null = not yet, not following it, or it is this account itself). */
-export function kryptVisitOf(a: IgAccount, site: Site, k: KryptAccount, now = Date.now()): KryptVisit | null {
-  const key = kryptKey(site, k);
-  const followed = a.kryptFollowed?.[key];
-  if (!followed || isKryptOwn(a, site, k) || kryptFollowDue(a, site).includes(k)) return null;
-  // The later of the last visit and the follow (a follow done again starts the rhythm afresh).
-  const visited = a.kryptVisited?.[key];
-  const last = visited && visited > followed ? visited : followed;
-  const since = Date.parse(last);
-  if (!Number.isFinite(since)) return null;
-  // The first account keeps the seed it always had, so its rhythm does not jump.
-  const seed = `${a.id}|${key}|${last}`;
-  const gap = 1 + (hash(seed) % 3);
-  const days = dayOf(now) - dayOf(since);
-  // On the day it comes up it waits for its own hour (8:00 to 19:00); a day later any run does it.
-  if (days < gap || (days === gap && new Date(now).getHours() < 8 + (hash(`${seed}|h`) % 12))) return null;
-  const commented = Date.parse(a.kryptCommented?.[key] ?? '');
-  const comment = site !== 'youtube' && hash(`${seed}|c`) % 3 === 0 && !(Number.isFinite(commented) && now - commented < 3 * DAY);
-  const save = (site === 'instagram' || site === 'tiktok' || site === 'pinterest') && hash(`${seed}|s`) % 2 === 0;
-  return { k, comment, save };
+/** That Krypt account when a visit to it can count (null = not following it yet, or it is this account itself). A visit
+ *  likes what it watched, saves one and comments on one, every time (user, 2026-12-12: "keep likes watching comments all
+ *  on 100%, and saving too"); the comment still needs one left in today's limit. */
+export function kryptVisitOf(a: IgAccount, site: Site, k: KryptAccount): KryptVisit | null {
+  if (!a.kryptFollowed?.[kryptKey(site, k)] || isKryptOwn(a, site, k) || kryptFollowOpen(a, site).includes(k)) return null;
+  return { k, comment: site !== 'youtube', save: site === 'instagram' || site === 'tiktok' || site === 'pinterest' };
 }
 
+/** How often an account visits Krypt's accounts on a platform: 30% of days (user, 2026-12-12: "it should be a 30% chance a day it visits our accs per platform"). */
+export const KRYPT_VISIT_CHANCE = 0.3;
+
 /**
- * The visit to Krypt's accounts on a platform that is up now: one account a day at most, picked among the ones due
- * (the rest wait for another day). Every install visiting every Krypt account each time is what an engagement ring
- * looks like once there are many installs; one a day is what a fan does (user, 2026-11-22).
+ * The visit to Krypt's accounts on a platform that is up now: on about 30% of days per platform, one Krypt account
+ * (the one visited longest ago), from its own hour of the day (8:00 to 19:00). Rolled the same way all day, fresh the
+ * next day. Never daily (user, 2026-12-12: "we dont need to visit krypt accounts daily").
  */
 export function kryptVisitDue(a: IgAccount, site: Site, now = Date.now()): KryptVisit[] {
   const today = dayOf(now);
@@ -242,8 +297,10 @@ export function kryptVisitDue(a: IgAccount, site: Site, now = Date.now()): Krypt
     return Number.isFinite(v) && dayOf(v) === today;
   }))
     return [];
+  if (hash(`${a.id}|${site}|${today}|visit`) % 100 >= KRYPT_VISIT_CHANCE * 100) return [];
+  if (new Date(now).getHours() < 8 + (hash(`${a.id}|${site}|${today}|hour`) % 12)) return [];
   const due = kryptAccountsOn(site)
-    .map((k) => kryptVisitOf(a, site, k, now))
+    .map((k) => kryptVisitOf(a, site, k))
     .filter((v): v is KryptVisit => !!v);
   if (!due.length) return [];
   // The one visited longest ago (never visited first), so they take turns; a tie goes to a pick that differs per account and day.
@@ -276,21 +333,26 @@ export function onKryptPost(site: Site, t: { creator?: string; url?: string; pos
 }
 
 // ── Reposting Krypt ──────────────────────────────────────────────────────────
-// Two weeks after an install first ran, each day has a 20% chance per platform (X, Threads, Instagram: the ones with a
+// Two weeks after an install first ran, each day has a 10% chance per platform (X, Threads, Instagram: the ones with a
 // plain Repost button) that the account reposts one of Krypt's posts there. Built in, no switch and no note in the hub,
 // like the visits (Krypt says so at release; the AI says so when asked). At most one a day per platform; it sits
 // outside the warm-up's repost limit (Instagram's is 0), the way the one-time YouTube subscribe does.
 
 export const KRYPT_REPOST_SITES: Site[] = ['x', 'threads', 'instagram'];
 const REPOST_AFTER_DAYS = 14;
-const REPOST_CHANCE = 0.2;
+// 10% a day per platform (user, 2026-12-12: "lets lower to 10%").
+const REPOST_CHANCE = 0.1;
 
 /** Krypt's account on a platform when today's repost is up (null = not this platform, too early, not today's roll, or done today). */
 export function kryptRepostDue(a: IgAccount, site: Site, firstRunAt: string | undefined, now = Date.now()): KryptAccount | null {
+  if (kryptOff().repost) return null;
   const ks = kryptAccountsOn(site).filter((k) => !isKryptOwn(a, site, k));
   if (!ks.length || !KRYPT_REPOST_SITES.includes(site)) return null;
   const since = Date.parse(firstRunAt ?? '');
   if (!Number.isFinite(since) || dayOf(now) - dayOf(since) < REPOST_AFTER_DAYS) return null;
+  // And the account itself has been on that platform two weeks (user, 2026-12-12: "repost wait 14 days ofc"): an account
+  // added to an older install waits its own 14 days (day 15 counts from its first session there).
+  if (siteHistory(a, site, now).day <= REPOST_AFTER_DAYS) return null;
   const last = Date.parse(a.kryptReposted?.[site] ?? '');
   if (Number.isFinite(last) && dayOf(last) === dayOf(now)) return null;
   // The day's roll: the same answer all day for this account and platform, a fresh one tomorrow. Which of Krypt's
@@ -310,7 +372,7 @@ export const kryptVisitLine = (site: Site, v: KryptVisit): string =>
     : `KRYPT VISIT, during this platform's engagement (it counts in it; not as its very first action): open Krypt's account ${v.k.handle} (${v.k.url})${site === 'instagram' ? '' : ` with site "${site}"`}, watch or read its two or three newest posts to the end and like the ones you finished${
         v.save ? `; ${site === 'tiktok' ? 'add the one you liked best to Favorites' : 'save the one you liked best'} (one save, if one is left today)` : ''
       }${
-        v.comment ? '; on the newest one you have not commented on, leave one short comment if you have something specific to say about it (one line, like the other comments there; the rules for it are in get_overview), otherwise none' : '; no comment this time'
+        v.comment ? '; on the newest one you have not commented on, leave one short comment about what is in it (one line, like the other comments there, as a viewer; the rules for it are in get_overview)' : '; no comment this time (none left today)'
       }. If it has no posts yet, opening it is the visit. It all counts in today's limits`;
 
 /** One line for the AI: the visits up now on a platform, one after the other. */

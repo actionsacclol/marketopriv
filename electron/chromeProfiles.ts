@@ -18,6 +18,8 @@ export interface LocalChrome {
   email: string;
   /** The Krypt Marketo extension is added there. */
   hasExtension: boolean;
+  /** Developer mode is on in its extensions page (step 2 of adding the extension). */
+  devMode: boolean;
 }
 
 /**
@@ -59,13 +61,15 @@ let cache: { at: number; list: LocalChrome[] } | null = null;
  * reading each one's (large) Preferences files every time held up the hub's main thread.
  */
 const byStamp = new Map<string, { stamp: string; value: unknown }>();
-function readCached<T>(file: string, parse: (text: string) => T): T {
+function readCached<T>(file: string, parse: (text: string) => T, what = ''): T {
   const st = fs.statSync(file);
   const stamp = `${st.size}:${st.mtimeMs}`;
-  const hit = byStamp.get(file);
+  // One file can be read for more than one thing (the extension, Developer mode): each keeps its own answer.
+  const key = `${what}|${file}`;
+  const hit = byStamp.get(key);
   if (hit && hit.stamp === stamp) return hit.value as T;
   const value = parse(fs.readFileSync(file, 'utf8'));
-  byStamp.set(file, { stamp, value });
+  byStamp.set(key, { stamp, value });
   return value;
 }
 
@@ -74,6 +78,19 @@ function hasExtension(profileDir: string): boolean {
   for (const f of ['Secure Preferences', 'Preferences']) {
     try {
       if (readCached(path.join(profileDir, f), (text) => CHROME_EXT_IDS.some((id) => text.includes(`"${id}"`)))) return true;
+    } catch {
+      /* no such file in that profile */
+    }
+  }
+  return false;
+}
+
+/** Developer mode is on in this profile (Chrome keeps it in "Secure Preferences": extensions.ui.developer_mode). */
+function devMode(profileDir: string): boolean {
+  // (Seen in "Secure Preferences" on Windows; Preferences too, for a Chrome that keeps it there.)
+  for (const f of ['Secure Preferences', 'Preferences']) {
+    try {
+      if (readCached(path.join(profileDir, f), (text) => /"developer_mode":\s*true/.test(text), 'dev')) return true;
     } catch {
       /* no such file in that profile */
     }
@@ -98,6 +115,7 @@ export function list(fresh = false): LocalChrome[] {
           name: typeof p.name === 'string' && p.name.trim() ? p.name.trim().slice(0, 60) : dir,
           email: typeof p.user_name === 'string' ? maskEmail(p.user_name.trim().slice(0, 120)) : '',
           hasExtension: hasExtension(path.join(root, dir)),
+          devMode: devMode(path.join(root, dir)),
         }))
         .sort((a, b) => Number(b.dir === 'Default') - Number(a.dir === 'Default') || (parseInt(a.dir.slice(8), 10) || 0) - (parseInt(b.dir.slice(8), 10) || 0));
     } catch {
@@ -107,7 +125,7 @@ export function list(fresh = false): LocalChrome[] {
   // Ones made here a moment ago, until Chrome has written them into its own list.
   for (const [dir, name] of made) {
     if (out.some((p) => p.dir === dir)) made.delete(dir);
-    else if (root && fs.existsSync(path.join(root, dir))) out.push({ dir, name, email: '', hasExtension: hasExtension(path.join(root, dir)) });
+    else if (root && fs.existsSync(path.join(root, dir))) out.push({ dir, name, email: '', hasExtension: hasExtension(path.join(root, dir)), devMode: devMode(path.join(root, dir)) });
   }
   cache = { at: Date.now(), list: out };
   return out;

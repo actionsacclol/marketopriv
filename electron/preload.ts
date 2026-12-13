@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { Approval, AutoClipStatus, BrowserStatus, HubNotice, ChatState, ChromeStatus, Db, KipState, MarketoApi, McpStatus, McpToolCall, UiFocus, VoiceStatus, WhisperStatus } from '../shared/types';
+import type { Approval, AutoClipStatus, BrowserStatus, HubNotice, ChatState, ChromeStatus, Db, KipState, MarketoApi, McpStatus, McpToolCall, MyVoiceStatus, UiFocus, VoiceStatus, WhisperStatus } from '../shared/types';
 
 // The only seam between renderer and main. Every invoke here has a matching
 // ipcMain.handle in electron/main.ts or electron/mcp/host.ts.
@@ -27,6 +27,8 @@ const api: MarketoApi = {
     stopProfile: (id) => ipcRenderer.invoke('profiles:stop', id),
     startBackground: () => ipcRenderer.invoke('profiles:startBackground'),
     profilesMulti: () => ipcRenderer.invoke('profiles:multi'),
+    getLanguage: () => ipcRenderer.invoke('app:language'),
+    setLanguage: (code) => ipcRenderer.invoke('app:setLanguage', code),
     setProfilesMulti: (on) => ipcRenderer.invoke('profiles:setMulti', on),
     restart: () => ipcRenderer.invoke('app:restart'),
     examples: () => ipcRenderer.invoke('app:examples'),
@@ -35,9 +37,11 @@ const api: MarketoApi = {
     editorStatus: () => ipcRenderer.invoke('app:editorStatus'),
     showItemInFolder: (p) => ipcRenderer.invoke('app:showItemInFolder', p),
     openMediaFolder: (kind) => ipcRenderer.invoke('app:openMediaFolder', kind),
+    songs: () => ipcRenderer.invoke('app:songs'),
     openCampaignFolder: (title) => ipcRenderer.invoke('app:openCampaignFolder', title),
     resolveYtChannel: (input) => ipcRenderer.invoke('app:resolveYtChannel', input),
     exportLogs: () => ipcRenderer.invoke('app:exportLogs'),
+    llmsTxt: (action) => ipcRenderer.invoke('app:llmsTxt', action),
     pickFile: (kind) => ipcRenderer.invoke('app:pickFile', kind),
     pickDirectory: () => ipcRenderer.invoke('app:pickDirectory'),
     copyText: (t) => ipcRenderer.invoke('app:copyText', t),
@@ -70,11 +74,15 @@ const api: MarketoApi = {
     removeDcSource: (account, guild, channel) => ipcRenderer.invoke('db:removeDcSource', account, guild, channel),
     saveStyle: (input) => ipcRenderer.invoke('db:saveStyle', input),
     deleteStyle: (id) => ipcRenderer.invoke('db:deleteStyle', id),
+    saveSceneSet: (def) => ipcRenderer.invoke('db:saveSceneSet', def),
+    deleteSceneSet: (id) => ipcRenderer.invoke('db:deleteSceneSet', id),
     queueRun: (text) => ipcRenderer.invoke('db:queueRun', text),
     unqueueRun: (id) => ipcRenderer.invoke('db:unqueueRun', id),
     moveQueued: (id, by) => ipcRenderer.invoke('db:moveQueued', id, by),
     queueIdea: (id) => ipcRenderer.invoke('db:queueIdea', id),
     dropIdea: (id) => ipcRenderer.invoke('db:dropIdea', id),
+    syncLearn: () => ipcRenderer.invoke('db:syncLearn'),
+    undoChange: (id, again) => ipcRenderer.invoke('db:undoChange', id, again),
     deleteAccount: (id) => ipcRenderer.invoke('db:deleteAccount', id),
     markPosted: (id, site, url) => ipcRenderer.invoke('db:markPosted', id, site, url),
     saveCampaign: (input) => ipcRenderer.invoke('db:saveCampaign', input),
@@ -129,6 +137,10 @@ const api: MarketoApi = {
     disable: () => ipcRenderer.invoke('autopilot:disable'),
     setModel: (model) => ipcRenderer.invoke('autopilot:setModel', model),
     setSaver: (on) => ipcRenderer.invoke('autopilot:setSaver', on),
+    setEndpoint: (input) => ipcRenderer.invoke('autopilot:setEndpoint', input),
+    endpointModels: (input) => ipcRenderer.invoke('autopilot:endpointModels', input),
+    setLimitModel: (model) => ipcRenderer.invoke('autopilot:setLimitModel', model),
+    setHelpers: (input) => ipcRenderer.invoke('autopilot:setHelpers', input),
     setExtraRuns: (n) => ipcRenderer.invoke('autopilot:setExtraRuns', n),
     setTier: (tier) => ipcRenderer.invoke('autopilot:setTier', tier),
     runNow: (ai) => ipcRenderer.invoke('autopilot:runNow', ai),
@@ -211,6 +223,13 @@ const api: MarketoApi = {
     status: () => ipcRenderer.invoke('webhook:status'),
     save: (input) => ipcRenderer.invoke('webhook:save', input),
     test: () => ipcRenderer.invoke('webhook:test'),
+  },
+  myVoice: {
+    status: () => ipcRenderer.invoke('myvoice:status'),
+    onStatus: (cb) => sub<MyVoiceStatus>('myvoice:status', cb),
+    install: () => ipcRenderer.invoke('myvoice:install'),
+    make: (name, opts) => ipcRenderer.invoke('myvoice:make', name, opts),
+    speak: (req) => ipcRenderer.invoke('myvoice:speak', req),
   },
   eleven: {
     status: (refresh) => ipcRenderer.invoke('eleven:status', refresh),

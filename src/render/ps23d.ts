@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { makeAir, type Air, type AirKind } from './kit';
+const ps2Air = new Map<AirKind, Air>();
+const PS2_AT = new THREE.Vector3();
 import type { Ps2Look, Ps2Move, Ps2Set } from '@shared/ps2';
 import { perfNow } from '../lib/perf';
 import { makeRenderer } from './char3d';
@@ -850,6 +853,20 @@ export function renderPs2(f: Ps2Frame): { canvas: HTMLCanvasElement } {
   st.fill.target.position.set(c.at[0], c.at[1], c.at[2]);
   st.fill.intensity = f.time === 'day' ? (indoor ? 0.35 : 0.2) : indoor ? 0.75 : 0.6;
   st.fill.color.set(f.time === 'night' && !indoor ? '#B8C8F0' : '#FFE6CC');
+  // Dust hanging in the light indoors, a few motes outside (kit/air.ts, 2026-12-12): the rooms feel lived in.
+  const wantAir: AirKind[] = indoor ? ['dust'] : f.time === 'night' ? [] : ['motes'];
+  for (const [k2, a] of ps2Air) a.mesh.visible = wantAir.includes(k2);
+  for (const k2 of wantAir) {
+    let a = ps2Air.get(k2);
+    if (!a) {
+      a = makeAir(k2, { scale: 1, seed: 4, count: 70 });
+      a.tune({ opacity: 0.4 });
+      ps2Air.set(k2, a);
+    }
+    if (a.mesh.parent !== st.scene) st.scene.add(a.mesh);
+    a.mesh.visible = true;
+    a.update(f.t, PS2_AT.set(st.camera.position.x, 0, st.camera.position.z - 2));
+  }
   st.renderer.render(st.scene, st.camera);
   return { canvas: st.renderer.domElement };
 }

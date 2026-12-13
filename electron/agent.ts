@@ -18,6 +18,8 @@ import { TOOLS, fullRules } from './mcp/tools';
 import * as store from './store';
 import * as usage from './usage';
 import * as instance from './instance';
+import * as profiles from './profiles';
+import { languageOf } from '../shared/languages';
 import { SecretFile } from './secret';
 
 const MAX_ROUNDS = 60;
@@ -128,7 +130,9 @@ const toolSpecs = (): unknown[] =>
   });
 
 function systemPrompt(): string {
-  return `${fullRules()}
+  const lang = languageOf(profiles.language());
+  const say = lang.code === 'en' ? '' : `\n\nThe user set the app to ${lang.english}: write your chat replies in ${lang.english}. Posts, captions and comments for the platforms still follow the brand's own language.`;
+  return `${fullRules()}${say}
 
 You are the assistant built into Krypt Marketo's Chat page. Use the tools to do what the user asks instead of describing what you would do. Keep chat replies short and plain. When a tool says something is waiting for the user's approval, tell them it is waiting in the bar at the top of the hub, then call the same tool again to continue. If a tool refuses because of a limit or a rule, say so and stop; do not try another route.`;
 }

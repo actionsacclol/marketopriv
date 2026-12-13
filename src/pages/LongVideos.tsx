@@ -1,3 +1,4 @@
+import { loc } from '../i18n';
 import { useState } from 'react';
 import { Clapperboard, Copy, ExternalLink, FolderOpen, Image as ImageIcon, Sparkles, Trash2 } from 'lucide-react';
 import type { LongVideo, LongStatus } from '@shared/types';
@@ -56,7 +57,7 @@ function VideoCard({ v }: { v: LongVideo }) {
           <div className="font-mono text-xs text-krypt-muted">
             {acct?.youtube?.channelName ?? acct?.handle ?? 'no channel'} · {v.sections.length} sections{total ? ` · ${clock(total)} narrated` : ''}
             {v.visibility ? ` · ${v.visibility}` : ''}
-            {v.stats ? ` · ${v.stats.views.toLocaleString('en-US')} views${v.stats.ctr !== undefined ? ` · ${v.stats.ctr}% click-through` : ''}${v.stats.avgViewed !== undefined ? ` · ${v.stats.avgViewed}% watched` : ''}` : ''}
+            {v.stats ? ` · ${v.stats.views.toLocaleString(loc())} views${v.stats.ctr !== undefined ? ` · ${v.stats.ctr}% click-through` : ''}${v.stats.avgViewed !== undefined ? ` · ${v.stats.avgViewed}% watched` : ''}` : ''}
           </div>
           <Steps status={v.status} />
         </div>
@@ -226,7 +227,7 @@ function PlanCard() {
                 : plan.perWeek === 0
                   ? 'none planned'
                   : st.nextAt
-                    ? `next due ${new Date(st.nextAt).toLocaleString('en-US', { weekday: 'short', hour: 'numeric' })}`
+                    ? `next due ${new Date(st.nextAt).toLocaleString(loc(), { weekday: 'short', hour: 'numeric' })}`
                     : 'this week is full';
             return (
               <div key={a.id} className="flex items-baseline gap-2 text-xs">

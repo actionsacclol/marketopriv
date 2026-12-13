@@ -1,3 +1,4 @@
+import { loc } from '../i18n';
 import { useCallback, useEffect, useState } from 'react';
 import { Check, Copy, FolderOpen, MessageSquare, Plug, RefreshCw } from 'lucide-react';
 import type { ClientInfo } from '@shared/types';
@@ -186,7 +187,7 @@ export default function Agents() {
                       <span className="font-mono">{a.tool}</span>
                       <span className="text-xs text-krypt-muted">{a.client}</span>
                       <span className="ml-auto font-mono text-[10px] text-krypt-muted">
-                        {new Date(a.ts).toLocaleTimeString()} · {a.state === 'running' ? '…' : `${a.ms}ms`}
+                        {new Date(a.ts).toLocaleTimeString(loc())} · {a.state === 'running' ? '…' : `${a.ms}ms`}
                       </span>
                     </div>
                     {a.args && <div className="mt-1 truncate font-mono text-[11px] text-white/40">{a.args}</div>}

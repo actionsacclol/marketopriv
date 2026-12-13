@@ -7,6 +7,7 @@ import { makeRenderer } from '../char3d';
 import { captions } from './duo';
 import { applyView, fxMoves, fxPost, fxView } from './fx';
 import { ANCHOR, BX, BY, BZ, FH, FW, LAYERS, TH, TW, layersCanvas, paintFront, paintTopItems, tx, tz, type Built, type SoilLayer } from './cutaway';
+import { makeAir, makeExplosion, makeFire, makeSmoke, type Air, type AirKind, type Explosion, type Fire, type Smoke } from '../kit';
 import { FONT, H, W, clamp01, easeBack, easeInOut, easeOut, fit, font, lerp, markLightFrame, prog, registerPreset, rrect, withAlpha, type Ctx, type Env } from '../engine';
 
 // Dioramas: the backyard cutaway's look for any story. A block of ground floats in the sky and turns slowly; each
@@ -1586,6 +1587,11 @@ function worldAt(beats: StoryBeat[], plan: Plan, f: Env['fields'], t: number, gr
 
 // ── The 3D stage ──────────────────────────────────────────────────────────
 interface Stage {
+  /** The shared kit (src/render/kit, 2026-12-12): fire and smoke on what burns, a blast where a meteor lands, air. */
+  kFire: Fire;
+  kSmoke: Smoke;
+  kBoom: Explosion;
+  air: Map<AirKind, Air>;
   key: string;
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
@@ -1611,8 +1617,11 @@ interface Stage {
   objs: Map<number, Obj>;
   wild: Obj[];
   planKey: string;
+  /** Passers-by (2026-12-12): two people, a dog and a car going about a built-up block. Made on first use. */
+  life?: Obj[];
 }
 const GRASS_N = 1500;
+const KIT_AT = new THREE.Vector3();
 const ringR = (j: number): number => 0.18 + 0.06 * j + 0.02 * j * j;
 
 function buildStage(key: string, fast: boolean, ground: DioGround, rw: number, rh: number): Stage {
@@ -1781,7 +1790,15 @@ function buildStage(key: string, fast: boolean, ground: DioGround, rw: number, r
     scene.add(o!);
   }
 
-  return { key, renderer, scene, camera, sun, hemi, front, top, grass, grassAt, flood, mower, flames, twister, rings, debris, meteor, wave, waveBody, foam, bombs, underProps, objs: new Map(), wild: [], planKey: '' };
+  // The shared kit's fire, smoke and blast (a person here is about 1 unit tall).
+  const kFire = makeFire({ scale: 1 });
+  const kSmoke = makeSmoke({ scale: 1, count: 56 });
+  const kBoom = makeExplosion({ scale: 1 });
+  kFire.group.visible = false;
+  kSmoke.mesh.visible = false;
+  kBoom.group.visible = false;
+  scene.add(kFire.group, kSmoke.mesh, kBoom.group);
+  return { kFire, kSmoke, kBoom, air: new Map(), key, renderer, scene, camera, sun, hemi, front, top, grass, grassAt, flood, mower, flames, twister, rings, debris, meteor, wave, waveBody, foam, bombs, underProps, objs: new Map(), wild: [], planKey: '' };
 }
 
 function disposeTree(root: THREE.Object3D): void {
@@ -2115,7 +2132,54 @@ function draw(ctx: Ctx, env: Env): void {
   ctx.save();
   if (fxMoves(view)) applyView(ctx, view);
   let light = true;
-  for (const fr of frames) if (!drawBlock(ctx, env, slotBeats(beats, fr.slot), i, t, fr, hi)) light = false;
+  // Before/after (before, before=N): the line opens on how the block looked at the end of row N (default the first row),
+  // then a bar slides across to the middle, showing now on its right; it sits there, swaying a little, for the line.
+  const wipeTag = b.tags.find((x) => x === 'before' || x.startsWith('before='));
+  const wipeRow = wipeTag ? Math.max(0, Math.min(i - 1, (Number(wipeTag.slice(7)) || 1) - 1)) : -1;
+  for (const fr of frames) {
+    const sb = slotBeats(beats, fr.slot);
+    if (wipeRow < 0 || i === 0) {
+      if (!drawBlock(ctx, env, sb, i, t, fr, hi)) light = false;
+      continue;
+    }
+    if (!drawBlock(ctx, env, sb, i, t, fr, hi, t)) light = false;
+    const then = beats[wipeRow].start + beats[wipeRow].dur - 0.05;
+    const k = easeInOut(prog(local, 0.35, 0.9));
+    const bx = fr.x + fr.w * (1 - 0.5 * k) + (k >= 1 ? fr.w * 0.012 * Math.sin(local * 1.6) : 0);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(fr.x, fr.y, bx - fr.x, fr.h);
+    ctx.clip();
+    drawBlock(ctx, env, sb, i, then, fr, hi, t);
+    ctx.restore();
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.5)';
+    ctx.shadowBlur = 18;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(bx - 4, fr.y, 8, fr.h);
+    ctx.beginPath();
+    ctx.arc(bx, fr.y + fr.h * 0.42, 30, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#17141D';
+    for (const sx of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(bx + sx * 6, fr.y + fr.h * 0.42 - 9);
+      ctx.lineTo(bx + sx * 17, fr.y + fr.h * 0.42);
+      ctx.lineTo(bx + sx * 6, fr.y + fr.h * 0.42 + 9);
+      ctx.fill();
+    }
+    ctx.restore();
+    // Labels once the bar has come in.
+    if (k > 0.3) {
+      const a = clamp01((k - 0.3) / 0.4);
+      ctx.save();
+      ctx.globalAlpha = a;
+      chip(ctx, 'BEFORE', fr.x + fr.w * 0.25, fr.y + fr.h * (fr.h < H ? 0.2 : 0.3), 1, '#FFFFFF', 50);
+      chip(ctx, 'NOW', fr.x + fr.w * 0.75, fr.y + fr.h * (fr.h < H ? 0.2 : 0.3), 1, hi, 50);
+      ctx.restore();
+    }
+  }
   if (two) {
     ctx.fillStyle = 'rgba(255,255,255,0.9)';
     ctx.fillRect(0, H / 2 - 3, W, 6);
@@ -2127,9 +2191,12 @@ function draw(ctx: Ctx, env: Env): void {
 }
 
 /** One block in its frame (the whole picture, or half of it). Returns whether the frame is light. */
-function drawBlock(ctx: Ctx, env: Env, beats: StoryBeat[], i: number, t: number, fr: Frame, hi: string): boolean {
+function drawBlock(ctx: Ctx, env: Env, beats: StoryBeat[], i: number, t: number, fr: Frame, hi: string, camT?: number): boolean {
   const b = beats[i];
   const local = t - b.start;
+  // A before/after wipe films the earlier block from where the camera is now (camT), without shake.
+  const camTime = camT ?? t;
+  const camLocal = camTime - b.start;
   const ground = groundOf(env.fields);
   const G = GROUNDS[ground];
   const half = fr.h < H;
@@ -2343,6 +2410,59 @@ function drawBlock(ctx: Ctx, env: Env, beats: StoryBeat[], i: number, t: number,
     o.root.scale.setScalar(s);
     styleObj(o, { ...w, age: 0 }, 0, t);
   });
+  // Passers-by: once two buildings stand, people stroll along the front edge (a dog with one of them) and a car drives
+  // past when its lane is clear. Not in a flood, a storm, a quake, after the years have emptied the place, or in space.
+  if (!st.life) {
+    st.life = [makeObj('person', 2), makeObj('person', 5), makeObj('dog', 1), makeObj('car', 3)];
+    for (const o of st.life) {
+      o.root.visible = false;
+      st.scene.add(o.root);
+    }
+  }
+  {
+    const built = shown.filter((x) => specOf(x.p.name).kind === 'building' && x.s > 0.6).length;
+    const calm = built >= 2 && w.flood < 0.05 && !w.storm && quake < 0.05 && !twNow && eruptK < 0.05 && impact <= 0 && L < 1.2 && G.sky !== 'space';
+    const [p1, p2, dog, car] = st.life;
+    const lane = (z0: number, z1: number): boolean => !shown.some((x) => x.s > 0.2 && x.p.z + x.p.r * 0.85 > z0 && x.p.z - x.p.r * 0.85 < z1);
+    const walk = (o: Obj, x: number, z: number, dir: number, phase: number, size: number): void => {
+      o.root.visible = true;
+      o.root.scale.setScalar(size);
+      o.root.position.set(x, 0.035 * Math.abs(Math.sin(t * 9 + phase)), z);
+      o.root.rotation.set(0, dir > 0 ? Math.PI / 2 : -Math.PI / 2, 0);
+      o.body.rotation.x = 0;
+      styleObj(o, w, 0, t);
+    };
+    for (const o of st.life) o.root.visible = false;
+    if (calm && lane(3.45, 3.95)) {
+      // Back and forth along the lip: x = 4.4 * a triangle wave, turning at the ends.
+      const stroll = (speed: number, phase: number): [number, number] => {
+        const u = ((t * speed) / 8.8 + phase) % 2;
+        return u < 1 ? [-4.4 + 8.8 * u, 1] : [4.4 - 8.8 * (u - 1), -1];
+      };
+      const [x1, d1] = stroll(0.75, hash(fr.slot + 1));
+      walk(p1, x1, 3.72, d1, 0, 0.9);
+      walk(dog, x1 - d1 * 0.6, 3.78, d1, 1.3, 0.8);
+      const [x2, d2] = stroll(0.6, 0.6 + hash(fr.slot + 7) * 0.3);
+      if (Math.abs(x2 - x1) > 0.7 || d1 === d2) walk(p2, x2, 3.62, d2, 2.1, 0.9);
+    }
+    if (calm && lane(2.95, 3.45)) {
+      // A car passes every eight seconds or so: grows in at one end, drives across, shrinks away at the other.
+      const per = 8;
+      const u = (t + hash(fr.slot + 3) * per) % per;
+      if (u < 3.2) {
+        const x = -4.6 + (9.2 * u) / 3.2;
+        const s = Math.min(1, (4.6 - Math.abs(x)) / 0.6) * 0.85;
+        if (s > 0.02) {
+          car.root.visible = true;
+          car.root.scale.setScalar(s);
+          car.root.position.set(x, 0, 3.2);
+          car.root.rotation.set(0, 0, 0);
+          car.body.rotation.x = 0;
+          styleObj(car, w, 0, t);
+        }
+      }
+    }
+  }
 
   // Underground builds.
   const built: Built[] = [];
@@ -2433,13 +2553,18 @@ function drawBlock(ctx: Ctx, env: Env, beats: StoryBeat[], i: number, t: number,
 
   // Fire.
   const burning = lastFire && t < lastFire.start + lastFire.dur ? lastFire : null;
+  let kitFireOn = false;
   if (burning) {
     const o = st.objs.get(burning.target);
     const p = plan.placed.find((x) => x.id === burning.target);
     if (o && p && o.root.visible) {
       const k = clamp01((t - burning.start) / 0.6) * (1 - prog(t, burning.start + burning.dur - 0.5, 0.5));
-      st.flames.visible = k > 0.01;
+      st.flames.visible = false;
       const h = (HEIGHT[p.name] ?? 1.5) * o.body.scale.y;
+      kitFireOn = true;
+      // In front of what burns and up past its roof, so the walls do not hide the flames.
+      st.kFire.update(t, KIT_AT.set(p.x, h * 0.4, p.z + p.r * 0.6), Math.max(1.2, h * 1.3 + p.r * 0.6), k);
+      st.kSmoke.update(t, KIT_AT.set(p.x, h * 0.85, p.z), { height: 7, width: 0.5 + p.r, dark: 0.8, strength: k, wind: [0.18, -0.04] });
       st.flames.children.forEach((f, j) => {
         const a = (j / st.flames.children.length) * Math.PI * 2 + j;
         const rr = p.r * (0.3 + 0.5 * hash(j + 2));
@@ -2448,6 +2573,34 @@ function drawBlock(ctx: Ctx, env: Env, beats: StoryBeat[], i: number, t: number,
       });
     } else st.flames.visible = false;
   } else st.flames.visible = false;
+  if (!kitFireOn) {
+    st.kFire.update(t, KIT_AT.set(0, 0, 0), 0, 0);
+    st.kSmoke.mesh.visible = false;
+  }
+  // A meteor: the shared blast where it lands (the flash, a fireball rolling into smoke, a ring, thrown debris).
+  const boom = [...plan.meteors].reverse().find((m) => t >= m.hit && t < m.hit + 6) ?? null;
+  if (boom) st.kBoom.update(t, boom.hit, KIT_AT.set(boom.x, 0.1, boom.z), 0.8 + boom.r * 0.8);
+  else st.kBoom.update(t, Infinity, KIT_AT.set(0, 0, 0), 1);
+  // What floats in the air round the block: motes at dusk, fireflies at night, leaves in autumn, petals in spring.
+  const wantAir: AirKind[] = [];
+  if (G.sky !== 'space') {
+    if (w.night > 0.5) wantAir.push('fireflies');
+    else if (w.dusk > 0.4) wantAir.push('motes');
+    if (w.autumn > 0.5 && w.night < 0.5) wantAir.push('leaves');
+    if (w.spring > 0.5 && w.night < 0.5) wantAir.push('petals');
+    if (eruptK > 0.2) wantAir.push('ash');
+  }
+  for (const [kind, a] of st.air) a.mesh.visible = wantAir.includes(kind);
+  for (const kind of wantAir) {
+    let a = st.air.get(kind);
+    if (!a) {
+      a = makeAir(kind, { scale: 1.3, seed: 7 });
+      st.air.set(kind, a);
+      st.scene.add(a.mesh);
+    }
+    a.mesh.visible = true;
+    a.update(t, KIT_AT.set(0, 0, 0));
+  }
 
   // Flood water.
   st.flood.visible = w.flood > -0.02;
@@ -2615,14 +2768,14 @@ function drawBlock(ctx: Ctx, env: Env, beats: StoryBeat[], i: number, t: number,
   const to0 = shotOf(plan, beats, i);
   // An orbit swings 50 degrees round to the front over its line (and the next line starts from where it ended).
   const to = camTag === 'orbit' ? { ...to0, yaw: to0.yaw + 50 } : to0;
-  const sh = mixShot(from, to, easeInOut(prog(local, 0, 0.9)));
+  const sh = mixShot(from, to, easeInOut(prog(camLocal, 0, 0.9)));
   sh.dist *= distK;
   // In a half frame the deep soil is cut at the seam, so the ground and what is on it get the room.
   if (half) sh.at = [sh.at[0], sh.at[1] + 1.4, sh.at[2]];
-  const orbit = camTag === 'orbit' ? -50 * easeInOut(prog(local, 0, b.dur)) : 0;
-  const yaw = (sh.yaw + orbit + 7 * Math.sin(t * 0.12)) * D;
+  const orbit = camTag === 'orbit' ? -50 * easeInOut(prog(camLocal, 0, b.dur)) : 0;
+  const yaw = (sh.yaw + orbit + 7 * Math.sin(camTime * 0.12)) * D;
   const pitch = sh.pitch * D;
-  const shake = quake * 0.28 + impact * 0.6 + eruptK * 0.05;
+  const shake = camT !== undefined ? 0 : quake * 0.28 + impact * 0.6 + eruptK * 0.05;
   const ax = sh.at[0] + shake * Math.sin(t * 53.1);
   const ay = sh.at[1] + shake * 0.6 * Math.sin(t * 61.7 + 1);
   const az = sh.at[2] + shake * Math.sin(t * 47.3 + 2);
@@ -2704,10 +2857,7 @@ function drawBlock(ctx: Ctx, env: Env, beats: StoryBeat[], i: number, t: number,
       gl.addColorStop(1, 'rgba(255,140,40,0)');
       ctx.fillStyle = gl;
       ctx.fillRect(top.x - 300 * zk, top.y - 240 * zk, 600 * zk, 600 * zk);
-      for (let j = 0; j < 12; j++) {
-        const q = (t * 0.45 + j / 12) % 1;
-        puff(ctx, top.x + ((hash(j) - 0.5) * 80 + q * 120) * zk, top.y - q * 520 * zk, (30 + q * 90) * zk, `rgba(60,60,64,${0.5 * k * (1 - q)})`);
-      }
+
     }
   }
   // A launch: smoke billowing from the pad, a trail, the glow of the engine.
@@ -2769,11 +2919,7 @@ function drawBlock(ctx: Ctx, env: Env, beats: StoryBeat[], i: number, t: number,
     if (q >= 0 && q < 3) {
       const c0 = toScreen([m.x, 0, m.z]);
       const age = clamp01(q / 3);
-      for (let j = 0; j < 16; j++) {
-        const a2 = (j / 16) * Math.PI * 2;
-        const rr = (40 + 300 * easeOut(clamp01(q / 1.2)) * (0.6 + 0.4 * hash(j))) * zk;
-        puff(ctx, c0.x + Math.cos(a2) * rr, c0.y + Math.sin(a2) * rr * 0.4 - age * 140 * zk * hash(j + 2), (40 + 70 * age) * zk, `rgba(125,105,85,${0.55 * (1 - age)})`);
-      }
+      // The dust and smoke are the 3D blast now (kit/fx.ts makeExplosion); the glow and ring stay.
       const gl = ctx.createRadialGradient(c0.x, c0.y, 6, c0.x, c0.y, 260 * zk);
       gl.addColorStop(0, `rgba(255,150,50,${0.6 * (1 - age)})`);
       gl.addColorStop(1, 'rgba(255,150,50,0)');

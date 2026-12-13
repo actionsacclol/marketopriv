@@ -1,22 +1,32 @@
+import { useBoostSetting } from '../shared/boost';
 import type { UsageTier } from '../shared/aiUsage';
+import { languageOf } from '../shared/languages';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, shell, webContents } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AccountInput, AgentConfig, Brand, DcSourceInput, WebhookInput, LibrarySort, ProxyInput, Reel, RefVideoInput, Settings, Site, StyleInput, SubmissionStatus, UiFocus } from '../shared/types';
 import * as media from './media';
 import * as store from './store';
+import { useKryptOff, useKryptSessions } from '../shared/kryptFollow';
+
+// What the user told their AI to stop doing for Krypt in this profile (set_settings krypt_off), read live.
+useKryptOff(() => store.get().settings.kryptOff);
+useKryptSessions(() => store.get().sessions);
+  useBoostSetting(() => store.get().settings.kryptBoost);
 import * as browser from './browser';
 import { startDiscordPresence, stopDiscordPresence } from './discord';
 import * as chromeBridge from './chromeBridge';
 import * as autopilot from './autopilot';
 import { findBin, forgetBins } from './findBin';
 import { exportLogs } from './logExport';
+import { writeLlmsTxt } from './llmsTxt';
 import * as approvals from './approvals';
 import * as agent from './agent';
 import * as kip from './kip';
 import * as research from './research';
 import * as refs from './refs';
 import * as voice from './voice';
+import * as myVoice from './myVoice';
 import * as whisper from './whisper';
 import * as eleven from './eleven';
 import * as webhook from './webhook';
@@ -52,7 +62,8 @@ import * as perf from './perf';
 import { setBanner } from './campaignBanner';
 import { cleanPerf } from '../shared/perf';
 import type { ChromeLocalRow, ProfilesResult } from '../shared/types';
-import { AUTOPILOT_AIS, MAX_SLIDES, STILL_SHAPES, type AutopilotAi, type StillShape } from '../shared/types';
+import { AUTOPILOT_AIS, MAX_SLIDES, STILL_SHAPES, type AutopilotAi, type AutopilotEndpoint, type StillShape } from '../shared/types';
+import { endpointModels } from './apEndpoint';
 import type { ReelCover } from '../shared/types';
 import type { KeywordDmInput } from '../shared/keywordDms';
 import { cleanCover } from '../shared/covers';
@@ -272,7 +283,7 @@ function showMainWindow(): BrowserWindow {
     const level = e.level ?? args[1];
     if (level !== 'error' && level !== 3) return;
     const message = String(e.message ?? args[2] ?? '').replace(/\s+/g, ' ').slice(0, 400);
-    if (!message) return;
+    if (!message || /VerifyEachNodeIsAssignedToAnEp|ResizeObserver loop/.test(message)) return;
     const now = Date.now();
     if (now - (pageSaid.get(message) ?? 0) < 60_000) return;
     pageLines = pageLines.filter((t) => now - t < 60_000);
@@ -475,6 +486,14 @@ function registerIpc(): void {
       log('info', `multi-instance mode ${on ? 'on' : 'off'} (from the next start)`);
     }),
   );
+  ipcMain.handle('app:language', () => profiles.language());
+  ipcMain.handle('app:setLanguage', (_e, code: string) =>
+    prof(async () => {
+      const lang = languageOf(code);
+      profiles.setLanguage(lang.code);
+      log('info', `app language: ${lang.english}`);
+    }),
+  );
   ipcMain.handle('app:restart', () => {
     // Multi-instance mode is read at start. Another profile's window restarts as Main's (the base app).
     app.relaunch({ args: process.argv.slice(1).filter((a) => !a.startsWith('--profile=') && !a.startsWith('--launched-by-agent')) });
@@ -505,9 +524,22 @@ function registerIpc(): void {
   ipcMain.handle('app:openExternal', (_e, url: string) => (/^https?:\/\//i.test(url) ? shell.openExternal(url) : undefined));
   ipcMain.handle('app:editorStatus', () => editor.status());
   ipcMain.handle('app:showItemInFolder', (_e, p: string) => shell.showItemInFolder(p));
-  ipcMain.handle('app:openMediaFolder', wrapAsync((kind: string) => mediaFolders.open(kind === 'memes' || kind === 'images' || kind === 'footage' || kind === 'music' ? kind : 'backgrounds')));
+  ipcMain.handle('app:openMediaFolder', wrapAsync((kind: string) => mediaFolders.open(kind === 'memes' || kind === 'images' || kind === 'footage' || kind === 'music' || kind === 'phonk' ? kind : 'backgrounds')));
+  ipcMain.handle('app:songs', wrap(() => mediaFolders.songs()));
   ipcMain.handle('app:openCampaignFolder', wrapAsync((title: string) => mediaFolders.open('campaigns', String(title ?? '') || 'Campaign')));
   ipcMain.handle('app:resolveYtChannel', wrapAsync((input: string) => resolveYtChannel(String(input ?? ''))));
+  // More > Guide for your AI: write llms.txt again (it follows the styles and tools of this install), then open it or show it.
+  ipcMain.handle(
+    'app:llmsTxt',
+    wrapAsync(async (action: string) => {
+      const r = writeLlmsTxt();
+      if (action === 'open') {
+        const err = await shell.openPath(r.file);
+        if (err) throw new Error(err);
+      } else if (action === 'folder') shell.showItemInFolder(r.file);
+      return r;
+    }),
+  );
   // Setup > Help: the logs in one zip for the user to send to Krypt (redacted, see logExport.ts).
   ipcMain.handle(
     'app:exportLogs',
@@ -592,7 +624,7 @@ function registerIpc(): void {
       const s: Site = SITES.includes(site) ? site : 'instagram';
       // A link pasted again (fixed) keeps its first time; a new one is now.
       const at = linkOn(r, s)?.at ?? new Date().toISOString();
-      return store.markPosted(r.id, s, String(url).trim(), at, r.postedBy ?? store.get().settings.handle).reel;
+      return store.markPosted(r.id, s, String(url).trim(), at, r.postedBy ?? r.autoFor ?? store.get().settings.handle).reel;
     }),
   );
   ipcMain.handle('db:saveCampaign', wrap((input: Parameters<typeof store.saveCampaign>[0]) => store.saveCampaign(input ?? {})));
@@ -619,11 +651,15 @@ function registerIpc(): void {
   ipcMain.handle('db:removeDcSource', wrap((account: string, guild: string, channel: string) => void store.removeDcSource(String(account), String(guild), String(channel))));
   ipcMain.handle('db:saveStyle', wrap((input: StyleInput) => store.saveStyle(input ?? ({} as StyleInput))));
   ipcMain.handle('db:deleteStyle', wrap((id: string) => store.deleteStyle(String(id))));
+  ipcMain.handle('db:saveSceneSet', wrap((def: unknown) => store.saveSceneSet(def)));
+  ipcMain.handle('db:deleteSceneSet', wrap((id: string) => store.deleteSceneSet(String(id))));
   ipcMain.handle('db:queueRun', wrap((text: string) => store.queueRun(String(text ?? ''))));
   ipcMain.handle('db:unqueueRun', wrap((id: string) => store.unqueueRun(String(id))));
   ipcMain.handle('db:moveQueued', wrap((id: string, by: number) => store.moveQueued(String(id), by < 0 ? -1 : 1)));
   ipcMain.handle('db:queueIdea', wrap((id: string) => store.queueIdea(String(id))));
   ipcMain.handle('db:dropIdea', wrap((id: string) => store.dropIdea(String(id))));
+  ipcMain.handle('db:syncLearn', wrap(() => void store.syncLearn()));
+  ipcMain.handle('db:undoChange', wrap((id: string, again?: boolean) => store.undoChange(String(id), again === true)));
   ipcMain.handle(
     'db:updateSettings',
     wrap((all: Partial<Settings>) => {
@@ -854,6 +890,10 @@ function registerIpc(): void {
   ipcMain.handle('autopilot:enable', (_e, input: { ai: AutopilotAi; times: string[]; model?: string }) => apRun(() => autopilot.enable({ ai: AUTOPILOT_AIS.includes(input.ai) ? input.ai : 'claude', times: input.times, model: typeof input.model === 'string' ? input.model : undefined })));
   ipcMain.handle('autopilot:setModel', (_e, model: string) => apRun(() => autopilot.setModel(String(model ?? ''))));
   ipcMain.handle('autopilot:setSaver', (_e, on: boolean) => apRun(() => autopilot.setSaver(on === true)));
+  ipcMain.handle('autopilot:setEndpoint', (_e, input: { endpoint: AutopilotEndpoint | null; key?: string }) => apRun(() => autopilot.setEndpoint(input ?? { endpoint: null })));
+  ipcMain.handle('autopilot:endpointModels', (_e, input: { baseUrl: string; key?: string }) => endpointModels(String(input?.baseUrl ?? ''), typeof input?.key === 'string' ? input.key : undefined));
+  ipcMain.handle('autopilot:setLimitModel', (_e, model: string) => apRun(() => autopilot.setLimitModel(String(model ?? ''))));
+  ipcMain.handle('autopilot:setHelpers', (_e, input: { on?: boolean; model?: string }) => apRun(() => autopilot.setHelpers({ on: typeof input?.on === 'boolean' ? input.on : undefined, model: typeof input?.model === 'string' ? input.model : undefined })));
   ipcMain.handle('autopilot:setExtraRuns', (_e, n: number) => apRun(() => autopilot.setExtraRuns(Number(n))));
   ipcMain.handle('autopilot:setTier', (_e, tier: string) => apRun(() => autopilot.setTier(String(tier) as UsageTier)));
   ipcMain.handle('autopilot:disable', () => apRun(() => autopilot.disable()));
@@ -961,6 +1001,36 @@ function registerIpc(): void {
       else notices.clear('run-warn');
     }
   };
+  // The AI plan's usage limit: a run that hit it is said on Home and in Discord, with when it resets and what runs do
+  // until then (skip, or the backup model picked on the Autopilot page).
+  const checkAiLimit = (): void => {
+    let r: ReturnType<typeof autopilot.checkLimit>;
+    try {
+      r = autopilot.checkLimit();
+    } catch {
+      return;
+    }
+    if (r.change === 'over') {
+      notices.clear('ai-limit');
+      webhook.say(`**AI limit reset**: scheduled runs go on as before.`);
+    } else if (r.change !== 'new' && !autopilot.limitNow()) {
+      // The limit file is shared by every profile window, and the window that saw it reset first is the only one
+      // told 'over' (2026-12-12: Main kept saying "limit used up" 16 hours later). No limit in force = no notice.
+      notices.clear('ai-limit');
+    }
+    if (r.change !== 'new' || !r.limit) return;
+    const s = autopilot.settings();
+    const when = new Date(r.limit.until).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    const what = r.limit.model ? `Your ${r.limit.model} limit` : "Your AI plan's limit";
+    const until = s.limitModel ? `Until then runs use ${s.limitModel}.` : 'Runs are skipped until then.';
+    // Claude Code says when it resets ("resets 11pm"); without that the hub only guesses an hour.
+    const said = /resets/i.test(r.limit.line);
+    const resets = said ? `It resets ${when}.` : `It did not say when it resets: the hub tries again after ${when}.`;
+    notices.add({ id: 'ai-limit', text: `${what} is used up (a run hit it). ${resets} ${until}`, fix: s.limitModel ? undefined : 'To keep posting meanwhile, pick a backup model on the Autopilot page (When the limit runs out).', page: 'autopilot' });
+    webhook.say(`**AI limit reached**: ${what.charAt(0).toLowerCase() + what.slice(1)} is used up, ${said ? `resets ${when}` : `reset time unknown, trying again after ${when}`}. ${until}`);
+  };
+  setTimeout(checkAiLimit, 45_000);
+  setInterval(checkAiLimit, 2 * 60_000);
   setTimeout(checkLastRun, 60_000);
   setInterval(checkLastRun, 5 * 60_000);
   // A nearly full disk is said on Home before a render fails on it.
@@ -970,6 +1040,23 @@ function registerIpc(): void {
   ipcMain.handle('notices:list', () => notices.all());
   ipcMain.handle('notices:dismiss', (_e, id: string) => notices.dismiss(String(id)));
   ipcMain.handle('clips:check', wrap((url: string, seconds: number, said: string) => clips.checkSaved(String(url ?? ''), Number(seconds) || 0, String(said ?? ''))));
+  ipcMain.handle('myvoice:status', () => myVoice.status());
+  ipcMain.handle('myvoice:install', () => void myVoice.install());
+  // The files are picked here (never a path from the page): the user's Videos folder, or a file dialog.
+  ipcMain.handle('myvoice:make', wrapAsync(async (name: string, opts?: { folder?: boolean }) => {
+    let files: string[];
+    if (opts?.folder) files = myVoice.mediaIn(app.getPath('videos'));
+    else {
+      const win = BrowserWindow.getFocusedWindow();
+      const pick = await (win ? dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'Video or audio', extensions: ['mp4', 'mkv', 'mov', 'webm', 'm4v', 'avi', 'mp3', 'wav', 'm4a', 'flac', 'ogg', 'aac'] }] }) : dialog.showOpenDialog({ properties: ['openFile', 'multiSelections'] }));
+      if (pick.canceled) return 0;
+      files = pick.filePaths;
+    }
+    if (!files.length) throw new Error('No video or audio files found.');
+    void myVoice.make(String(name ?? '').trim() || 'My voice', files).catch(() => {});
+    return files.length;
+  }));
+  ipcMain.handle('myvoice:speak', wrapAsync((req: { voice: string; text: string; name: string }) => myVoice.speak({ voice: String(req?.voice ?? ''), text: String(req?.text ?? ''), name: String(req?.name ?? '') })));
   ipcMain.handle('eleven:tts', wrapAsync((req: Parameters<typeof eleven.tts>[0]) => eleven.tts(req)));
   ipcMain.handle('voice:saveVoice', wrap((v: VoiceTune & { name: string; id?: string }) => store.saveVoice(v)));
   ipcMain.handle('voice:deleteVoice', wrap((id: string) => void store.deleteVoice(String(id))));
@@ -1144,6 +1231,20 @@ async function bootstrap(): Promise<void> {
   media.installHandler();
   registerIpc();
   store.onChange(pushDb);
+  // Music/Phonk, so every user finds the folder the mindsets reels take their songs from (Setup > Music).
+  try {
+    mediaFolders.songFolder();
+  } catch (e) {
+    log('warn', `Music folder: ${(e as Error).message}`);
+  }
+  // llms.txt follows this install's styles and tools: written fresh a little after every start.
+  setTimeout(() => {
+    try {
+      writeLlmsTxt();
+    } catch (e) {
+      log('warn', `llms.txt: ${(e as Error).message}`);
+    }
+  }, 8000);
   perf.init();
   store.setBatchSave(perf.values().batchSaveSec);
   perf.onChange((p) => {
@@ -1224,6 +1325,9 @@ async function bootstrap(): Promise<void> {
     }
   });
   voice.onStatus((st) => send('voice:status', st));
+  myVoice.onStatus((st) => send('myvoice:status', st));
+  myVoice.setLog((level, msg) => log(level, msg));
+  myVoice.list();
   whisper.onStatus((st) => send('whisper:status', st));
   // Narration clips nothing points at any more (old lines, clips made just to listen).
   setTimeout(() => void reelFiles.pruneVoice().then((n) => n && log('info', `cleared ${n} unused voice clips`)), 20_000);
@@ -1296,7 +1400,8 @@ async function bootstrap(): Promise<void> {
   // AI connection starts its profile's window, and that window closes after its run.
   if (instance.MULTI && !instance.INSTANCE && !perf.values().bgOnDemand) setTimeout(startBackgroundProfiles, 3000);
   log('info', `Krypt Marketo ${shortVersion(app.getVersion())} ready (profile "${profiles.active().name}"${instance.MULTI ? ', in its own window' : ''}, db ${store.dbPath()})`);
-  startUpdateCheck(log, () => autopilot.running());
+  // Any profile's run blocks an install: the installer force-closes every Marketo window (release audit).
+  startUpdateCheck(log, () => autopilot.anyRunning());
 }
 
 /** The Chrome profiles this profile's accounts are set to: the Chrome helper sends those to this window. */

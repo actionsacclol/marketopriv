@@ -25,7 +25,16 @@ export interface ShortResult {
 /** Reel -> the day a try on it failed (not tried again that day), kept while the hub runs. */
 const failed = new Map<string, string>();
 const today = (): string => new Date().toLocaleDateString('en-CA');
-export const triedToday = (reelId: string): boolean => failed.get(reelId) === today();
+export const triedToday = (reelId: string): boolean => {
+  if (failed.get(reelId) === today()) return true;
+  try {
+    return (store.findReel(reelId).autoPostFailed ?? []).includes(today());
+  } catch {
+    return false;
+  }
+};
+/** After failed tries on this many days the reel waits for the user (each try can leave a draft in Studio). */
+const MAX_FAIL_DAYS = 2;
 
 /** Why this reel cannot go up as a Short for this account now (null = it can). */
 export function holdFor(a: IgAccount, r: Reel): string | null {
@@ -34,6 +43,9 @@ export function holdFor(a: IgAccount, r: Reel): string | null {
   if (r.autoPostTried) return 'Publish was already pressed for it once (check YouTube Studio).';
   if (!r.renderPath || !fs.existsSync(r.renderPath)) return 'Its rendered video is gone: render it again.';
   if (triedToday(r.id)) return 'A try on it failed earlier today.';
+  if ((r.autoPostFailed?.length ?? 0) >= MAX_FAIL_DAYS) return `Tries on it failed on ${r.autoPostFailed!.length} days: look at YouTube Studio's drafts, then post it by hand.`;
+  // Approvals on: the hub's own Publish would wait for a press nobody is there to make, and leave a draft each day.
+  if (store.get().settings.askApproval) return 'Approvals are on (Setup): the hub does not post Shorts by itself then. Post it by hand, or switch approvals off.';
   return browser.ytPostHold(a);
 }
 
@@ -46,6 +58,13 @@ export function postShort(reelId: string, handle: string, visibility: ShortVisib
       return await run(reelId, handle, visibility, say);
     } catch (e) {
       failed.set(reelId, today());
+      try {
+        const r = store.findReel(reelId);
+        const days = r.autoPostFailed ?? [];
+        if (!days.includes(today())) store.updateReel(reelId, { autoPostFailed: [...days, today()].slice(-5) });
+      } catch {
+        /* the reel is gone */
+      }
       return { ok: false, note: (e as Error).message.replace(/\s+/g, ' ').slice(0, 300) };
     }
   });
@@ -62,7 +81,7 @@ async function run(reelId: string, handle: string, visibility: ShortVisibility, 
   const reel = store.findReel(reelId);
   const hold = holdFor(a, reel);
   if (hold) return { ok: false, note: hold };
-  const { title, description } = shortsText(reel);
+  const { title, description } = shortsText(reel, store.get().settings.kryptBoost !== false);
   const snap = async (): Promise<string> => {
     const r = await browser.toolSnapshot(a.handle, false, 'youtube');
     if (!r.ok) stop(`YouTube Studio could not be read: ${flat(r.text)}`);

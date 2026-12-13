@@ -21,6 +21,7 @@ export const APP_CAN: Record<string, AppCan> = {
   vscode: { kip: true, autopilot: true, note: "Kip and autopilot need GitHub Copilot's command-line program (copilot) installed and signed in." },
   'claude-desktop': { kip: false, autopilot: false, note: 'Only a window, so Kip and autopilot cannot use it. Claude Code works with the same Claude account and does both.' },
   chatgpt: { kip: false, autopilot: false, note: 'Only a window, so Kip and autopilot cannot use it. Codex works with the same ChatGPT account and does both.' },
+  antigravity: { kip: false, autopilot: false, note: 'Chat only for now: its command-line agent (agy) can hang when another program starts it (an open bug), so Kip and autopilot cannot use it yet. Claude Code, Codex, Gemini CLI or OpenCode do both.' },
   windsurf: { kip: false, autopilot: false, note: 'Only a window, so Kip and autopilot cannot use it. Claude Code, Codex, Gemini CLI or OpenCode do both.' },
 };
 

@@ -44,6 +44,23 @@ const pick = <T>(list: readonly T[], seed: number, salt: number): T => list[seed
 
 // ── Which clip ───────────────────────────────────────────────────────────────
 
+// Every install clipping the same streamer used to make the same Short (the same top clip, and a look drawn from the
+// clip's address alone). YouTube cuts reach for channels that re-upload clips with template changes (2026-10), and
+// identical uploads across channels are the clearest case. Now the seed is the account (a random id per install) plus
+// the clip, and the account tries the top clips in its own order (user, 2026-12-12: yes to per-install variation).
+
+/** The seed for one account's reel of one clip. */
+export const clipSeed = (accountId: string, clip: string): number => seedOf(`${accountId}|${clip}`);
+
+/** The ranked clips in this account's own order: its own pick of the top few first, the rest after. */
+export function spreadClips<T>(ranked: T[], accountId: string, top = 5): T[] {
+  const head = ranked.slice(0, top);
+  if (head.length < 2) return ranked;
+  const day = new Date().toISOString().slice(0, 10);
+  const k = seedOf(`${accountId}|${day}|order`) % head.length;
+  return [...head.slice(k), ...head.slice(0, k), ...ranked.slice(top)];
+}
+
 /**
  * Words that keep a clip out when nobody looks at it first: gambling streams (limited or removed on TikTok, Instagram
  * and YouTube), and what platforms strike. It reads the title and the speech only, so it cannot see what is on screen.
@@ -54,6 +71,16 @@ const SKIP_WORDS =
 export const skipReason = (text: string): string | null => {
   const m = SKIP_WORDS.exec(text);
   return m ? `"${m[0]}" in it (gambling, or something a platform would strike)` : null;
+};
+
+// What is SAID in a clip: "inventory slot" or a "casino heist" in a game is not gambling, so the bare words do not
+// stop it there (release audit); gambling phrases and the strike words still do.
+const SKIP_SPEECH =
+  /\b(gambl\w*|roulette|blackjack|stake\.com|bonus buy|max ?win|slot machines?|online casino|casino stream|nsfw|nude|naked|onlyfans|porn\w*|sex tape|suicide|kill (yourself|myself)|kys|n[i1]gg\w*|f[a4]gg?\w*|retard\w*|tr[a4]nn\w*|rape\w*)\b/i;
+
+export const speechSkipReason = (text: string): string | null => {
+  const m = SKIP_SPEECH.exec(text);
+  return m ? `"${m[0]}" said in it (gambling, or something a platform would strike)` : null;
 };
 
 /** The clips worth trying, best first: not used, not the wrong length, nothing the word list stops. */
@@ -205,6 +232,8 @@ export interface AutoLook {
   accent: string;
   coverPlace: 'top' | 'bottom';
   coverColor: string;
+  /** The slow punch-in on or off. */
+  zoom: boolean;
 }
 
 const ACCENT_IDS = ['krypt', 'green', 'gold', 'cyan', 'red'];
@@ -216,19 +245,50 @@ export function lookFor(seed: number): AutoLook {
     accent: pick(ACCENT_IDS, seed, 7),
     coverPlace: pick(['bottom', 'bottom', 'top'] as const, seed, 8),
     coverColor: pick(COVER_COLORS.slice(0, 5), seed, 9),
+    zoom: pick([true, true, false] as const, seed, 10),
   };
 }
 
+/** One or two quick zoom punches onto the middle of the video, on spoken lines picked by seed ("t | x,y" lines). */
+export function punchesFor(captions: string, seconds: number, seed: number): string {
+  const times = captions
+    .split('\n')
+    .map((l) => Number(/^\s*([\d.]+)\s*\|/.exec(l)?.[1]))
+    .filter((t) => Number.isFinite(t) && t > 1.5 && t < seconds - 1.5);
+  const n = seedOf(`${seed}:11`) % 3;
+  if (!n || !times.length) return '';
+  const out = new Set<number>();
+  for (let i = 0; i < n * 2 && out.size < n; i++) out.add(times[seedOf(`${seed}:12:${i}`) % times.length]);
+  return [...out]
+    .sort((a, b) => a - b)
+    .map((t, i) => {
+      const x = 0.4 + (seedOf(`${seed}:13:${i}`) % 21) / 100;
+      const y = 0.4 + (seedOf(`${seed}:14:${i}`) % 21) / 100;
+      return `${t} | ${x.toFixed(2)},${y.toFixed(2)}`;
+    })
+    .join('\n');
+}
+
 /** Which part of the clip the reel shows: all of it when it fits, else from just before the first words to the limit. */
-export function spanFor(seconds: number, captions: string): { start: number; seconds: number } {
+export function spanFor(seconds: number, captions: string, seed?: number): { start: number; seconds: number } {
   const total = Math.max(0, seconds);
-  if (total <= AUTO_CLIP_MAX_SECONDS) return { start: 0, seconds: Math.max(2, Math.floor(total * 10) / 10) };
-  const first = captions
+  const starts = captions
     .split('\n')
     .map((l) => /^\s*([\d.]+)\s*\|\s*\S/.exec(l)?.[1])
     .map(Number)
-    .find((n) => Number.isFinite(n));
-  const start = clamp((first ?? 0) - 0.6, 0, total - AUTO_CLIP_MAX_SECONDS);
+    .filter((n) => Number.isFinite(n));
+  const first = starts[0];
+  // Seeded per install: where in the lead-in it starts and how much of the tail it keeps, so two installs' reels of one
+  // clip are not the same file. Never into the first words.
+  const r = (salt: number, n: number): number => (seed === undefined ? 0 : seedOf(`${seed}:${salt}`) % n);
+  if (total <= AUTO_CLIP_MAX_SECONDS) {
+    const lead = first !== undefined && first > 1.2 ? ((first - 0.6) * r(15, 6)) / 10 : 0;
+    const tail = total > 12 ? r(16, 9) / 10 : 0;
+    return { start: Math.round(lead * 10) / 10, seconds: Math.max(2, Math.floor((total - lead - tail) * 10) / 10) };
+  }
+  const room = starts.filter((n) => n - 0.6 <= total - AUTO_CLIP_MAX_SECONDS).slice(0, 3);
+  const at = room.length ? room[r(17, room.length)] : first;
+  const start = clamp((at ?? 0) - 0.6, 0, total - AUTO_CLIP_MAX_SECONDS);
   return { start: Math.round(start * 10) / 10, seconds: AUTO_CLIP_MAX_SECONDS };
 }
 

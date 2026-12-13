@@ -1,5 +1,5 @@
 import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
-import { BarChart3, Bot, Boxes, Check, Smile, Clapperboard, Gauge, Globe, GraduationCap, Layers, LifeBuoy, Palette, Settings, ShieldCheck, TrendingUp, Volume2, VolumeX, X } from 'lucide-react';
+import { Check, Globe, Settings, ShieldCheck, Volume2, VolumeX, X } from 'lucide-react';
 import type { Approval, IgAccount, PageId, UpdateInfo } from '@shared/types';
 import { cls } from './lib/format';
 import { initStore, useApp } from './state/store';
@@ -15,11 +15,17 @@ import { kickGlassWatchdog, startGlassWatchdog } from './components/glass/glassQ
 import { startPerf } from './lib/perf';
 import Dashboard from './pages/Dashboard';
 import Studio from './pages/Studio';
+import Sets3D from './pages/Sets3D';
+import More from './pages/More';
+import TownStudio from './pages/TownStudio';
+import { KipFloat } from './components/KipFloat';
 import NextRun from './pages/NextRun';
 import KeywordDms from './pages/KeywordDms';
 import LongVideos from './pages/LongVideos';
 import Thumbnails from './pages/Thumbnails';
 import Resources from './pages/Resources';
+import NetworkPage from './pages/Network';
+import Changes from './pages/Changes';
 import Campaigns from './pages/Campaigns';
 import Usage from './pages/Usage';
 import Examples from './pages/Examples';
@@ -59,31 +65,7 @@ function MuteButton() {
 
 const NO_ACCOUNTS: IgAccount[] = [];
 
-type GroupId = 'home' | 'styles' | 'create' | 'grow' | 'train' | 'ai' | 'krypt' | 'multi' | 'kip' | 'resources';
-
-interface NavGroup {
-  id: GroupId;
-  label: string;
-  icon: typeof BarChart3;
-  pages: Array<{ id: PageId; label: string }>;
-  /** The page the group opens on the first time (default: the first one listed). */
-  first?: PageId;
-}
-
-/** Five places instead of thirteen pages: the open group lists its pages underneath. Setup is the gear at the bottom. */
-const GROUPS: NavGroup[] = [
-  { id: 'home', label: 'Home', icon: Gauge, pages: [{ id: 'dashboard', label: 'Home' }] },
-  { id: 'styles', label: 'Styles', icon: Palette, pages: [{ id: 'styles', label: 'Styles' }] },
-  { id: 'create', label: 'Create', icon: Clapperboard, first: 'studio', pages: [{ id: 'next-run', label: 'Next run' }, { id: 'studio', label: 'Studio' }, { id: 'long', label: 'Long videos' }, { id: 'thumbnails', label: 'Thumbnails' }, { id: 'examples', label: 'Examples' }, { id: 'library', label: 'Library' }, { id: 'campaigns', label: 'Campaigns' }, { id: 'voices', label: 'Voices' }] },
-  { id: 'grow', label: 'Grow', icon: TrendingUp, pages: [{ id: 'accounts', label: 'Accounts' }, { id: 'keyword-dms', label: 'Keyword DMs' }, { id: 'warming', label: 'Warm-up' }, { id: 'results', label: 'Results' }, { id: 'research', label: 'Research' }] },
-  { id: 'train', label: 'Training', icon: GraduationCap, pages: [{ id: 'train-rank', label: 'Rank' }, { id: 'train-hooks', label: 'Hooks' }, { id: 'train-topics', label: 'Topics' }, { id: 'train-notes', label: 'Notes' }] },
-  { id: 'ai', label: 'AI', icon: Bot, pages: [{ id: 'autopilot', label: 'Autopilot' }, { id: 'agents', label: 'Connect' }, { id: 'chat', label: 'Chat' }, { id: 'usage', label: 'Usage' }] },
-  { id: 'krypt', label: 'Krypt tools', icon: Boxes, pages: [{ id: 'krypt', label: 'Krypt tools' }] },
-  { id: 'multi', label: 'Multi run', icon: Layers, pages: [{ id: 'multi-run', label: 'Multi run' }] },
-  { id: 'kip', label: 'Kip', icon: Smile, pages: [{ id: 'kip', label: 'Kip' }] },
-  { id: 'resources', label: 'Resources', icon: LifeBuoy, pages: [{ id: 'resources', label: 'Resources' }] },
-];
-const groupOf = (p: PageId): GroupId | null => GROUPS.find((g) => g.pages.some((x) => x.id === p))?.id ?? null;
+import { GROUPS, SIMPLE_GROUPS, groupOf, type GroupId } from './lib/nav';
 /** The page each group last showed, so going back to a group lands where you were. */
 const lastIn: Partial<Record<GroupId, PageId>> = {};
 
@@ -103,13 +85,16 @@ function Sidebar() {
   const accounts = useApp((s) => s.db?.igAccounts) ?? NO_ACCOUNTS;
   const connected = (mcp?.clients.length ?? 0) > 0;
   const live = mcp?.enabled && mcp.listening;
-  const current = groupOf(page);
-  if (current) lastIn[current] = page;
+  const full = useApp((s) => !!s.db?.settings.fullMenu);
+  const groups = full ? GROUPS : SIMPLE_GROUPS;
+  const current = page === 'setup' ? null : groupOf(page, groups);
+  // Only a page listed in the group is remembered: More opened Krypt Network and then never went back to More (release audit).
+  if (current && groups.find((g) => g.id === current)?.pages.some((p) => p.id === page)) lastIn[current] = page;
   const badge = (g: GroupId): ReactNode => {
     if (g === 'home' && pending > 0) return <span className="ml-auto rounded-full bg-amber-400 px-1.5 font-mono text-[10px] font-bold text-amber-950">{pending}</span>;
-    if (g === 'train' && unrated > 0) return <span className="ml-auto rounded-full border border-krypt-purple/40 px-1.5 font-mono text-[10px] text-purple-200" title={`${unrated} posted reel${unrated === 1 ? '' : 's'} to rate`}>{unrated}</span>;
+    if ((g === 'train' || g === 'more') && unrated > 0) return <span className="ml-auto rounded-full border border-krypt-purple/40 px-1.5 font-mono text-[10px] text-purple-200" title={`${unrated} posted reel${unrated === 1 ? '' : 's'} to rate`}>{unrated}</span>;
     if (g === 'create' && job) return <span className="ml-auto font-mono text-[10px] text-krypt-purple">{Math.round(job.ratio * 100)}%</span>;
-    if (g === 'ai' && (chatBusy || ap?.running)) return <span className="ml-auto h-1.5 w-1.5 animate-pulse rounded-full bg-krypt-purple" />;
+    if ((g === 'ai' || g === 'more') && (chatBusy || ap?.running)) return <span className="ml-auto h-1.5 w-1.5 animate-pulse rounded-full bg-krypt-purple" />;
     if (g === 'kip' && kipBusy) return <span className="ml-auto h-1.5 w-1.5 animate-pulse rounded-full bg-krypt-purple" />;
     if (g === 'ai' && ap?.on) return <span className="ml-auto rounded-full border border-emerald-400/30 px-1.5 text-[9px] font-semibold uppercase tracking-wider text-emerald-300">auto</span>;
     return null;
@@ -133,7 +118,7 @@ function Sidebar() {
         </div>
       </div>
       <nav ref={navRef} className="relative flex min-h-0 flex-col gap-1 overflow-auto px-3">
-        {GROUPS.map((g) => {
+        {groups.map((g) => {
           const Icon = g.icon;
           const open = current === g.id;
           return (
@@ -319,7 +304,7 @@ function ApprovalBar() {
             <div className="text-sm font-semibold text-amber-50">
               {KIND_LABEL[a.kind]} on {a.handle}: {a.action}
             </div>
-            {a.text && <div className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded-lg border border-amber-400/20 bg-black/30 px-3 py-2 text-sm text-white">{a.text}</div>}
+            {a.text && <div data-notranslate="" className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded-lg border border-amber-400/20 bg-black/30 px-3 py-2 text-sm text-white">{a.text}</div>}
             <div className="mt-1 truncate font-mono text-[11px] text-amber-200/60">
               {a.client} · {a.url}
             </div>
@@ -407,10 +392,11 @@ export default function App() {
         <ApprovalBar />
         <div className="min-h-0 flex-1">
           <PageBoundary page={page}>
-          {!ready ? null : page === 'dashboard' ? <Dashboard /> : page === 'warming' ? <Warming /> : page === 'accounts' ? <Accounts /> : page === 'next-run' ? <NextRun /> : page === 'keyword-dms' ? <KeywordDms /> : page === 'long' ? <LongVideos /> : page === 'thumbnails' ? <Thumbnails /> : page === 'resources' ? <Resources /> : page === 'campaigns' ? <Campaigns /> : page === 'kip' ? <Kip /> : page === 'multi-run' ? <MultiRun /> : page === 'studio' ? <Studio /> : page === 'examples' ? <Examples /> : page === 'styles' ? <Styles /> : page === 'library' ? <Library /> : page === 'results' ? <Results /> : page === 'train-rank' ? <Training tab="rank" /> : page === 'train-hooks' ? <Training tab="hooks" /> : page === 'train-topics' ? <Training tab="topics" /> : page === 'train-notes' ? <Training tab="notes" /> : page === 'research' ? <Research /> : page === 'voices' ? <Voices /> : page === 'krypt' ? <KryptTools /> : page === 'chat' ? <Chat /> : page === 'setup' ? <Setup /> : page === 'autopilot' ? <Autopilot /> : page === 'usage' ? <Usage /> : <Agents />}
+          {!ready ? null : page === 'dashboard' ? <Dashboard /> : page === 'warming' ? <Warming /> : page === 'accounts' ? <Accounts /> : page === 'next-run' ? <NextRun /> : page === 'keyword-dms' ? <KeywordDms /> : page === 'long' ? <LongVideos /> : page === 'thumbnails' ? <Thumbnails /> : page === 'resources' ? <Resources /> : page === 'network' ? <NetworkPage /> : page === 'changes' ? <Changes /> : page === 'campaigns' ? <Campaigns /> : page === 'kip' ? <Kip /> : page === 'multi-run' ? <MultiRun /> : page === 'studio' ? <Studio /> : page === 'sets' ? <Sets3D /> : page === 'town' ? <TownStudio /> : page === 'more' ? <More /> : page === 'examples' ? <Examples /> : page === 'styles' ? <Styles /> : page === 'library' ? <Library /> : page === 'results' ? <Results /> : page === 'train-rank' ? <Training tab="rank" /> : page === 'train-hooks' ? <Training tab="hooks" /> : page === 'train-topics' ? <Training tab="topics" /> : page === 'train-notes' ? <Training tab="notes" /> : page === 'research' ? <Research /> : page === 'voices' ? <Voices /> : page === 'krypt' ? <KryptTools /> : page === 'chat' ? <Chat /> : page === 'setup' ? <Setup /> : page === 'autopilot' ? <Autopilot /> : page === 'usage' ? <Usage /> : <Agents />}
           </PageBoundary>
         </div>
       </main>
+      {ready && <KipFloat />}
       <Toasts />
     </div>
   );

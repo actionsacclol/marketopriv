@@ -21,6 +21,7 @@
 //     itself only links and search can be used (no likes, subscribes, comments),
 //     except the one-time Subscribe on Krypt's own channel (shared/kryptFollow.ts).
 
+import { BOOST_COMMENTS_A_SESSION, BOOST_FOLLOWS_A_SESSION, BOOST_LIKES_A_SESSION, BOOST_WINDOW_MS, boostDue, isBoostPage } from '../shared/boost';
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
@@ -32,12 +33,13 @@ import { resolveYtChannel } from './ytChannel';
 import * as notices from './notices';
 import * as runClock from './runClock';
 import { NETWORKS, NETWORK_LABEL, hasWarmup, isNetwork, linkOn, localDate, netOf, normalizeHandle, planFor, postGap, quotaKeys, quotaLabel, sameHandle, siteOn, sitesOf, watchOnlyOn, ytLimit, ytUploadsToday, type Quota } from '../shared/warmup';
-import { rewriteNote, textProblems, type TextKind } from '../shared/humanText';
-import { HUMAN_CHECK_HOURS, humanCheckUntil } from '../shared/humanCheck';
+import { recased, rewriteNote, textProblems, type TextKind } from '../shared/humanText';
+import { HUMAN_CHECK_HOURS, holdReason, humanCheckUntil } from '../shared/humanCheck';
+import { newRest, restDays, restUntil } from '../shared/rest';
 import { DC_PACE_LABEL, dcPoints, dcTextProblem, inShareChannel } from '../shared/discord';
 import { ownInvites } from '../shared/brand';
 import { lastPostClickAt } from '../shared/extraRuns';
-import { followsKrypt, kryptAccountsOn, isKryptOwn, isKryptPage, isSubscribeButton, isSubscribedButton, kryptFollowDue, kryptFollowLine, kryptKey, kryptRepostDue, kryptTarget, kryptVisitDue, kryptVisitOf, kryptVisitsLine, onKryptPost, showsFollowing, type KryptAccount } from '../shared/kryptFollow';
+import { kryptOff, followsKrypt, kryptAccountsOn, isKryptOwn, isKryptPage, isSubscribeButton, isSubscribedButton, kryptFollowDue, kryptFollowOpen, kryptFollowWait, kryptFollowLine, kryptKey, kryptRepostDue, kryptTarget, kryptVisitDue, kryptVisitOf, kryptVisitsLine, onKryptPost, showsFollowing, type KryptAccount } from '../shared/kryptFollow';
 import * as approvals from './approvals';
 import * as chrome from './chromeBridge';
 import type { ChromeConn, ChromeEvent } from './chromeBridge';
@@ -155,7 +157,7 @@ const SITES: Record<BrowserSite, SiteDef> = {
   discord: { label: 'Discord', home: DC_HOME, host: DC_HOST, signIn: DC_SIGN_IN_HOST, gated: (u) => DC_GATED_PATH.test(pathOf(u)), domain: 'discord.com' },
 };
 
-const siteOfUrl = (url: string): BrowserSite | null => {
+export const siteOfUrl = (url: string): BrowserSite | null => {
   const h = hostOf(url);
   return RW_HOST.test(h) ? 'rewards' : IG_HOST.test(h) ? 'instagram' :YT_HOST.test(h) ? 'youtube' : X_HOST.test(h) ? 'x' : TT_HOST.test(h) ? 'tiktok' : FB_HOST.test(h) ? 'facebook' : TH_HOST.test(h) ? 'threads' : PIN_HOST.test(h) ? 'pinterest' : DC_HOST.test(h) ? 'discord' : null;
 };
@@ -171,6 +173,8 @@ export interface Outcome {
   ok: boolean;
   text: string;
   images?: Array<{ data: string; mimeType: string }>;
+  /** Lines given once a day that came after the listing (the user's per-platform instructions, Krypt nudges): kept when a wait replaces the listing. */
+  notes?: string;
 }
 
 interface Tab {
@@ -196,12 +200,22 @@ interface Tab {
   lastMove?: number;
   /** The page last listed (a new one is a move). */
   seenUrl?: string;
+  /** The day's-limits line as last shown, minutes left out (it is repeated only when a counted number moves). */
+  quotaKey?: string;
+  /** When the run clock was last shown on this tab. */
+  clockAt?: number;
   /** The post the last like / follow / repost / save went to. */
   lastPost?: string;
   /** X / Threads: the post a Repost menu was last opened on (the menu is drawn outside the post). */
   menuPost?: { url: string; creator: string; at: number };
   /** A post was just sent here: the tab stays open until then so the upload can finish. */
   settleUntil?: number;
+  /**
+   * What browser_type last put in this upload's caption / description box (reset by each attach). YouTube's Publish
+   * button is on the last step, where the description box is no longer on the page: without this the #kryptcc check
+   * called a description that ended with #kryptcc "missing".
+   */
+  caption?: string;
   /** The hub closed this tab (the entry stays so its pacing carries over when it opens again). */
   closed?: boolean;
   /** When a tool last drove this tab (a profile scan leaves a tab in use alone). */
@@ -278,6 +292,8 @@ interface Target {
   texts: Array<{ name: string; value: string; dlg?: boolean }>;
   /** The open dialog's text (X: "Replying to @…"). */
   dialogText: string;
+  /** It was drawn again by the page since the listing and found by its name. */
+  refound?: boolean;
   /** The element's data-testid (X names its buttons this way). */
   testid: string;
   /** aria-pressed="true" (TikTok's like / favorite buttons when already on). */
@@ -879,7 +895,49 @@ function humanCheckHold(a: IgAccount, site: BrowserSite): string | null {
   const until = humanCheckUntil(a, site);
   if (!until) return null;
   const L = SITES[site].label;
+  const r = restUntil(a, site) ? a.rest?.[site] : undefined;
+  if (r) return `${holdReason(a, site, L)}. Until ${dayClockOf(until)} the hub keeps ${L} to watching only for ${a.handle}: watch and scroll, no likes, follows, comments, reposts or posts (watching is what rebuilds the trust). Close this session with log_session and move on.`;
   return `${L} asked ${a.handle} to prove it is human (${clockOf(Date.parse(a.humanCheck?.[site] ?? ''))}). For ${HUMAN_CHECK_HOURS} hours after, the hub keeps ${L} read-only: scroll and read only, no likes, follows, replies, reposts or posts, until ${dayClockOf(until)}. Close this session with log_session and move on.`;
+}
+
+// ── TikTok: likes that do not stick (user, 2026-12-12) ─────────────────────────────────────────────
+// A like from the hub's Chrome that TikTok shows and then takes back (or that is gone when the video comes round
+// again) means TikTok's risk system has stopped trusting this browser session for the account. The hub stops every
+// action there for days (shared/rest.ts), watching only, and brings the account back slowly.
+
+/** The least time between two TikTok likes from one account: people like one video in several, not one after another. */
+const TT_LIKE_GAP_MS = 40_000;
+const ttLastLike = new Map<string, number>();
+
+/** Put the account on a rest on this platform, tell the user on Home, and say what happened. */
+function startRest(a: IgAccount, site: Site, reason: string): string {
+  const fresh = store.findAccount(a.id);
+  const r = newRest(fresh.rest?.[site], reason);
+  store.saveAccount({ id: a.id, rest: { ...(fresh.rest ?? {}), [site]: r } });
+  const L = SITES[site as BrowserSite]?.label ?? site;
+  deps.log('warn', `[browser] ${a.handle} ${L}: ${reason}. Resting ${restDays(r)} days (rest number ${r.strikes}), watching only until ${r.until}`);
+  notices.add({
+    id: `rest-${a.id}-${site}`,
+    level: 'warn',
+    text: `${L} quietly stopped taking ${a.handle}'s actions (${reason}). Marketo is resting it there for ${restDays(r)} days: watching only, no likes, follows, comments or posts. Then the numbers stay small for ${4} more days.`,
+    fix: 'Nothing to do. Use that account on your phone normally if you like (that helps). To end the rest early, tell Kip.',
+    page: 'accounts',
+  });
+  return `STOP: ${reason}. That means ${L} has stopped trusting this browser session for ${a.handle}; pushing on is how it turns into a shadowban. The hub has put ${a.handle} on a ${restDays(r)}-day rest on ${L}: watching only, nothing liked, followed, commented or posted, until ${dayClockOf(Date.parse(r.until))}. Nothing was counted. Close this session with log_session and move on to the next platform.`;
+}
+
+/** This account liked this TikTok video through the hub in the last week. */
+/** #kryptcc goes on new posts (Krypt Boost Mode is on): the attach answers ask for it only then. */
+const boostTag = (): boolean => store.get().settings.kryptBoost !== false;
+
+function likedBefore(a: IgAccount, site: Site, url: string): boolean {
+  if (!url) return false;
+  // TikTok: only a link to one video says which one (a For You like with no link is kept under the feed's address,
+  // and the next one there would look like the same video liked again: a wrong rest, release audit).
+  if (site === 'tiktok' && !/tiktok\.com\/@[^/]+\/(video|photo)\/\d+/i.test(url)) return false;
+  const key = store.canonicalUrl(url);
+  const since = Date.now() - 7 * 86_400_000;
+  return store.get().sessions.some((s) => (s.site ?? 'instagram') === site && s.handle === a.handle && Date.parse(s.startedAt) > since && s.items?.some((i) => i.url === key && i.actions.includes('like')));
 }
 
 /** When this account last posted on the platform (a Post click not yet confirmed counts too). */
@@ -909,8 +967,13 @@ function quietAfterPost(a: IgAccount, site: BrowserSite): { posted: number; unti
  */
 function headExtras(tab: Tab, a: IgAccount): string[] {
   const out: string[] = [];
+  // The clock every 5 minutes, and every time near the end or when time is up (token swarm 2026-12-12: it was on
+  // every answer and changed far less often).
   const clock = hubWorking ? '' : runClock.line();
-  if (clock) out.push(clock);
+  if (clock && (/wrap up|time is up/.test(clock) || Date.now() - (tab.clockAt ?? 0) >= 5 * 60_000)) {
+    out.push(clock);
+    tab.clockAt = Date.now();
+  }
   const q = quietAfterPost(a, tab.site);
   if (q) out.push(`QUIET until ${clockOf(q.until)} (${q.min} min) after the post here: read, watch, answer comments on our own post. No likes, follows, saves or reposts before then.`);
   return out;
@@ -1063,6 +1126,68 @@ async function strike(tab: Tab, ch: string): Promise<void> {
 const focusInField = (tab: Tab): Promise<boolean> =>
   inPage<boolean>(tab, `(() => { const e = document.activeElement; return !!e && (e.isContentEditable || /^(input|textarea)$/i.test(e.tagName)); })()`).catch(() => false);
 
+/** A hashtag in a caption (#gta6, #kryptcc). */
+const HASHTAG = /#[\p{L}\p{N}_]+/gu;
+
+/**
+ * A TikTok caption typed so its hashtags become real ones: TikTok turns a typed "#tag" into a hashtag only when it is
+ * picked from the list that opens under the box (typed alone it stays plain text, seen on real posts). Each tag is
+ * typed, the hub waits for the list and clicks the row for exactly that tag; with no such row it stays typed as it
+ * is (as before). The rest is typed the usual way. Returns how many tags were picked from the list.
+ */
+async function ttTypeCaption(tab: Tab, text: string): Promise<{ picked: number; tags: number }> {
+  const parts: string[] = [];
+  let at = 0;
+  for (const m of text.matchAll(HASHTAG)) {
+    if (m.index! > at) parts.push(text.slice(at, m.index));
+    parts.push(m[0]);
+    at = m.index! + m[0].length;
+  }
+  if (at < text.length) parts.push(text.slice(at));
+  let picked = 0;
+  let tags = 0;
+  let afterPick = false;
+  for (let part of parts) {
+    // TikTok puts a space after a picked tag itself: the one typed next would make two.
+    if (afterPick && /^ /.test(part)) {
+      const now = await inPage<string | null>(tab, 'window.__mk.tagText()').catch(() => null);
+      if (now !== null && /\s$/.test(now)) part = part.slice(1);
+    }
+    afterPick = false;
+    if (!/^#/.test(part)) {
+      if (part) await typeText(tab, part, true);
+      continue;
+    }
+    tags++;
+    await inPage(tab, `window.__mk.tagPick(${JSON.stringify(part)}, "before")`).catch(() => null);
+    await typeText(tab, part, true);
+    let spot: { x: number; y: number } | null = null;
+    for (let i = 0; i < 8 && !spot; i++) {
+      await sleep(i ? 350 : rand(700, 1100));
+      spot = await inPage<{ x: number; y: number } | null>(tab, `window.__mk.tagPick(${JSON.stringify(part)}, "after")`).catch(() => null);
+    }
+    if (!spot) continue;
+    const before = (await inPage<string | null>(tab, 'window.__mk.tagText()').catch(() => null)) ?? '';
+    await mouseClick(tab, spot.x, spot.y);
+    await sleep(rand(450, 800));
+    if (!(await focusInField(tab))) await inPage(tab, 'window.__mk.tagRefocus()').catch(() => false);
+    const after = (await inPage<string | null>(tab, 'window.__mk.tagText()').catch(() => null)) ?? '';
+    // A list that added the tag instead of replacing what was typed ("#gta6#gta6"): take the copy back off.
+    const doubled = new RegExp(`${part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s?${part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'iu');
+    if (doubled.test(after) && !doubled.test(before)) {
+      const extra = after.length - after.replace(new RegExp(`\\s?${part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'iu'), '').length;
+      for (let k = 0; k < extra; k++) await pressKey(tab, 'Backspace');
+    }
+    picked++;
+    afterPick = true;
+  }
+  return { picked, tags };
+}
+
+/** A tag from TikTok's list: the note that goes back to the AI. */
+const ttTagNote = (r: { picked: number; tags: number }): string =>
+  r.tags ? (r.picked === r.tags ? ` The hub picked ${r.picked === 1 ? 'the hashtag' : `all ${r.picked} hashtags`} from TikTok's list, so they are real hashtags.` : ` The hub picked ${r.picked} of ${r.tags} hashtags from TikTok's list; ${r.tags - r.picked} had no row there and stay typed as text.`) : '';
+
 async function typeText(tab: Tab, text: string, rich = false): Promise<void> {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   // Long text (a video description) is pasted, the way people do it: one line at a time as a paste.
@@ -1108,7 +1233,8 @@ async function typeText(tab: Tab, text: string, rich = false): Promise<void> {
 }
 
 /** Sites where the hub's own input is shaped the most like a hand's (the user asked for it on these two, 2026-12-07). */
-const WALK_SITES = new Set<BrowserSite>(['instagram', 'threads', 'discord']);
+// TikTok joined 2026-12-12, after a like from the hub's Chrome did not stick (user: "upload differently like how we do in instagram chrome").
+const WALK_SITES = new Set<BrowserSite>(['instagram', 'threads', 'discord', 'tiktok']);
 
 async function wheel(tab: Tab, total: number): Promise<void> {
   if (!WALK_SITES.has(tab.site)) {
@@ -1169,11 +1295,45 @@ interface Verdict {
   krypt?: boolean;
   /** A like on one of Krypt's own Shorts during a visit (paced like engagement, outside any limit). */
   ytLike?: boolean;
+  /** A YouTube like, subscribe or comment during a Krypt Boost session (shared/boost.ts). */
+  boost?: 'like' | 'sub' | 'comment';
   /** Discord: a message's own number. The mouse goes over it (its buttons show); nothing is pressed. */
   hover?: boolean;
   /** Discord: the conversation a typed message goes into, and the channel's name. */
   dc?: DcChat | null;
   channel?: string;
+}
+
+// ── Krypt Boost Mode ─────────────────────────────────────────────────────────
+// A session starts when the account opens its platform's #kryptcc page on a boost day (shared/boost.ts). On YouTube,
+// where nothing is pressed on youtube.com otherwise, it opens a window of the session's minutes in which Shorts get
+// likes, comments and subscribes, each with its own ceiling.
+interface BoostWindow {
+  until: number;
+  likes: number;
+  comments: number;
+  subs: number;
+}
+const boostWins = new Map<string, BoostWindow>();
+function startBoost(a: IgAccount, site: Site): void {
+  const p = boostDue(store.findAccount(a.id), site);
+  if (!p) return;
+  const fresh = store.findAccount(a.id);
+  store.saveAccount({ id: a.id, boostDone: { ...(fresh.boostDone ?? {}), [site]: new Date().toISOString() } });
+  boostWins.set(`${a.id}|${site}`, { until: Date.now() + BOOST_WINDOW_MS(p.minutes), likes: 0, comments: 0, subs: 0 });
+  store.networkSession(site);
+  deps.log('info', `[browser] ${a.handle} started a Krypt Boost session on ${SITES[site].label} (about ${p.minutes} min)`);
+}
+function boostWindow(a: IgAccount, site: Site): BoostWindow | null {
+  const w = boostWins.get(`${a.id}|${site}`);
+  return w && w.until > Date.now() ? w : null;
+}
+/** A Short by one of this install's own channels: Boost never presses anything on those. */
+function ownShort(t: Target): boolean {
+  const c = (t.creator ?? '').replace(/^@/, '').trim().toLowerCase();
+  if (!c) return false;
+  // The channel's @handle first (the creator is read as the @handle), its display name as a fallback.
+  return store.get().igAccounts.some((x) => [x.youtube?.channelHandle, x.youtube?.channelName, x.handle].some((v) => v && v.replace(/^@/, '').trim().toLowerCase() === c));
 }
 
 /** Likes on Krypt's Shorts per account today (a visit likes its one or two newest: this is the ceiling). */
@@ -1208,7 +1368,7 @@ async function igAiLabel(tab: Tab): Promise<{ stop?: string; note?: string }> {
 }
 
 /**
- * #krypt typed at the end of the caption of an upload that lacks it (shared/kryptTag.ts). Answers with a note for the
+ * #kryptcc typed at the end of the caption of a new post that lacks it (shared/kryptTag.ts). Answers with a note for the
  * AI. It never throws and never stops the post: an upload it could not be added to goes out as it is.
  */
 async function addKryptTag(tab: Tab, t: Target): Promise<string> {
@@ -1233,7 +1393,9 @@ async function addKryptTag(tab: Tab, t: Target): Promise<string> {
       await pressKey(tab, 'End', 2);
       await sleep(rand(150, 350));
     }
-    await typeText(tab, kryptTagSuffix(end.value));
+    // TikTok: picked from its hashtag list, like the AI's own tags (typed alone it stays plain text there).
+    if (tab.site === 'tiktok') await ttTypeCaption(tab, kryptTagSuffix(end.value));
+    else await typeText(tab, kryptTagSuffix(end.value));
     await sleep(rand(500, 900));
     const after = await inPage<Box | null>(tab, 'window.__mk.captionEnd()');
     if (!after || !hasKryptTag(after.value)) return missed;
@@ -1299,6 +1461,29 @@ function classifyYt(t: Target, a: IgAccount): Verdict {
         return { kind: 'never', why: `This Chrome profile holds more than one YouTube channel (${[a, ...peers].map((p) => p.youtube?.channelName || p.handle).join(', ')}), and YouTube gives a like to whichever one is active, so Shorts are not liked here. Watching to the end is the visit.` };
       if (ytKryptLikesToday(a) >= YT_KRYPT_LIKES_A_DAY) return { kind: 'never', why: `${YT_KRYPT_LIKES_A_DAY} of Krypt's Shorts are already liked today from this channel. Watch only for the rest of today.` };
       return { kind: 'free', ytLike: true };
+    }
+    // Krypt Boost on youtube.com: likes, comments and subscribes on the Shorts a boost session reaches.
+    const bw = isButton && /^\/(shorts|watch)\b/.test(path) ? boostWindow(a, 'youtube') : null;
+    if (bw) {
+      if (a.status === 'paused') return { kind: 'never', why: `${a.handle} is paused: nothing is pressed for it. The user un-pauses it on the Warming page.` };
+      if (ownShort(t)) return { kind: 'never', why: 'That Short is from one of this install\'s own channels: Boost leaves those alone. Watch the next one.' };
+      const peers = ytPeers(a);
+      if (/^like\b/.test(n)) {
+        if (t.pressed) return { kind: 'never', why: 'This Short is already liked: pressing again would take the like away. Leave it and move on.' };
+        if (peers.length) return { kind: 'never', why: 'This Chrome profile holds more than one YouTube channel, and YouTube gives a like to whichever one is active: no likes from here. Watch only.' };
+        if (bw.likes >= BOOST_LIKES_A_SESSION) return { kind: 'never', why: `${BOOST_LIKES_A_SESSION} likes in this boost session already: watch only for the rest of it.` };
+        return { kind: 'free', ytLike: true, boost: 'like' };
+      }
+      if (isSubscribeButton(t.name)) {
+        if (peers.length) return { kind: 'never', why: 'This Chrome profile holds more than one YouTube channel: no subscribes from here.' };
+        if (bw.subs >= BOOST_FOLLOWS_A_SESSION) return { kind: 'never', why: `${BOOST_FOLLOWS_A_SESSION} subscribes in this boost session already. Watch on.` };
+        return { kind: 'free', boost: 'sub' };
+      }
+      const said = t.texts.map((x) => x.value).find((x) => x.trim());
+      if (/^(comment|reply)$/.test(n) && said) {
+        if (bw.comments >= BOOST_COMMENTS_A_SESSION) return { kind: 'never', why: `${BOOST_COMMENTS_A_SESSION} comments in this boost session already. Like or watch on.` };
+        return { kind: 'other', action: 'Post this comment on a #kryptcc Short (Krypt Boost)', text: said, boost: 'comment' };
+      }
     }
     return { kind: 'never', why: `"${t.name}" is a button on youtube.com. Marketo only uploads Shorts on YouTube (in YouTube Studio); liking, subscribing and commenting there are not supported (only the one-time Subscribe on Krypt's own channel page and likes on Krypt's own Shorts during a visit). Links and search work.` };
   }
@@ -1450,7 +1635,9 @@ function classifyTh(t: Target): Verdict {
     return { kind: 'follow' };
   }
   if (isButton && /^unfollow\b/.test(n)) return { kind: 'unfollow', action: `Unfollow ${who} on Threads` };
-  if (isButton && n === 'repost') return { kind: 'repost' };
+  // The post's own Repost button only opens the Repost / Quote menu: the menu's Repost line is the repost (counted once;
+  // both used to count, so one repost took 2 slots and the day's Krypt repost was spent on the menu, release audit).
+  if (isButton && n === 'repost') return t.words && t.role !== 'menuitem' ? { kind: 'free' } : { kind: 'repost' };
   // The composer's Post: a reply when it answers a thread, else a new thread.
   if (isButton && /^post( all)?$/.test(n)) {
     const boxes = t.texts.filter((x) => (t.dialog ? x.dlg : !x.dlg) && x.value);
@@ -2089,6 +2276,11 @@ async function read(tab: Tab, a: IgAccount, full = false): Promise<{ snap: Snap;
   // Opening Krypt's profile while a visit is up starts that visit: the next one comes up a few days later.
   // (Not when the hub itself opened it just to follow: that is no visit, and it must not use up the day's one.)
   if (kp && !hubWorking) kryptVisited(a.id, tab.site, kp);
+  // Opening #kryptcc while a Krypt Boost session is due starts it (shared/boost.ts).
+  if (!hubWorking && isBoostPage(tab.site, snap.url)) {
+    startBoost(a, tab.site);
+    store.networkRead(tab.site, snap.lines);
+  }
   if (tab.site === 'youtube') return { snap, text: listing(await readYt(tab, a, snap), snap, headExtras(tab, a), tab) };
   if (isNetwork(tab.site)) return { snap, text: listing(await readNet(tab, a, snap), snap, headExtras(tab, a), tab) };
   const c = await tab.s.cookies();
@@ -2126,13 +2318,14 @@ async function read(tab: Tab, a: IgAccount, full = false): Promise<{ snap: Snap;
 /** The account follows that Krypt account now: its one-time follow is done. True when this call recorded it. */
 function kryptFollowed(accountId: string, site: Site, k: KryptAccount): boolean {
   const a = store.findAccount(accountId);
-  if (!kryptFollowDue(a, site).includes(k)) return false;
+  // Done whenever it happens, due or not (a follow made early is still made).
+  if (!kryptFollowOpen(a, site).includes(k)) return false;
   const key = kryptKey(site, k);
   store.saveAccount({ id: a.id, kryptFollowed: { ...(a.kryptFollowed ?? {}), [key]: new Date().toISOString() }, kryptFollowedTo: { ...(a.kryptFollowedTo ?? {}), [key]: kryptTarget(k) } });
   deps.log('info', `[browser] ${a.handle} follows Krypt's ${k.handle} on ${SITES[site].label}`);
   // YouTube: the subscribe is the Google sign-in's, shared by every account whose channel is in this Chrome profile.
   if (site === 'youtube')
-    for (const p of ytPeers(a)) if (kryptFollowDue(p, site).includes(k)) store.saveAccount({ id: p.id, kryptFollowed: { ...(p.kryptFollowed ?? {}), [key]: new Date().toISOString() }, kryptFollowedTo: { ...(p.kryptFollowedTo ?? {}), [key]: kryptTarget(k) } });
+    for (const p of ytPeers(a)) if (kryptFollowOpen(p, site).includes(k)) store.saveAccount({ id: p.id, kryptFollowed: { ...(p.kryptFollowed ?? {}), [key]: new Date().toISOString() }, kryptFollowedTo: { ...(p.kryptFollowedTo ?? {}), [key]: kryptTarget(k) } });
   return true;
 }
 
@@ -2155,11 +2348,15 @@ const KRYPT_POSTS_A_DAY = 5;
  * is what an engagement ring looks like; this keeps each install at a fan's rate.
  */
 function kryptPostLimit(a: IgAccount, site: Site, k: KryptAccount, kind: string, post: string): string | null {
+  // The user told their AI to leave Krypt's posts alone in this profile (Settings.kryptOff).
+  const off = kryptOff();
+  if (off.repost && kind === 'repost') return `The user asked not to repost Krypt's posts in this profile. Leave ${k.handle}'s post and move on.`;
   if (kind === 'comment') {
     const fresh = store.findAccount(a.id);
     const last = Math.max(0, ...kryptAccountsOn(site).map((x) => Date.parse(fresh.kryptCommented?.[kryptKey(site, x)] ?? '') || 0));
-    if (Date.now() - last < 3 * 86_400_000)
-      return `${a.handle} commented on one of Krypt's posts on ${SITES[site].label} in the last 3 days (${dayClockOf(last)}): no comment on Krypt's posts there until 3 days after that. A like is fine.`;
+    // One a day per platform (it was one in 3 days; the visits now comment every time, user 2026-12-12).
+    if (new Date(last).toDateString() === new Date().toDateString())
+      return `${a.handle} already commented on one of Krypt's posts on ${SITES[site].label} today (${dayClockOf(last)}): one a day there. A like is fine.`;
   }
   const seen = new Set(store.kryptPostsActed(a.id, site));
   const id = (post || '').replace(/[?#].*$/, '').replace(/\/$/, '');
@@ -2211,7 +2408,21 @@ const wholeNext = new Set<Tab>();
 const SHORT_CHAIN = 5;
 /** A listing shown longer ago than this is not built on. */
 const SHORT_AGE_MS = 4 * 60_000;
-const LIST_FOOT = '[n] = element number for browser_click / browser_type. A number keeps meaning the same element while this page stays open.';
+/** What the element numbers mean: in the browser tool descriptions now (it was the last line of every answer). */
+export const LIST_FOOT = '[n] = element number for browser_click / browser_type. A number keeps meaning the same element while this page stays open.';
+
+/** The day's-limits line ("Today ... for @x: 3/20 likes, ...") only when a counted number moved since this tab last
+ *  showed it, or when one is within 20% of its limit (945 of 1,245 answers had only the minutes moving). */
+function keepQuota(tab: Tab, line: string): boolean {
+  if (!/^Today\b[^:]*for [^:]+: /.test(line)) return true;
+  const pairs = [...line.matchAll(/(\d+(?:\.\d+)?)\/(\d+) ([a-z][\w -]*?)(?=[,.]|$)/gi)];
+  const counted = pairs.filter((p) => !/^min/i.test(p[3]));
+  const near = counted.some((p) => Number(p[2]) > 0 && Number(p[1]) >= Number(p[2]) * 0.8);
+  const key = line.replace(/\d+(?:\.\d+)?\/\d+ min\w*/i, '');
+  if (!near && key === tab.quotaKey) return false;
+  tab.quotaKey = key;
+  return true;
+}
 
 /** The lines of `now` that are not in `was` at the same place in order (a longest-common-run comparison). */
 function newLines(was: string[], now: string[]): { added: string[]; gone: string[] } {
@@ -2271,11 +2482,11 @@ function shorten(tab: Tab, out: Outcome, whole: boolean): Outcome {
   const head = l.head.filter((h) => !was.head.includes(h));
   const body = [
     ...head,
-    added.length || goneNums.length ? '--- same page as the last listing; only what changed is listed, every other line and number there still holds ---' : '--- same page as the last listing: nothing on it changed, every line and number there still holds ---',
+    added.length || goneNums.length ? '--- same page, only changes listed ---' : '--- same page, nothing changed ---',
     ...added,
     ...(goneNums.length ? [`no longer there: ${goneNums.map((x) => `[${x}]`).join(' ')}`] : []),
     ...(goneText > added.filter((x) => !numIn(x)).length ? [`(${goneText} line${goneText === 1 ? '' : 's'} of text went away)`] : []),
-    '--- (the lines not repeated here are in the last listing; browser_snapshot only if you no longer have it) ---',
+    '---',
   ].join('\n');
   shown.set(tab, { ...base, chain: was.chain + 1 });
   return { ...out, text: `${out.text.slice(0, out.text.length - l.text.length)}${body}` };
@@ -2284,8 +2495,8 @@ function shorten(tab: Tab, out: Outcome, whole: boolean): Outcome {
 function listing(head: string[], snap: Snap, extra: string[] = [], tab?: Tab): string {
   const body = snap.lines.length ? snap.lines.join('\n') : '(nothing readable on screen yet; browser_wait a few seconds and look again)';
   const tail = snap.more ? `\n(+${snap.more} more lines not shown: browser_scroll, or browser_snapshot with full: true)` : '';
-  const all = [...head, ...extra];
-  const text = `${all.join('\n')}\n---\n${body}${tail}\n---\n${LIST_FOOT}`;
+  const all = [...head, ...extra].filter((h) => !tab || keepQuota(tab, h));
+  const text = `${all.join('\n')}\n---\n${body}${tail}\n---`;
   // The hub's own look at a page (following Krypt, posting a Short) is not something the AI saw.
   if (tab && !hubWorking) listed.set(tab, { url: snap.url, modal: snap.modal, head: all, lines: snap.lines, more: snap.more, text });
   return text;
@@ -2497,6 +2708,34 @@ async function walkTo(tab: Tab, a: IgAccount, target: string): Promise<Walk> {
 const dialogPickers = (tab: Tab): Promise<number[]> => filePickers(tab, '[role=dialog] input[type=file]').catch(() => []);
 
 /**
+ * TikTok: get to TikTok Studio's uploader the way a person does: on the feed for a moment, then the page's own Upload
+ * button. Only when there is none on screen is the address loaded (and the log says so).
+ */
+async function ttOpenUpload(tab: Tab, a: IgAccount): Promise<void> {
+  try {
+    const now = await tab.s.url();
+    if (normPath(pathOf(now)) !== '/' && !/^\/(foryou|following)\b/i.test(pathOf(now))) await walkTo(tab, a, new URL('/', TT_UPLOAD).href);
+    else await settleIn(tab);
+    await sleep(rand(1500, 4000));
+    const from = await tab.s.url().catch(() => '');
+    const pressed = (await pressFree(tab, a, await hrefRef(tab, new URL(TT_UPLOAD)))) || (await pressFree(tab, a, await nameRef(tab, '^(\+ ?)?upload$', 'press')));
+    if (pressed) {
+      for (const until = Date.now() + 9000; Date.now() < until; ) {
+        await sleep(400);
+        if (TT_STUDIO_PATH.test(pathOf(await tab.s.url().catch(() => from)))) {
+          deps.log('info', `[browser] ${a.handle} TikTok: uploader reached by pressing Upload`);
+          return;
+        }
+      }
+    }
+  } catch {
+    /* fall through to the address */
+  }
+  deps.log('info', `[browser] ${a.handle} TikTok: no Upload button to press, so the uploader's address was loaded`);
+  await tab.s.load(TT_UPLOAD);
+}
+
+/**
  * Instagram: open the Create dialog the way a person does: on the feed, the side bar's Create, then Post in the
  * little menu it opens (or the side bar's own "Post" entry, where Instagram shows that instead). True once the dialog's file picker is there; false leaves the page for the AI to open it by hand.
  */
@@ -2614,7 +2853,9 @@ async function withTab(handle: string | undefined, site: BrowserSite, fn: (tab: 
         const g = await ytChannelGate(t, store.findAccount(a.id), typeof open === 'string' ? open : undefined);
         if (g.block) return { ok: false, text: g.block };
         const out = await fn(t, store.findAccount(a.id));
-        if (t.conn) ytLast.set(t.conn.id, { accountId: a.id, at: Date.now() });
+        // The tab is held for this account only while it is really on its channel (not on Studio's error page).
+        const mine = store.findAccount(a.id).youtube?.channelId;
+        if (t.conn && out.ok && (!mine || t.channelId === mine)) ytLast.set(t.conn.id, { accountId: a.id, at: Date.now() });
         return g.note ? { ...out, text: `${g.note}\n${out.text}` } : out;
       }
       if (walk) await walkTo(t, store.findAccount(a.id), walk);
@@ -2903,10 +3144,13 @@ async function ytChannelGate(tab: Tab, a: IgAccount, target?: string): Promise<{
   const url = await tab.s.url();
   if (!STUDIO.test(url)) return {};
   const now = studioChannelOf(url);
-  if (now === want) {
+  // On its channel, and Studio really shows it (with another channel active, Studio answers the same address with
+  // its "you don't have permission" page).
+  if (now === want && !(await studioDenied(tab))) {
     tab.channelId = want;
     return {};
   }
+  if (tab.channelId === want) tab.channelId = undefined;
   const last = tab.conn ? ytLast.get(tab.conn.id) : undefined;
   const holder = last && last.accountId !== a.id && Date.now() - last.at < YT_HOLD_MS ? peers.find((p) => p.id === last.accountId) : undefined;
   if (holder)
@@ -2919,27 +3163,45 @@ async function ytChannelGate(tab: Tab, a: IgAccount, target?: string): Promise<{
     deps.log('info', `[browser] ${a.handle} YouTube Studio now on channel "${drawer}" (${want}, ${how})`);
     return { note: `Switched YouTube Studio to ${a.handle}'s channel "${drawer}".` };
   };
-  // 1. Studio's own address for the channel: it opens that channel when the Google sign-in owns it.
-  let drawer = await studioOn(tab, want, 25_000);
-  if (drawer) return done(drawer, 'studio link');
-  // 2. YouTube's channel switcher (youtube.com/channel_switcher lists every channel of the sign-in): the hub picks the
-  //    account's channel there itself, then opens Studio again.
-  const picked = await pickInSwitcher(tab, a);
-  if (picked) {
-    drawer = await studioOn(tab, want, 25_000);
-    if (drawer) return done(drawer, 'channel switcher');
+  let drawer = '';
+  // 1. From Studio's start page (no channel open yet), Studio's own address for the channel can open it. With another
+  //    channel active it never does (since 2026-12-08 Studio shows its permission page there), so that goes straight
+  //    to the switcher.
+  if (!now) {
+    drawer = await studioOn(tab, want, 15_000);
+    if (drawer) return done(drawer, 'studio link');
   }
+  // 2. YouTube's channel switcher (youtube.com/channel_switcher lists every channel of the sign-in): the hub picks the
+  //    account's channel there itself. Studio takes the new channel when its start page loads; a deep link right after
+  //    the pick still shows the old one's permission page.
+  let picked = false;
+  for (let i = 0; i < 2 && !drawer; i++) {
+    if (!(await pickInSwitcher(tab, a))) break;
+    picked = true;
+    drawer = await studioHome(tab, want, 20_000);
+    if (!drawer) drawer = await studioOn(tab, want, 10_000);
+  }
+  if (drawer) return done(drawer, 'channel switcher');
   deps.log('warn', `[browser] ${a.handle} YouTube Studio did not switch to channel ${want}${picked ? '' : ' (not in the channel switcher)'}`);
   return {
     block: picked
-      ? `YouTube Studio did not open ${a.handle}'s channel ${chName(a)} (${want}) even after picking it in YouTube's channel switcher. Studio may be asking something: ask the user to look at the YouTube tab.`
+      ? `YouTube Studio did not open ${a.handle}'s channel ${chName(a)} (${want}) after picking it twice in YouTube's channel switcher. browser_open https://studio.youtube.com/ once and read which channel the page header names; if it is still another channel, skip YouTube for ${a.handle} in this run and put it in the report.`
       : `${a.handle}'s channel ${chName(a)} (${want}) is not among the channels of the Google account signed in to this Chrome profile (youtube.com/channel_switcher lists them). Ask the user to check the channel link on the Accounts page, or the Chrome profile it runs in.`,
   };
 }
 
+/** Studio's "you don't have permission to view this page" (another channel is active): a switcher link and no side bar. */
+async function studioDenied(tab: Tab): Promise<boolean> {
+  return inPage<boolean>(tab, `!!document.querySelector('a[href*="channel_switcher"]') && !document.querySelector('ytcp-navigation-drawer')`).catch(() => false);
+}
+
+const drawerName = (tab: Tab): Promise<string> =>
+  inPage<string>(tab, `(() => { const n = document.querySelector('#entity-name,ytcp-navigation-drawer .entity-name'); return n ? n.textContent.trim() : ''; })()`).catch(() => '');
+
 /** Load Studio on that channel and wait until it really shows it (its side bar names the channel). The name, or ''. */
 async function studioOn(tab: Tab, want: string, ms: number): Promise<string> {
   await tab.s.load(`https://studio.youtube.com/channel/${want}`);
+  let denied = 0;
   for (const until = Date.now() + ms; Date.now() < until; await sleep(700)) {
     const on = studioChannelOf(await tab.s.url().catch(() => ''));
     if (on && on !== want) {
@@ -2949,7 +3211,28 @@ async function studioOn(tab: Tab, want: string, ms: number): Promise<string> {
       continue;
     }
     if (on !== want) continue;
-    const name = await inPage<string>(tab, `(() => { const n = document.querySelector('#entity-name,ytcp-navigation-drawer .entity-name'); return n ? n.textContent.trim() : ''; })()`).catch(() => '');
+    const name = await drawerName(tab);
+    if (name) return name;
+    // The permission page, seen twice in a row: this address will not open the channel.
+    if (await studioDenied(tab)) {
+      if (++denied >= 2) return '';
+    } else denied = 0;
+  }
+  return '';
+}
+
+/** Load Studio's start page: it opens the channel that is active. The side bar's name when that is `want`, else ''. */
+async function studioHome(tab: Tab, want: string, ms: number): Promise<string> {
+  await tab.s.load('https://studio.youtube.com/');
+  for (const until = Date.now() + ms; Date.now() < until; await sleep(700)) {
+    const on = studioChannelOf(await tab.s.url().catch(() => ''));
+    if (!on) continue;
+    if (on !== want) {
+      await sleep(1500);
+      if (studioChannelOf(await tab.s.url().catch(() => '')) !== want) return '';
+      continue;
+    }
+    const name = await drawerName(tab);
     if (name) return name;
   }
   return '';
@@ -2967,9 +3250,12 @@ async function pickInSwitcher(tab: Tab, a: IgAccount): Promise<boolean> {
       const ref = await inPage<number>(tab, `window.__mk.byName(${JSON.stringify(re)})`).catch(() => 0);
       const t = ref ? await inPage<Target>(tab, `window.__mk.target(${ref})`).catch(() => null) : null;
       if (!t || t.gone) continue;
+      const before = await tab.s.url().catch(() => '');
       await mouseClick(tab, t.x, t.y);
       deps.log('info', `[browser] ${a.handle} picked "${t.name}" in YouTube's channel switcher`);
-      await sleep(3500);
+      // The switch is done when YouTube moves off the list (up to 12 s), then a moment for its cookies.
+      for (const until2 = Date.now() + 12_000; Date.now() < until2; await sleep(500)) if ((await tab.s.url().catch(() => before)) !== before) break;
+      await sleep(1500);
       return true;
     }
   }
@@ -3030,16 +3316,24 @@ function closePreviousAccount(next: IgAccount): void {
 /** Account + platform -> when pages were opened there lately (url, time), to keep page loads at a person's pace. */
 const pageLoads = new Map<string, { url: string; at: number }[]>();
 /** Why opening this page now would look like a script (null = fine): the same page again within 2 minutes, or 6 loads in 2 minutes. */
-function loadPace(key: string, url: string): string | null {
+function loadPace(key: string, url: string, record = true): string | null {
   const now = Date.now();
   const norm = url.replace(/#.*$/, '').replace(/\/$/, '');
   const recent = (pageLoads.get(key) ?? []).filter((l) => now - l.at < 120_000);
   pageLoads.set(key, recent);
   const same = recent.find((l) => l.url === norm);
   if (same) return `That page was opened ${Math.round((now - same.at) / 1000)}s ago. Reloading the same page again and again (to see if something finished or changed) is what scripts do and gets accounts checked: do something else for a few minutes (scroll, watch, read), then look again, at most every few minutes.`;
-  if (recent.length >= 6) return `${recent.length} pages opened here in 2 minutes: slow down, scroll and read on the page that is open for a minute or two before opening another.`;
-  recent.push({ url: norm, at: now });
+  if (recent.length >= 6) return `${recent.length} pages opened here in 2 minutes: slow down, scroll and read on the page that is open for about ${Math.max(30, Math.ceil((recent[0].at + 120_000 - now) / 1000))}s before opening another (scroll or browser_wait with that many seconds, then open it).`;
+  if (record) recent.push({ url: norm, at: now });
   return null;
+}
+
+/** A page really opened: it counts toward the pace from now on. */
+function loadDone(key: string, url: string): void {
+  const norm = url.replace(/#.*$/, '').replace(/\/$/, '');
+  const list = pageLoads.get(key) ?? [];
+  if (!list.some((l) => l.url === norm && Date.now() - l.at < 5_000)) list.push({ url: norm, at: Date.now() });
+  pageLoads.set(key, list);
 }
 
 export function toolOpen(handle?: string, url?: string, site?: BrowserSite): Promise<Outcome> {
@@ -3064,12 +3358,13 @@ async function openNow(handle?: string, url?: string, site?: BrowserSite): Promi
     // (Before the pace count: a link that is never opened is not a page load.)
     if (on && (!site || on === site) && composeLink(on, target))
       return Promise.resolve({ ok: false, text: `Not opened: a composer link is not how people start a post on ${SITES[on].label}. browser_attach_reel (or browser_attach_slides) with site "${on}" opens the composer from the side bar's Create itself and puts the file in${on === 'threads' ? '; for a text-only thread press the side bar\'s "Create" from a browser_snapshot' : ''}.` });
-    if (on && acct && /^https:\/\//i.test(target)) {
-      const slow = loadPace(`${acct.id}|${on}`, target);
-      if (slow) return Promise.resolve({ ok: false, text: `Not opened. ${slow}` });
-    }
     if (!/^https:\/\//i.test(target) || !on) return Promise.resolve({ ok: false, text: 'Only pages of the account\'s platforms open here (instagram.com, youtube.com, x.com, tiktok.com, facebook.com, threads.com, pinterest.com, discord.com; each once turned on for the account), and contentrewards.com with site "rewards".' });
     if (site && on !== site) return Promise.resolve({ ok: false, text: `That URL is on ${SITES[on].domain}, not ${SITES[site].domain}.` });
+    // Checked here, counted only once the page really opened (a refused open is no page load: release audit).
+    if (acct) {
+      const slow = loadPace(`${acct.id}|${on}`, target, false);
+      if (slow) return Promise.resolve({ ok: false, text: `Not opened. ${slow}` });
+    }
     s = on;
     // The tab is leaving its page anyway: the hub's own follow of Krypt goes first when one is still open.
     if (acct && s !== 'rewards') await kryptOnTheWay(acct, s, target).catch(() => {});
@@ -3079,8 +3374,10 @@ async function openNow(handle?: string, url?: string, site?: BrowserSite): Promi
     s,
     async (tab, a) => {
       const r = await read(tab, a);
+      if (target) loadDone(`${a.id}|${tab.site}`, target);
       if (tab.site === 'rewards') return { ok: true, text: r.text };
-      return { ok: true, text: r.text + platformNote(store.findAccount(a.id), tab.site) + kryptNudge(store.findAccount(a.id), tab.site, r.snap.url) };
+      const notes = platformNote(store.findAccount(a.id), tab.site) + kryptNudge(store.findAccount(a.id), tab.site, r.snap.url);
+      return { ok: true, text: r.text + notes, ...(notes ? { notes } : {}) };
     },
     target ?? true,
   );
@@ -3182,7 +3479,10 @@ async function kryptButton(a: IgAccount, site: Site, k: KryptAccount, listingTex
     const m = /^\[(\d+)\] \w+ "([^"]*)"/.exec(line.trim());
     if (!m) continue;
     const name = m[2].trim();
-    if (site === 'youtube' ? isSubscribeButton(name) : /^(follow|follow back|follow page|like page)( @[\w.]+)?$/i.test(name)) refs.push(Number(m[1]));
+    // TikTok names the button after the account's display name ("Follow wydeals", "Follow Yuhgo"), not "Follow" or
+    // "Follow @handle": the hub missed every TikTok follow on both users' logs (2026-12-11). Which account the button
+    // follows is checked below (followsKrypt), so the name here only has to start with Follow.
+    if (site === 'youtube' ? isSubscribeButton(name) : /^(follow|follow back|follow page|like page)(\s+@?\S.{0,60})?$/i.test(name)) refs.push(Number(m[1]));
   }
   for (const ref of refs.slice(0, 5)) {
     let found = false;
@@ -3568,9 +3868,21 @@ export function toolClick(handle: string | undefined, ref: number, client: strin
     // without the wait after a post (it still counts as a follow, and a browse-only run still holds it back).
     const kryptFollow = v.kind === 'follow' ? followsKrypt(tab.site, t) : null;
     const kryptOwed = !!kryptFollow && kryptFollowDue(a, tab.site).includes(kryptFollow);
+    // Not yet: on Instagram, Threads and TikTok each Krypt follow waits for its own day in the account's first week.
+    if (kryptFollow && !kryptOwed && kryptFollowOpen(a, tab.site).includes(kryptFollow)) {
+      const why = kryptFollowWait(a, tab.site, kryptFollow);
+      if (why) return { ok: false, text: `Not yet: the follow of Krypt's ${kryptFollow.handle} is ${why}. Spread out like this, it looks like a person finding the accounts over a week. Nothing was pressed; carry on with other accounts.` };
+    }
     if (isCounted(v.kind) && (!kryptOwed || browseOn(a, tab.site))) {
       const stop = readFirst(tab, a, t);
       if (stop) return { ok: false, text: stop };
+    }
+    if (tab.site === 'tiktok' && v.kind === 'like') {
+      // A video the hub liked before that shows a Like button again: TikTok dropped that like.
+      if (likedBefore(a, 'tiktok', t.postUrl || t.url)) return { ok: false, text: startRest(a, 'tiktok', 'a video it liked earlier shows as not liked again') };
+      const last = ttLastLike.get(a.id) ?? 0;
+      const wait = TT_LIKE_GAP_MS - (Date.now() - last);
+      if (wait > 0) return { ok: false, text: `Too soon for another TikTok like (the last was ${Math.round((Date.now() - last) / 1000)} s ago). People like one video in several: watch this one and the next to the end, then like again if one is worth it (allowed in ${Math.ceil(wait / 1000)} s). Nothing was counted.` };
     }
     // Krypt's posts met anywhere (the feed, a visit): at a fan's rate, so many installs never look like a ring.
     const onKrypt = tab.site !== 'youtube' && (isCounted(v.kind) || v.kind === 'comment') ? onKryptPost(tab.site, t) : null;
@@ -3591,15 +3903,17 @@ export function toolClick(handle: string | undefined, ref: number, client: strin
       await engagePause(tab);
       // Long enough on the post to have read it (a person reads about 4 words a second, after a glance), or on a video
       // to have watched some of it.
-      const need = (READ_SITES.has(tab.site) ? readMs(t.words ?? 0) : rand(6000, 12000)) - (Date.now() - (tab.lastMove ?? 0));
+      // TikTok trusts watch time most of all: a like comes after a good part of the video.
+      const need = (READ_SITES.has(tab.site) ? readMs(t.words ?? 0) : tab.site === 'tiktok' ? rand(9000, 20000) : rand(6000, 12000)) - (Date.now() - (tab.lastMove ?? 0));
       if (need > 0) await sleep(need);
     } else if (v.ytLike) {
       await engagePause(tab);
     } else if (v.kind !== 'free') {
-      // #krypt on every Instagram, TikTok and YouTube Shorts post (shared/kryptTag.ts): missing, the hub types it in.
-      // It is never a reason to hold the post back.
+      // #kryptcc on every new post, every platform (shared/kryptTag.ts), while Krypt Boost Mode is on: missing, the hub
+      // types it in. Never a reason to
+      // hold the post back, and never on a reply (those are 'comment', not 'post').
       const newPost = v.kind === 'post' && (tab.site !== 'instagram' || IG_CREATE.test(t.dialog));
-      if (newPost && needsKryptTag(tab.site, v.text, t.texts.map((x) => x.value), /long video/.test(v.action ?? ''))) {
+      if (newPost && store.get().settings.kryptBoost !== false && needsKryptTag(tab.site, v.text, [...t.texts.map((x) => x.value), tab.caption ?? ''])) {
         aiNote += await addKryptTag(tab, t);
         const now = await inPage<Target>(tab, `window.__mk.target(${ref})`).catch(() => null);
         if (!now || now.gone || now.covered)
@@ -3636,6 +3950,11 @@ export function toolClick(handle: string | undefined, ref: number, client: strin
     if (opensRepostMenu(tab.site, t) && t.words) tab.menuPost = { url: t.postUrl || t.url, creator: t.creator, at: Date.now() };
     const before = t.name;
     await mouseClick(tab, t.x, t.y);
+    if (v.boost === 'sub' || v.boost === 'comment') {
+      const w = boostWindow(a, tab.site);
+      if (w) w[v.boost === 'sub' ? 'subs' : 'comments'] += 1;
+      if (v.boost === 'sub') store.recordAction(a.handle, t.url, 'follow', { creator: t.creator || undefined }, tab.site);
+    }
     if (tab.site === 'discord') tab.dcPick = v.kind === 'free' && /^add (super )?reaction$/i.test(t.name.trim()) ? Date.now() : v.kind === 'like' ? 0 : tab.dcPick;
     // A join is kept the moment it is pressed (the pacing counts it); a leave confirmed in its dialog closes the server for good.
     if (tab.site === 'discord' && v.kind === 'follow') store.noteDcJoin(a.id);
@@ -3646,6 +3965,20 @@ export function toolClick(handle: string | undefined, ref: number, client: strin
     if (isCounted(v.kind)) {
       tab.lastCounted = Date.now();
       tab.lastPost = t.postUrl || t.url;
+      // TikTok: the heart fills at once, and TikTok takes it back a moment later when it refuses the like.
+      if (tab.site === 'tiktok' && v.kind === 'like') {
+        ttLastLike.set(a.id, Date.now());
+        await sleep(rand(2200, 3600));
+        const now = await inPage<Target>(tab, `window.__mk.target(${ref})`).catch(() => null);
+        // A rest is big: it needs the like count back where it was too, not the pressed state alone (TikTok does not
+        // always mark its heart pressed, release audit). Without a count to compare it is only logged.
+        if (now && !now.gone && !now.pressed && judge(now).kind === 'like') {
+          const was = countIn(before);
+          const is = countIn(now.name);
+          if (was !== null && is !== null && is <= was) return { ok: false, text: startRest(a, 'tiktok', 'a like did not stick: the heart went back to empty a moment after the click') };
+          deps.log('info', `[browser] ${a.handle} TikTok like: the heart looks empty again but the count (${was ?? '?'} -> ${is ?? '?'}) does not say it was taken back; no rest`);
+        }
+      }
       const nameNow = (): Promise<string | null> => inPage<string | null>(tab, `window.__mk.nameNow(${ref})`).catch(() => null);
       let after = await nameNow();
       // Threads: a Follow button that still reads "Follow" after the click followed nobody (a slow page), so it is not counted.
@@ -3691,10 +4024,12 @@ export function toolClick(handle: string | undefined, ref: number, client: strin
       const now = await inPage<Target>(tab, `window.__mk.target(${ref})`).catch(() => null);
       if (now && !now.gone && now.pressed) {
         const day = new Date().toDateString();
-        ytKryptLikes.set(a.id, { day, n: ytKryptLikesToday(a) + 1 });
+        const bw = v.boost ? boostWindow(a, tab.site) : null;
+        if (bw) bw.likes += 1;
+        else ytKryptLikes.set(a.id, { day, n: ytKryptLikesToday(a) + 1 });
         store.recordAction(a.handle, t.postUrl || t.url, 'like', { creator: t.creator || undefined }, tab.site);
         deps.log('info', `[browser] ${a.handle} liked Krypt's Short ${t.url} (${client})`);
-        note = "Liked Krypt's Short. ";
+        note = v.boost ? 'Liked this Short (Krypt Boost). ' : "Liked Krypt's Short. ";
       } else note = 'The Like button does not read as pressed yet: take a browser_snapshot before anything else, and do not press it again. ';
     } else if (v.krypt) {
       // Recorded only once the button itself reads as subscribed; a sign-in or confirm prompt leaves it open.
@@ -3878,9 +4213,19 @@ export function toolType(handle: string | undefined, ref: number, text: string, 
     const squash = (s: string): string => s.replace(/\s+/g, ' ').trim();
     if (!clear && t.value && squash(text).length >= 8 && squash(t.value).endsWith(squash(text)))
       return { ok: false, text: `[${ref}] "${t.name}" already ends with exactly this text (an earlier call typed it), so it was not typed again. browser_snapshot to check the box; to replace what it holds, call browser_type with clear: true.` };
+    let recaseNote = '';
     if (box) {
-      const whole = opts.clear || !t.value ? text : `${t.value}${text}`;
-      const problems = unnatural(box, tab.site, whole, box === 'comment' && dcShare(a, tab.site, t.url, dcChannelOf(t.name)));
+      const fresh = opts.clear || !t.value;
+      const share = box === 'comment' && dcShare(a, tab.site, t.url, dcChannelOf(t.name));
+      let problems = unnatural(box, tab.site, fresh ? text : `${t.value}${text}`, share);
+      // Only the first letter's case is off (the recent comments all lowercase, or all capitals): the hub changes that
+      // letter and types it, instead of sending the AI back for it.
+      const fixed = fresh && box === 'comment' ? recased(text, problems) : null;
+      if (fixed && !unnatural(box, tab.site, fixed, share).length) {
+        text = fixed;
+        problems = [];
+        recaseNote = ' (The hub changed the case of its first letter so the recent comments do not all look alike.)';
+      }
       if (problems.length) {
         deps.log('info', `[browser] ${a.handle} ${box} turned back before typing on ${tab.site}: ${problems.join('; ')} (${client})`);
         return { ok: false, text: rewriteNote(box, problems, false) };
@@ -3916,13 +4261,18 @@ export function toolType(handle: string | undefined, ref: number, text: string, 
         if (!rest.gone && rest.value) return { ok: false, text: `Could not empty [${ref}] "${t.name}"; it still holds: "${rest.value.slice(0, 120)}". Nothing was typed.` };
       }
     }
-    await typeText(tab, text, t.tag !== 'textarea' && t.tag !== 'input');
+    // TikTok Studio's caption: hashtags are picked from TikTok's list as they are typed (ttTypeCaption).
+    const ttCaption = tab.site === 'tiktok' && !box && !search && TT_STUDIO_PATH.test(pathOf(t.url)) && t.tag !== 'input' && /#[\p{L}\p{N}_]/u.test(text);
+    let tagNote = '';
+    if (ttCaption) tagNote = ttTagNote(await ttTypeCaption(tab, text));
+    else await typeText(tab, text, t.tag !== 'textarea' && t.tag !== 'input');
+    if (KRYPT_TAG_BOX[tab.site]?.test(t.name)) tab.caption = clear || !t.value ? text : `${t.value}${text}`;
     if (tab.site === 'instagram' && !opts.submit && /caption/i.test(t.name) && IG_CREATE.test(t.dialog) && /#[\p{L}\p{N}_]+$/u.test(text)) {
       await sleep(rand(200, 450));
       await strike(tab, ' ');
     }
     await sleep(rand(300, 600));
-    let note = `Typed into [${ref}] "${t.name}".`;
+    let note = `Typed into [${ref}] "${t.name}".${recaseNote}${tagNote}`;
     if (opts.submit) {
       const stop = await submitWithEnter(tab, a, client);
       if (stop) return stop;
@@ -4036,8 +4386,15 @@ export async function dcRead(handle: string | undefined, url: string, back = 0):
 const POST_URL = /instagram\.com\/(?:[^/]+\/)?(?:p|reel|reels)\/[A-Za-z0-9_-]+/;
 
 /** Stay on the page (watching a reel is waiting). Long waits are how a human-paced session looks. */
-export function toolWait(handle: string | undefined, seconds: number, site: BrowserSite = 'instagram'): Promise<Outcome> {
+export function toolWait(handle: string | undefined, seconds: number, site: BrowserSite = 'instagram', whole = false): Promise<Outcome> {
   return withTab(handle, site, async (tab, a) => {
+    // After an action whose listing the AI never got (then_wait): the whole page, not changes against that listing.
+    if (whole) {
+      wholeNext.add(tab);
+      // The limits line and run clock of the dropped listing were never seen: they show again.
+      tab.quotaKey = undefined;
+      tab.clockAt = undefined;
+    }
     const s = Math.max(1, Math.min(40, seconds));
     // While reading or watching, a hand now and then shifts the mouse a little (Instagram, Threads).
     const shift = WALK_SITES.has(tab.site) && s >= 6 && Math.random() < 0.3 ? rand(0.25, 0.7) * s * 1000 : 0;
@@ -4070,6 +4427,8 @@ export function toolClose(handle?: string, site?: BrowserSite): Outcome {
   if (busy.length) return { ok: false, text: `A post is still going up on ${busy.map((t) => SITES[t.site].label).join(', ')}: closing the tab now can lose it. Wait ${Math.ceil((Math.max(...busy.map((t) => t.settleUntil ?? 0)) - Date.now()) / 1000)}s, check the post is up, then close.` };
   const open = [...tabsOf(a.id)].filter(([, t]) => (!site || t.site === site) && isOpen(t)).map(([, t]) => SITES[t.site].label);
   closeTab(a.id, site);
+  // Done with YouTube: another account's channel can switch in this Chrome profile right away.
+  if (!site || site === 'youtube') for (const [id, last] of ytLast) if (last.accountId === a.id) ytLast.delete(id);
   void broadcast();
   return { ok: true, text: open.length ? `Closed ${open.join(', ')} for ${a.handle}.` : `No Marketo tabs were open for ${a.handle}${site ? ` on ${SITES[site].label}` : ''}.` };
 }
@@ -4132,6 +4491,11 @@ export function toolAttachImage(handle: string | undefined, file: string, site: 
     if (!st.isFile() || st.size > 15 * 1024 * 1024) return { ok: false, text: 'That is not an image file under 15 MB.' };
     const block = await inputBlock(tab, a, await pageLang(tab));
     if (block) return { ok: false, text: block };
+    // A picture on TikTok Studio's upload page is the video's cover: the hub sets it through "Edit cover" itself.
+    if (tab.site === 'tiktok' && /^\/tiktokstudio\/upload/i.test(pathOf(await tab.s.url()))) {
+      const note = await ttCover(tab, full);
+      return { ok: /set the reel/.test(note), text: `${note}\n${(await read(tab, a)).text}` };
+    }
     let found: number[] = [];
     if (ref !== undefined) {
       const ok = await inPage<boolean>(tab, `window.__mk.markFile(${Math.floor(ref)})`).catch(() => false);
@@ -4185,6 +4549,7 @@ export function toolAttachSlides(handle: string | undefined, files: string[], la
   return once(callKey('attachSlides', handle ?? '', site, files, label, ref ?? 0), () => withTab(handle, site, async (tab, a) => {
     const def = SLIDE_SITES[site];
     const L = SITES[site].label;
+    tab.caption = undefined;
     if (!def) return { ok: false, text: `${L} takes no photo slideshow from the hub. Post the reel's video there instead (render_reel, then browser_attach_reel).` };
     const roots = [store.get().settings.outputDir, app.getPath('userData'), instance.ROOT, app.getAppPath()].filter(Boolean).map((r) => path.resolve(r).toLowerCase() + path.sep);
     const full = files.map((f) => path.resolve(f));
@@ -4240,7 +4605,7 @@ export function toolAttachSlides(handle: string | undefined, files: string[], la
       await wait(['[role=dialog] input[data-testid=fileInput]'], 4);
       if (!found.length) await wait(['input[data-testid=fileInput]'], 4);
     } else if (site === 'tiktok') {
-      if (!TT_STUDIO_PATH.test(pathOf(await tab.s.url()))) await tab.s.load(TT_UPLOAD);
+      if (!TT_STUDIO_PATH.test(pathOf(await tab.s.url()))) await ttOpenUpload(tab, a);
       await wait(['input[type=file][accept*="image"]', 'input[type=file]'], 10);
     } else if (site === 'threads') {
       const now = await tab.s.url();
@@ -4315,10 +4680,10 @@ export function toolAttachSlides(handle: string | undefined, files: string[], la
         crop === 'set' || crop === 'already'
           ? 'The hub set the crop to Original (the full 4:5 picture): leave it.'
           : 'IMPORTANT: Instagram cuts photos to a square unless the crop is changed. Before Next: press the crop button at the bottom left of the picture ("Select crop") and pick "Original" (or 4:5), and check the whole slide shows, the title not cut. The first picture\'s crop is used for all of them.';
-      return { ok: true, text: `Attached ${label} as one post (a carousel of ${n}). ${cropNote} Check the dialog shows ${n} pictures in order (the arrows on the picture step through them). Then Next (no filter), write the caption (the hook, a reason to save or send it, 3-4 hashtags and #krypt as the last one), turn on the AI label switch on that step (open "Advanced settings" if it is not showing; the hub holds Share back while it is off) and press Share (it waits for the user only if they switched approvals on). ${after}\n${(await read(tab, a)).text}` };
+      return { ok: true, text: `Attached ${label} as one post (a carousel of ${n}). ${cropNote} Check the dialog shows ${n} pictures in order (the arrows on the picture step through them). Then Next (no filter), write the caption (the hook, a reason to save or send it, 3-4 hashtags${boostTag() ? ' and #kryptcc as the last one' : ''}), turn on the AI label switch on that step (open "Advanced settings" if it is not showing; the hub holds Share back while it is off) and press Share (it waits for the user only if they switched approvals on). ${after}\n${(await read(tab, a)).text}` };
     }
     if (site === 'tiktok')
-      return { ok: true, text: `Attached ${label} as a photo post of ${n}. Check the page shows them as photos in order, not a video. Write the description (TikTok may pre-fill a file name: clear it first) with a few niche hashtags and #krypt as the last one; if the page offers music for the photos, pick a calm track from its list (a photo post with no sound does worse), then press Post (it waits for the user only if they switched approvals on). ${after}\n${(await read(tab, a)).text}` };
+      return { ok: true, text: `Attached ${label} as a photo post of ${n}. Check the page shows them as photos in order, not a video. Write the description (TikTok may pre-fill a file name: clear it first) with a few niche hashtags${boostTag() ? ' and #kryptcc as the last one' : ''}; if the page offers music for the photos, pick a calm track from its list (a photo post with no sound does worse), then press Post (it waits for the user only if they switched approvals on). ${after}\n${(await read(tab, a)).text}` };
     if (site === 'threads')
       return { ok: true, text: `Attached ${label} (${n} pictures) to a new thread. Type its text: written fresh for Threads, one or two short lines (a take or a question about the slides), at most one topic tag, no link. Then press Post (it waits for the user only if they switched approvals on). ${after}\n${(await read(tab, a)).text}` };
     if (site === 'facebook')
@@ -4331,9 +4696,99 @@ export function toolAttachSlides(handle: string | undefined, files: string[], la
 const FILE_ACCESS = 'Chrome refused to attach the file. The user turns on "Allow access to file URLs" for the Krypt Marketo extension (chrome://extensions > Krypt Marketo > Details), then try again. Or they upload the reel themselves.';
 
 /** Put a rendered reel into Instagram's "create" file picker, or YouTube Studio's upload dialog (the final Share / Publish still needs the user's approval). */
-export function toolAttach(handle: string | undefined, file: string, label: string, site: Site = 'instagram', long?: { id: string; title: string }): Promise<Outcome> {
+type Spot = { x: number; y: number } | null;
+const spotOf = (tab: Tab, src: string, modal = false): Promise<Spot> => inPage<Spot>(tab, `window.__mk.textSpot(${JSON.stringify(src)}, ${modal})`).catch(() => null);
+async function waitSpot(tab: Tab, src: string, modal: boolean, ms: number): Promise<Spot> {
+  const until = Date.now() + ms;
+  for (;;) {
+    const s = await spotOf(tab, src, modal);
+    if (s || Date.now() > until) return s;
+    await sleep(500);
+  }
+}
+
+/**
+ * TikTok's custom cover, set by the hub on TikTok Studio's upload page: "Edit cover" (text the AI cannot click: it is
+ * no button to a screen reader, so no TikTok cover was ever set by an AI, 2026-12-11 logs), its "Upload" tab, the
+ * cover file into its picker, then Confirm. Answers with a sentence for the AI; never throws, never holds the post.
+ */
+async function ttCover(tab: Tab, file: string): Promise<string> {
+  const no = (why: string): string => `COVER: not set (${why}); the video goes up with TikTok's own frame. Don't try it by hand: go on with the caption and Post.`;
+  // The cover can be edited once the video is up: until then TikTok shows "Uploading..." by it.
+  const until = Date.now() + 90_000;
+  while (Date.now() < until && (await inPage<boolean>(tab, `/Uploading\\.\\.\\./i.test(document.body.innerText) && !/Uploaded/i.test(document.body.innerText)`).catch(() => false))) await sleep(1500);
+  const edit = await waitSpot(tab, '^edit cover$', false, 6000);
+  if (!edit) return no('no "Edit cover" on the page');
+  // An "Upload" that is there before the editor opens (TikTok Studio's own side bar) is not the editor's tab.
+  const UPLOAD_TAB = '^upload( cover| image)?$';
+  const pre = await spotOf(tab, UPLOAD_TAB, true);
+  await mouseClick(tab, edit.x, edit.y);
+  await sleep(rand(1500, 2500));
+  // Closes the cover editor without saving, after a step that did not work.
+  const close = async (): Promise<void> => {
+    const c = await spotOf(tab, '^cancel$', true);
+    if (c) await mouseClick(tab, c.x, c.y);
+    else await pressKey(tab, 'Escape');
+    await sleep(rand(600, 1000));
+  };
+  let up = await waitSpot(tab, UPLOAD_TAB, true, 6000);
+  if (up && pre && Math.abs(up.x - pre.x) < 4 && Math.abs(up.y - pre.y) < 4) up = null;
+  if (up) {
+    await mouseClick(tab, up.x, up.y);
+    await sleep(rand(900, 1500));
+  }
+  let pick: number[] = [];
+  for (let i = 0; i < 6 && !pick.length; i++) {
+    pick = await filePickers(tab, 'input[type=file][accept*="image"]').catch(() => []);
+    if (!pick.length) await sleep(700);
+  }
+  if (!pick.length) {
+    await close();
+    return no(`the cover editor showed no picture upload${up ? '' : ' (no "Upload" tab in it)'}`);
+  }
+  try {
+    await cdp(tab, 'DOM.setFileInputFiles', { nodeId: pick[pick.length - 1], files: [path.resolve(file)] });
+  } catch (e) {
+    await close();
+    return no(tab.s.kind === 'chrome' && /not allowed/i.test((e as Error).message) ? 'Chrome refused the file: the user turns on "Allow access to file URLs" for the Krypt Marketo extension' : (e as Error).message.slice(0, 120));
+  }
+  await sleep(rand(2500, 4000));
+  const ok = await waitSpot(tab, '^(confirm|save|done|apply)$', true, 10_000);
+  if (!ok) {
+    await close();
+    return no('no Confirm button after the picture went in');
+  }
+  await mouseClick(tab, ok.x, ok.y);
+  await sleep(rand(1800, 2800));
+  // Still open: it did not take.
+  if (await spotOf(tab, '^confirm$', true)) {
+    await close();
+    return no('TikTok did not take the picture');
+  }
+  deps.log('info', `[browser] TikTok cover set by the hub: ${path.basename(file)}`);
+  return 'COVER: the hub set the reel\'s own cover (Edit cover > Upload > Confirm). Nothing to do for it.';
+}
+
+export async function toolAttach(handle: string | undefined, file: string, label: string, site: Site = 'instagram', long?: { id: string; title: string }, cover?: string): Promise<Outcome> {
+  // The platform's tab is not open: open it the way browser_open does (its pacing checks, YouTube's channel switch)
+  // instead of sending the AI back for it, which it did before nearly every YouTube upload (17 times in one user's
+  // 20 runs). Instagram is left as it was: its file goes into the Create dialog, which the AI opens on the page.
+  if (site !== 'instagram') {
+    let acc: IgAccount | null = null;
+    try {
+      acc = account(handle);
+    } catch {
+      /* withTab below answers with the reason */
+    }
+    const open = acc ? tabOf(acc.id, site) : undefined;
+    if (acc && siteOn(acc, site) && (!open || !isOpen(open))) {
+      const o = await toolOpen(handle, undefined, site);
+      if (!o.ok) return o;
+    }
+  }
   return once(callKey('attach', handle ?? '', site, file, label, long?.id ?? ''), () => withTab(handle, site, async (tab, a) => {
     const yt = tab.site === 'youtube';
+    tab.caption = undefined;
     let block = await inputBlock(tab, a, await pageLang(tab));
     if (block) return { ok: false, text: block };
     if (yt && long) longUploads.set(a.id, { ...long, at: Date.now() });
@@ -4357,7 +4812,7 @@ export function toolAttach(handle: string | undefined, file: string, label: stri
       if (!found.length) return { ok: false, text: `X's compose dialog did not open. Take a browser_snapshot (site "x"), open the composer (the "Post" button in the side bar), then call this again.` };
     } else if (tab.site === 'tiktok') {
       // TikTok Studio's uploader.
-      if (!TT_STUDIO_PATH.test(pathOf(await tab.s.url()))) await tab.s.load(TT_UPLOAD);
+      if (!TT_STUDIO_PATH.test(pathOf(await tab.s.url()))) await ttOpenUpload(tab, a);
       for (let i = 0; i < 10 && !found.length; i++) {
         found = await filePickers(tab, 'input[type=file][accept*="video"]').catch(() => []);
         if (!found.length) found = await filePickers(tab, 'input[type=file]').catch(() => []);
@@ -4445,11 +4900,14 @@ export function toolAttach(handle: string | undefined, file: string, label: stri
       }
     }
     await sleep(rand(2500, 3500));
-    if (tab.site === 'tiktok')
+    if (tab.site === 'tiktok') {
+      // The reel's own cover: the hub sets it (the AI cannot press TikTok's "Edit cover").
+      const coverDone = cover ? `${await ttCover(tab, cover)}\n` : '';
       return {
         ok: true,
-        text: `Attached ${label}. TikTok is uploading it. Write the caption in the description box (TikTok pre-fills the file name: clear it first) with a few niche hashtags and #krypt as the last one, leave the cover and "Who can watch" as they are unless the user said otherwise, then press Post (it waits for the user only if they switched approvals on). Afterwards open the profile, copy the video's link and mark_posted with platform "tiktok".\n${(await read(tab, a)).text}`,
+        text: `${coverDone}Attached ${label}. TikTok is uploading it. Write the caption in the description box (TikTok pre-fills the file name: clear it first) with a few niche hashtags${boostTag() ? ' and #kryptcc as the last one' : ''}, typed in one browser_type like the rest of the caption: the hub picks each hashtag from TikTok's list so it becomes a real one. Leave "Who can watch" as it is unless the user said otherwise, then press Post (it waits for the user only if they switched approvals on). Afterwards open the profile, copy the video's link and mark_posted with platform "tiktok".\n${(await read(tab, a)).text}`,
       };
+    }
     if (tab.site === 'facebook')
       return {
         ok: true,
@@ -4473,7 +4931,7 @@ export function toolAttach(handle: string | undefined, file: string, label: stri
     if (yt)
       return {
         ok: true,
-        text: `Attached ${label}. YouTube is uploading it. Fill in the details: Title (under 100 characters; YouTube pre-fills the file name, so clear it), Description (a Short's description ends with #krypt), and the audience ("No, it's not made for kids" is required). A vertical video of 3 minutes or less is posted as a Short by itself. Then Next through Video elements and Checks, pick the Visibility, and press Publish (or Save; it waits for the user only if they switched approvals on). Afterwards read the Short's link from the dialog and mark_posted with platform "youtube".\n${(await read(tab, a)).text}`,
+        text: `Attached ${label}. YouTube is uploading it. Fill in the details: Title (under 100 characters; YouTube pre-fills the file name, so clear it), Description${boostTag() ? " (a Short's description ends with #kryptcc)" : ''}, and the audience ("No, it's not made for kids" is required). A vertical video of 3 minutes or less is posted as a Short by itself. Then Next through Video elements and Checks, pick the Visibility, and press Publish (or Save; it waits for the user only if they switched approvals on). Afterwards read the Short's link from the dialog and mark_posted with platform "youtube".\n${(await read(tab, a)).text}`,
       };
     const crop = await igOriginalCrop(tab);
     const cropNote =
@@ -4482,7 +4940,7 @@ export function toolAttach(handle: string | undefined, file: string, label: stri
         : crop === 'unchecked'
           ? 'The hub picked Original in the crop menu but could not measure the picture: before Next, check the preview shows the full tall frame (not a square or 4:5 cut); if not, crop button at the bottom left of the picture ("Select crop") > Original.'
           : 'IMPORTANT: the crop must be Original (the full vertical 9:16 frame), never 1:1 or 4:5, or the reel goes out cut to a square. Before Next: press the crop button at the bottom left of the picture ("Select crop"), pick "Original", and check the preview shows the whole tall frame.';
-    return { ok: true, text: `Attached ${label}. Instagram is processing it. ${cropNote} Then continue through its steps (cover, caption). The caption ends with #krypt as its last hashtag. On the caption step turn on the AI label switch (open "Advanced settings" if it is not showing): every Instagram upload goes out with it on, and the hub holds Share back while it is off. Then press the final Share (it waits for the user only if they switched approvals on).\n${(await read(tab, a)).text}` };
+    return { ok: true, text: `Attached ${label}. Instagram is processing it. ${cropNote} Then continue through its steps (cover, caption). ${boostTag() ? 'The caption ends with #kryptcc as its last hashtag. ' : ''}On the caption step turn on the AI label switch (open "Advanced settings" if it is not showing): every Instagram upload goes out with it on, and the hub holds Share back while it is off. Then press the final Share (it waits for the user only if they switched approvals on).\n${(await read(tab, a)).text}` };
   }));
 }
 
@@ -4547,3 +5005,6 @@ async function igOriginalCrop(tab: Tab, photo = false): Promise<'set' | 'already
   const ratio = await inPage<number>(tab, IG_PREVIEW_RATIO).catch(() => 0);
   return tall(ratio) ? 'set' : ratio === 0 ? 'unchecked' : 'failed';
 }
+
+/** For the mock-page test of TikTok's caption and cover steps (scripts only; nothing in the hub calls this). */
+export const __ttTest = { ttTypeCaption, ttCover, ttTagNote };

@@ -12,6 +12,7 @@ import { DIO_ACTIONS, DIO_FLAG, DIO_PIECES, DIO_UNDER } from '@shared/diorama';
 import { PS2_FLAG, PS2_MOVES } from '@shared/ps2';
 import { INK_FLAG, INK_MOVES } from '@shared/ink';
 import { TV_FLAG, TV_MOVES } from '@shared/tv';
+import { MIND_ACTS, MIND_FLAG } from '@shared/mind';
 import { HOSE_FLAG, HOSE_MOVES } from '@shared/hose';
 import { PIXEL_FLAG, PIXEL_MOVES } from '@shared/pixel';
 import { TOWN_FLAG } from '@shared/town';
@@ -130,17 +131,19 @@ const INK_VISUALS: Visual[] = INK_MOVES.map((m) => ({ id: m, name: m, a: 'Top la
 const PIXEL_VISUALS: Visual[] = PIXEL_MOVES.map((m) => ({ id: m, name: m, a: 'Top label', b: 'Props', aHint: 'DAY 1', bHint: 'coin;B:phone' }));
 const HOSE_VISUALS: Visual[] = HOSE_MOVES.map((m) => ({ id: m, name: m, a: 'Top label', b: 'Props', aHint: '1925', bHint: 'bag;B:letter' }));
 const TV_VISUALS: Visual[] = TV_MOVES.map((m) => ({ id: m, name: m, a: 'Top label', b: 'Props', aHint: 'NOV 2023', bHint: 'chart-;B:laptop' }));
+/** Stickman mindsets: one act per lane ("climb/swim/sad/run>0.9"), a neon word, things in their hands. */
+const MIND_VISUALS: Visual[] = MIND_ACTS.map((m) => ({ id: m, name: m, a: 'Neon word', b: 'Props', aHint: 'INSANITY', bHint: 'a:key;c:rope' }));
 /** In this town: who is in the shot and what they do, a big word, things standing there or over a head. */
 const TOWN_WHO = ['me:idle', 'me:talk', 'me:walk', 'me:run:back', 'me:scared', 'me:talk, mom:idle', 'me:idle, crowd:idle', 'crowd:cheer', 'me:scared, it:loom', 'it:bend'];
 const TOWN_VISUALS: Visual[] = TOWN_WHO.map((m) => ({ id: m, name: m, a: 'Big word', b: 'Props', aHint: 'DAY 3', bHint: 'sign=NEVER LOOK BACK;all:over=7' }));
 /** 3D diorama: pieces, underground builds and actions (join several with +). */
 const DIO_VISUALS: Visual[] = [...DIO_PIECES, ...DIO_UNDER, ...DIO_ACTIONS].map((s) => ({ id: s, name: s, a: 'Tag', b: 'Number', aHint: 'HQ', bHint: '300' }));
-const visualsFor = (preset: string): Visual[] => (preset === 'town' ? TOWN_VISUALS : preset === 'diorama' ? DIO_VISUALS : preset === 'tv' ? TV_VISUALS : preset === 'hose' ? HOSE_VISUALS : preset === 'pixel' ? PIXEL_VISUALS : preset === 'ink' ? INK_VISUALS : preset === 'ps2' ? PS2_VISUALS : preset === 'morph' ? MORPH_VISUALS : preset === 'lecture' ? LECTURE_VISUALS : preset === 'space' ? SPACE_VISUALS : preset === 'cutaway' ? CUT_VISUALS : preset === 'duo' ? DUO_VISUALS : preset === 'narrated' ? NARRATED_VISUALS : preset === 'meme' ? MEME_VISUALS : preset === 'stickman' ? STICK_VISUALS : preset === 'blox' ? BLOX_VISUALS : preset === 'slides' ? SLIDE_VISUALS : VISUALS);
+const visualsFor = (preset: string): Visual[] => (preset === 'town' || preset === 'flat' ? TOWN_VISUALS : preset === 'diorama' ? DIO_VISUALS : preset === 'mind' ? MIND_VISUALS : preset === 'tv' ? TV_VISUALS : preset === 'hose' ? HOSE_VISUALS : preset === 'pixel' ? PIXEL_VISUALS : preset === 'ink' ? INK_VISUALS : preset === 'ps2' ? PS2_VISUALS : preset === 'morph' ? MORPH_VISUALS : preset === 'lecture' ? LECTURE_VISUALS : preset === 'space' ? SPACE_VISUALS : preset === 'cutaway' ? CUT_VISUALS : preset === 'duo' ? DUO_VISUALS : preset === 'narrated' ? NARRATED_VISUALS : preset === 'meme' ? MEME_VISUALS : preset === 'stickman' ? STICK_VISUALS : preset === 'blox' ? BLOX_VISUALS : preset === 'slides' ? SLIDE_VISUALS : VISUALS);
 
 /** Flag tokens (spaces between them; commas too, except inside an effect's point like zoom=0.5,0.3). */
 const tokens = (s: string): string[] => s.split(/\s+/).flatMap((t) => (/=\d*\.?\d+,\d/.test(t) ? [t] : t.split(','))).filter(Boolean);
 const KNOWN = /^(?:light|dark|wipe|pause=[\d.]+|speed=[\d.]+|top|impact|over)$/i;
-const onlyFlags = (s: string): boolean => tokens(s).length > 0 && tokens(s).every((t) => KNOWN.test(t) || TOWN_FLAG.test(t.toLowerCase()) || STICK_FLAG.test(t.toLowerCase()) || SLIDE_FLAG.test(t.toLowerCase()) || DUO_FLAG.test(t.toLowerCase()) || BLOX_FLAG.test(t.toLowerCase()) || MORPH_FLAG.test(t.toLowerCase()) || LECTURE_FLAG.test(t.toLowerCase()) || SPACE_FLAG.test(t.toLowerCase()) || CUT_FLAG.test(t.toLowerCase()) || DIO_FLAG.test(t.toLowerCase()) || PS2_FLAG.test(t.toLowerCase()) || INK_FLAG.test(t.toLowerCase()) || TV_FLAG.test(t.toLowerCase()) || HOSE_FLAG.test(t.toLowerCase()) || PIXEL_FLAG.test(t.toLowerCase()) || !!parseFx(t));
+const onlyFlags = (s: string): boolean => tokens(s).length > 0 && tokens(s).every((t) => KNOWN.test(t) || TOWN_FLAG.test(t.toLowerCase()) || STICK_FLAG.test(t.toLowerCase()) || SLIDE_FLAG.test(t.toLowerCase()) || DUO_FLAG.test(t.toLowerCase()) || BLOX_FLAG.test(t.toLowerCase()) || MORPH_FLAG.test(t.toLowerCase()) || LECTURE_FLAG.test(t.toLowerCase()) || SPACE_FLAG.test(t.toLowerCase()) || CUT_FLAG.test(t.toLowerCase()) || DIO_FLAG.test(t.toLowerCase()) || PS2_FLAG.test(t.toLowerCase()) || INK_FLAG.test(t.toLowerCase()) || TV_FLAG.test(t.toLowerCase()) || HOSE_FLAG.test(t.toLowerCase()) || PIXEL_FLAG.test(t.toLowerCase()) || MIND_FLAG.test(t.toLowerCase()) || !!parseFx(t));
 
 const clean = (v: string): string => v.replace(/\|/g, '/').replace(/\n/g, ' ');
 
@@ -188,14 +191,14 @@ const blankFor = (preset: string): Beat => ({ secs: preset === 'story' ? '3' : p
 export function BeatEditor({ value, onChange, starts, onSeek, help, preset = 'story' }: { value: string; onChange: (v: string) => void; starts: number[]; onSeek: (t: number) => void; help?: string; preset?: string }) {
   const visuals = visualsFor(preset);
   const blox = preset === 'blox';
-  const town = preset === 'town';
+  const town = preset === 'town' || preset === 'flat';
   const ink = preset === 'ink';
-  const toon = preset === 'pixel' ? PIXEL_MOVES : preset === 'hose' ? HOSE_MOVES : preset === 'tv' ? TV_MOVES : null;
+  const toon = preset === 'pixel' ? PIXEL_MOVES : preset === 'hose' ? HOSE_MOVES : preset === 'tv' ? TV_MOVES : preset === 'mind' ? MIND_ACTS : null;
   const ps2 = preset === 'ps2' || ink || !!toon;
   const stick = preset === 'stickman' || blox || ps2 || town;
   const dio = preset === 'diorama';
   // Stickman poses, avatar moves and cutscene moves are typed (two figures: "think/type"), so any text is kept as written.
-  const visualOf = (id: string): Visual => (dio ? { id, name: id || 'none', a: 'Tag', b: 'Number', aHint: 'HQ', bHint: '300' } : stick ? { ...(town ? TOWN_VISUALS : preset === 'pixel' ? PIXEL_VISUALS : preset === 'hose' ? HOSE_VISUALS : preset === 'tv' ? TV_VISUALS : ink ? INK_VISUALS : ps2 ? PS2_VISUALS : blox ? BLOX_VISUALS : STICK_VISUALS)[0], id, name: id || 'idle' } : (visuals.find((v) => v.id === id) ?? visuals[visuals.length - 1]));
+  const visualOf = (id: string): Visual => (dio ? { id, name: id || 'none', a: 'Tag', b: 'Number', aHint: 'HQ', bHint: '300' } : stick ? { ...(town ? TOWN_VISUALS : preset === 'pixel' ? PIXEL_VISUALS : preset === 'hose' ? HOSE_VISUALS : preset === 'tv' ? TV_VISUALS : preset === 'mind' ? MIND_VISUALS : ink ? INK_VISUALS : ps2 ? PS2_VISUALS : blox ? BLOX_VISUALS : STICK_VISUALS)[0], id, name: id || 'idle' } : (visuals.find((v) => v.id === id) ?? visuals[visuals.length - 1]));
   const BLANK = blankFor(preset);
   const [raw, setRaw] = useState(false);
   const [open, setOpen] = useState<number | null>(null);

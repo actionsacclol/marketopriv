@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { ExtensionDemo } from './ExtensionDemo';
 import { CircleAlert, CircleCheck, CircleDashed, Copy, ExternalLink, FolderOpen } from 'lucide-react';
 import type { ChromeStatus } from '@shared/types';
 import { GhostButton } from './ui';
@@ -65,11 +66,27 @@ function Line({ state, children }: { state: 'ok' | 'wait' | 'bad'; children: Rea
   );
 }
 
-function Step({ n, children }: { n: number; children: ReactNode }) {
+/**
+ * One written step. `playing`: the animation is showing it now. `done`: Marketo can see it is done in Chrome.
+ * `here`: the first step not done yet. Clicking it plays that part of the animation.
+ */
+function Step({ n, children, playing, done, here, onShow }: { n: number; children: ReactNode; playing?: boolean; done?: boolean; here?: boolean; onShow?: () => void }) {
   return (
-    <div className="flex items-start gap-2.5">
-      <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-white/15 text-[11px] font-semibold text-white">{n}</span>
-      <div className="min-w-0 flex-1 space-y-1.5">{children}</div>
+    <div className={cls('-mx-2 flex items-start gap-2.5 rounded-lg px-2 py-1.5 transition-colors', playing ? 'bg-krypt-purple/10 ring-1 ring-krypt-purple/40' : here ? 'bg-white/[0.03]' : '')}>
+      <button
+        onClick={onShow}
+        title="Show this step in the animation"
+        className={cls(
+          'mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[11px] font-semibold transition-colors',
+          done ? 'border-emerald-400 bg-emerald-400 text-black' : playing ? 'border-krypt-purple bg-krypt-purple text-white' : 'border-white/15 text-white hover:border-white/40',
+        )}
+      >
+        {done ? '✓' : n}
+      </button>
+      <div className="min-w-0 flex-1 space-y-1.5">
+        {here && !done && <div className="text-[10px] font-semibold uppercase tracking-[0.16em] text-krypt-purple">You are here</div>}
+        {children}
+      </div>
     </div>
   );
 }
@@ -107,11 +124,21 @@ export function ExtensionSetup({ many, dir }: { many?: boolean; dir?: string }) 
   const noChrome = chrome?.chromeInstalled === false && chrome.profiles.length === 0;
   /** The folder's own name, as the folder window shows it ("extension", or "Chrome extension" on a Mac). */
   const folderName = chrome?.extensionDir?.split(/[\\/]/).filter(Boolean).pop() ?? 'extension';
+  // The folder path goes on the clipboard at the same time, so step 3 is only a paste.
   const openExtensions = (): void =>
-    void window.marketo.chrome.openExtensions(picked?.dir).then((r) => {
-      if (!r.ok) toast('error', r.message ?? 'Could not open Chrome.');
-      else toast('ok', 'Chrome is opening its extensions page. If another page shows, paste chrome://extensions into the address bar.');
+    void window.marketo.chrome.openExtensions(picked?.dir).then(async (r) => {
+      if (!r.ok) return toast('error', r.message ?? 'Could not open Chrome.');
+      if (chrome?.extensionDir) await window.marketo.app.copyText(chrome.extensionDir).catch(() => undefined);
+      toast('ok', `Chrome is opening its extensions page.${chrome?.extensionDir ? ' The folder path is copied too, for step 3.' : ''} If another page shows, paste chrome://extensions into the address bar.`);
     });
+  // How far the user really is, from what Chrome wrote in its profile: Developer mode on, extension added, connected.
+  const devOn = picked ? !!picked.devMode : local.some((p) => p.devMode);
+  const done = [devOn || check.added, devOn || check.added, check.added, check.connected];
+  const here = done.findIndex((d) => !d);
+  const [playing, setPlaying] = useState(0);
+  const [seek, setSeek] = useState<{ step: number; n: number }>();
+  const show = (step: number): void => setSeek((s) => ({ step, n: (s?.n ?? 0) + 1 }));
+  const stepProps = (i: number) => ({ playing: playing === i, done: done[i], here: here === i, onShow: () => show(i) });
 
   if (noChrome && !anyway)
     return (
@@ -138,8 +165,9 @@ export function ExtensionSetup({ many, dir }: { many?: boolean; dir?: string }) 
 
   return (
     <div className="space-y-4">
-      <div className="space-y-3 text-sm text-white/80">
-        <Step n={1}>
+      <ExtensionDemo mac={mac} folder={chrome?.extensionDir ?? (mac ? '~/Krypt Marketo/Chrome extension' : 'C:\\Program Files\\Krypt Marketo\\extension')} seek={seek} onStep={setPlaying} />
+      <div className="space-y-1 text-sm text-white/80">
+        <Step n={1} {...stepProps(0)}>
           <p>
             Open <B>Chrome</B>, in {picked ? 'the profile you picked above' : 'the profile where your accounts are signed in'}. Click the address bar, paste <span className="font-mono text-xs text-white">chrome://extensions</span> and press Enter. The first button below tries to do this for you.
           </p>
@@ -157,12 +185,12 @@ export function ExtensionSetup({ many, dir }: { many?: boolean; dir?: string }) 
             </GhostButton>
           </div>
         </Step>
-        <Step n={2}>
+        <Step n={2} {...stepProps(1)}>
           <p>
-            Turn on <B>Developer mode</B>: the switch at the top right of that page. Three buttons appear at the top left.
+            Turn on <B>Developer mode</B>: the switch at the top right of that page. Three buttons appear at the top left.{devOn && <span className="text-emerald-300"> Marketo sees it is on.</span>}
           </p>
         </Step>
-        <Step n={3}>
+        <Step n={3} {...stepProps(2)}>
           {mac ? (
             <p>
               Press <B>Load unpacked</B>. A folder window opens: press <B>Cmd+Shift+G</B>, paste the folder path, press Enter, then press <B>Select</B> (on some versions it says Open).
@@ -190,7 +218,7 @@ export function ExtensionSetup({ many, dir }: { many?: boolean; dir?: string }) 
             <p className="text-xs text-rose-300">The extension folder is missing from this install. Install Marketo again.</p>
           )}
         </Step>
-        <Step n={4}>
+        <Step n={4} {...stepProps(3)}>
           <p>
             <B>Krypt Marketo</B> now shows in Chrome's list, switched on. Leave Chrome open and come back here: the checks below turn green by themselves.
             {many ? ' Accounts in another Chrome profile: do the same there.' : ''}

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { LIGHTS, SKY_LOOKS, airFor, makeAir, makeFinish, makeSky, type Air, type AirKind, type Finish, type Sky as KitSky } from './kit';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { BloxLook, BloxMove, BloxSet, BloxTime } from '@shared/blox';
 import { perfNow } from '../lib/perf';
@@ -762,6 +763,10 @@ const SKIES: Record<BloxTime, Sky> = {
   night: { top: '#050817', mid: '#141C4A', low: '#2C3A78', sun: '#B9CCFF', sunPower: 1.5, sunAt: [5, 8, 6], hemiSky: '#7C8CC4', hemiGround: '#23263A', hemi: 1.0, cloud: '#3A467A', windows: 1 },
 };
 
+const BLOX_SHADE = new THREE.Color();
+const BLOX_TMP = new THREE.Color();
+const BLOX_TMPV = new THREE.Vector3();
+
 const GROUND: Record<BloxSet, string> = { baseplate: '#A9ADB5', park: '#63B34C', obby: '#000000', city: '#A4A6AD' };
 
 interface Stage {
@@ -771,6 +776,10 @@ interface Stage {
   key: string;
   avatars: [Avatar, Avatar];
   sky: THREE.ShaderMaterial;
+  /** The shared kit (src/render/kit, 2026-12-12): sky, film finish, air. */
+  skyKit: KitSky;
+  finish: Finish;
+  air: Map<AirKind, Air>;
   fog: THREE.Fog;
   sun: THREE.DirectionalLight;
   hemi: THREE.HemisphereLight;
@@ -832,7 +841,9 @@ function build(looks: [BloxLook, BloxLook], key: string, fast: boolean): Stage {
     fragmentShader:
       'uniform vec3 top; uniform vec3 mid; uniform vec3 low; varying float vy; void main(){ vec3 c = vy > 0.1 ? mix(mid, top, smoothstep(0.07, 0.4, vy)) : mix(low, mid, smoothstep(-0.02, 0.07, vy)); gl_FragColor = vec4(c,1.0);\n#include <colorspace_fragment>\n}',
   });
-  scene.add(new THREE.Mesh(new THREE.SphereGeometry(200, 24, 12), sky));
+  // The shared sky (kit/sky.ts) is the one drawn; the old dome, blocky clouds and stars stay built but unused.
+  const skyKit = makeSky(190);
+  scene.add(skyKit.mesh);
   const cloudMat = new THREE.MeshBasicMaterial({ color: '#ffffff', fog: false });
   const clouds = new THREE.Group();
   for (let i = 0; i < 7; i++) {
@@ -1042,7 +1053,8 @@ function build(looks: [BloxLook, BloxLook], key: string, fast: boolean): Stage {
   const hemi = new THREE.HemisphereLight(0xffffff, 0x888888, 1);
   scene.add(sun, sun.target, hemi);
 
-  return { renderer, scene, camera, key, avatars, sky, fog, sun, hemi, ground, groundMat, studs, sets, spinners, lava, clouds, cloudMat, stars, windowMats, lampMats, crate, trophy };
+  const finish = makeFinish(renderer, scene, camera, RW, RH, { fast, scale: 2 });
+  return { skyKit, finish, air: new Map(), renderer, scene, camera, key, avatars, sky, fog, sun, hemi, ground, groundMat, studs, sets, spinners, lava, clouds, cloudMat, stars, windowMats, lampMats, crate, trophy };
 }
 
 const tmp = new THREE.Vector3();
@@ -1162,7 +1174,11 @@ export function renderBlox(f: BloxFrame): BloxOut {
   st.hemi.groundColor.set(S.hemiGround);
   st.hemi.intensity = S.hemi;
   st.cloudMat.color.set(S.cloud);
-  st.stars.visible = f.time === 'night';
+  st.stars.visible = false;
+  st.clouds.visible = false;
+  const SL = SKY_LOOKS[f.time === 'sunset' ? 'sunset' : f.time === 'night' ? 'night' : 'day'];
+  st.skyKit.set({ top: S.top, mid: S.mid, low: S.low, sunDir: SL.sunDir, sun: S.sun, cover: SL.cover, cloudLit: S.cloud, cloudShade: BLOX_SHADE.set(S.cloud).lerp(BLOX_TMP.set(S.mid), 0.4).multiplyScalar(f.time === 'night' ? 0.7 : 0.9).getStyle(), night: f.time === 'night' ? 1 : 0, disc: SL.disc }, f.t);
+  st.skyKit.parts({ clouds: f.set !== 'obby' || f.time !== 'night', stars: true });
   for (const c of st.clouds.children) c.position.x = ((((c.userData.x0 as number) + f.t * 0.5 + 70) % 140) + 140) % 140 - 70;
   for (const m of st.windowMats) m.emissiveIntensity = S.windows * 0.95;
   for (const m of st.lampMats) m.color.set(S.windows > 0 ? '#FFE7A8' : '#8A8D96');
@@ -1202,7 +1218,23 @@ export function renderBlox(f: BloxFrame): BloxOut {
   st.camera.lookAt(sh.x, sh.y, sh.z);
   st.camera.setViewOffset(RW, RH, 0, (0.5 - sh.fy) * RH, RW, RH);
   st.camera.updateProjectionMatrix();
-  st.renderer.render(st.scene, st.camera);
+  st.skyKit.mesh.position.set(st.camera.position.x, 0, st.camera.position.z);
+  // What floats in the air (kit/air.ts): motes at sunset, fireflies at night in the park, pollen by day there.
+  const wantAir = airFor({ light: f.time, place: f.set === 'park' ? 'nature' : 'town' });
+  for (const [kind, a] of st.air) a.mesh.visible = wantAir.includes(kind);
+  for (const kind of wantAir) {
+    let a = st.air.get(kind);
+    if (!a) {
+      a = makeAir(kind, { scale: 2, seed: 3 });
+      st.air.set(kind, a);
+      st.scene.add(a.mesh);
+    }
+    a.mesh.visible = true;
+    a.update(f.t, BLOX_TMPV.set(sh.x, 0, sh.z));
+  }
+  // The film finish (kit/light.ts): soft shade where blocks meet, glow, grade, vignette.
+  st.finish.set(LIGHTS[f.time === 'sunset' ? 'sunset' : f.time === 'night' ? 'night' : 'day'], f.t, { vignette: f.time === 'night' ? 0.42 : 0.28 });
+  st.finish.render();
 
   const proj = (o: THREE.Object3D, into: THREE.Vector3): THREE.Vector3 => {
     o.getWorldPosition(into);

@@ -204,9 +204,32 @@ export function textProblems(kind: TextKind, site: Site, text: string, earlier: 
   if (stops(t) && earlier.slice(0, 2).length === 2 && earlier.slice(0, 2).every(stops)) out.push('the last comments all ended with a full stop: leave it off, most real replies have none');
   const last4 = earlier.slice(0, 4);
   const last6 = earlier.slice(0, 6);
-  if (last6.length === 6 && capital(t) && last6.every(capital)) out.push('every recent comment starts with a capital letter: type this one lowercase, about a third of real replies are');
-  if (last4.length === 4 && !capital(t) && last4.every((e) => !capital(e))) out.push('every recent comment is lowercase: start this one with a capital, so they do not all look alike');
+  if (last6.length === 6 && capital(t) && last6.every(capital)) out.push(ALL_CAPITAL);
+  if (last4.length === 4 && !capital(t) && last4.every((e) => !capital(e))) out.push(ALL_LOWER);
   return out;
+}
+
+const ALL_CAPITAL = 'every recent comment starts with a capital letter: type this one lowercase, about a third of real replies are';
+const ALL_LOWER = 'every recent comment is lowercase: start this one with a capital, so they do not all look alike';
+
+/**
+ * A comment turned back only for the case of its first letter gets that letter changed by the hub instead (the AI
+ * cannot know the case of the recent comments, and the round trip cost a call each time: 9 in one user's 20 runs).
+ * null when anything else is wrong, or when the first word must keep its case (I, GTA, a name in capitals).
+ */
+export function recased(text: string, problems: string[]): string | null {
+  if (problems.length !== 1) return null;
+  const m = /^([^\p{L}\p{N}]*)(\p{L})(\p{L}*)/u.exec(text);
+  if (!m) return null;
+  const [, lead, first, rest] = m;
+  const tail = text.slice(m[0].length);
+  if (problems[0] === ALL_LOWER) return first === first.toLowerCase() ? `${lead}${first.toUpperCase()}${rest}${tail}` : null;
+  if (problems[0] === ALL_CAPITAL) {
+    // "I", "GTA", "OK": a word that is capitals all through stays as it is.
+    if (!rest || rest !== rest.toLowerCase()) return null;
+    return `${lead}${first.toLowerCase()}${rest}${tail}`;
+  }
+  return null;
 }
 
 /** The refusal an AI gets when a text would read as machine-written. */

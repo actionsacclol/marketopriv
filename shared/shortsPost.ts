@@ -79,7 +79,7 @@ export const VISIBILITY_NAME: Record<ShortVisibility, RegExp> = { public: /^publ
 const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
 
 /** The Short's title and description from a clip reel: the hook as the title (with the streamer named), the post caption and tags below. */
-export function shortsText(r: Pick<Reel, 'title' | 'caption' | 'hashtags' | 'fields'>): { title: string; description: string } {
+export function shortsText(r: Pick<Reel, 'title' | 'caption' | 'hashtags' | 'fields'>, tag = true): { title: string; description: string } {
   const streamer = parseClipUrl(String(r.fields.source ?? ''))?.channel ?? '';
   const hook = oneLine(String(r.fields.headline ?? '')) || oneLine(r.title);
   const named = streamer && !hook.toLowerCase().includes(streamer.toLowerCase());
@@ -89,8 +89,8 @@ export function shortsText(r: Pick<Reel, 'title' | 'caption' | 'hashtags' | 'fie
   const tags = [...new Set((r.hashtags ?? []).map((t) => t.replace(/[^\p{L}\p{N}_]+/gu, '')).filter(Boolean))].slice(0, 6);
   const body = (r.caption ?? '').replace(/[<>]/g, ' ').trim();
   // Every Short Marketo posts carries #krypt (shared/kryptTag.ts), but for a paid clipping campaign post (#ad first),
-  // which stays as the campaign wrote it.
+  // which stays as the campaign wrote it, or with Krypt Boost Mode off (tag false).
   const plain = [body, tags.map((t) => `#${t}`).join(' ')].filter(Boolean).join('\n\n');
-  const description = /^#ad\b/i.test(body) ? plain : withKryptTag(plain);
+  const description = /^#ad\b/i.test(body) || !tag ? plain : withKryptTag(plain);
   return { title, description };
 }

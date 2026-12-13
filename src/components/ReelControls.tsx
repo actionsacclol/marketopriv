@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, ListPlus, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import type { IgAccount, Variety } from '@shared/types';
 import { bestFirst, styleById, styleMix, styleName, stylesOf } from '@shared/styles';
 import { cls } from '../lib/format';
 import { useApp } from '../state/store';
-import { Card, GhostButton, PrimaryButton } from './ui';
+import { Card, GhostButton, PrimaryButton, Toggle } from './ui';
+import { mixFactors } from '@shared/grow';
 
 // The user's own say over what reels get made: a queue of reels for the runs to
 // work through, ideas the AI leaves to pick from, who picks the topics, how much
@@ -188,13 +189,16 @@ export function VarietyCard() {
 
 function MixRow({ a }: { a: IgAccount }) {
   const brand = useApp((s) => s.db!.brand);
+  const db = useApp((s) => s.db!);
   const toast = useApp((s) => s.toast);
-  const mix = styleMix(a);
+  // The default mix follows the numbers (shared/grow.ts): what each style earned on this account.
+  const tuned = useMemo(() => (a.styleMix ? undefined : mixFactors(db, a)), [db.reels, db.accounts, db.settings.autoMix, db.learnUndo, a]); // eslint-disable-line react-hooks/exhaustive-deps
+  const mix = styleMix(a, tuned);
   const saved = mix.map((m) => `${m.id}:${m.share}`).join(',');
   const [vals, setVals] = useState<Record<string, string>>(() => Object.fromEntries(mix.map((m) => [m.id, String(m.share)])));
   const [busy, setBusy] = useState(false);
   // The account's styles or mix changed elsewhere (a style switched on, the AI set a mix): show that.
-  useEffect(() => setVals(Object.fromEntries(styleMix(a).map((m) => [m.id, String(m.share)]))), [saved]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => setVals(Object.fromEntries(styleMix(a, tuned).map((m) => [m.id, String(m.share)]))), [saved]); // eslint-disable-line react-hooks/exhaustive-deps
   const nums = mix.map((m) => Math.max(0, Math.min(100, Math.round(Number(vals[m.id]) || 0))));
   const total = nums.reduce((n, x) => n + x, 0);
   const dirty = mix.some((m, i) => m.share !== nums[i]);
@@ -209,7 +213,7 @@ function MixRow({ a }: { a: IgAccount }) {
     <div className="space-y-2 px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
         <div className="text-sm font-medium text-white">{a.handle}</div>
-        <span className="text-[11px] text-krypt-muted">{a.styleMix ? 'your mix' : 'default mix: the best-ranked styles get the most'}</span>
+        <span className="text-[11px] text-krypt-muted">{a.styleMix ? 'your mix (the numbers never change it)' : tuned && Object.values(tuned).some((f) => f !== 1) ? 'default mix, tuned by the numbers: arrows show what moved' : 'default mix: the best-ranked styles get the most'}</span>
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         {bestFirst(mix).map((m) => {
@@ -217,6 +221,11 @@ function MixRow({ a }: { a: IgAccount }) {
           return (
             <label key={m.id} className="flex items-center gap-1.5 text-sm text-white/85">
               {st ? styleName(st, brand).name : m.id}
+              {tuned?.[m.id] !== undefined && tuned[m.id] !== 1 && (
+                <span title={`${tuned[m.id]}x its ranked share, from its views and the followers its posts brought`} className={tuned[m.id] > 1 ? 'text-emerald-300' : 'text-rose-300'}>
+                  {tuned[m.id] > 1 ? '▲' : '▼'}
+                </span>
+              )}
               <input className="input w-16 px-2 py-1 text-right font-mono text-sm" inputMode="numeric" value={vals[m.id] ?? ''} onChange={(e) => setVals({ ...vals, [m.id]: e.target.value.replace(/[^\d]/g, '').slice(0, 3) })} />
               <span className="text-krypt-muted">%</span>
             </label>
@@ -238,6 +247,17 @@ function MixRow({ a }: { a: IgAccount }) {
   );
 }
 
+/** The default mix follows the numbers (on unless switched off). */
+function AutoMixSwitch() {
+  const on = useApp((s) => s.db!.settings.autoMix !== false);
+  return (
+    <label className="mt-2 flex items-center gap-2 text-xs text-white/80">
+      <Toggle on={on} onChange={(v) => void window.marketo.db.updateSettings({ autoMix: v })} />
+      Follow the numbers: styles that win on an account get more of its reels, styles that lose get fewer (a mix you set stays yours)
+    </label>
+  );
+}
+
 /** How often each of an account's styles is used. Only for accounts running more than one. */
 export function MixCard({ accounts }: { accounts: IgAccount[] }) {
   const many = accounts.filter((a) => stylesOf(a).length > 1);
@@ -246,6 +266,7 @@ export function MixCard({ accounts }: { accounts: IgAccount[] }) {
       <div className="px-4 pt-3">
         <div className="text-sm font-semibold text-white">Style mix</div>
         <p className="mt-0.5 text-xs text-krypt-muted">How many of an account's reels each style that is on gets. Marketo tells every run which style is due, from the latest reels.</p>
+        <AutoMixSwitch />
       </div>
       {many.length === 0 ? (
         <p className="px-4 pb-3 pt-2 text-sm text-krypt-muted">Every account runs one style. Switch more on below to set a mix.</p>

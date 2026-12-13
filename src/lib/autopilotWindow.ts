@@ -2,12 +2,12 @@
 // itself (up to 30 min after the time the user set, re-picked every day), so
 // Windows' next run time is exact and can be shown as-is.
 
-const clock = (d: Date): string => d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+const clock = (d: Date): string => d.toLocaleTimeString(loc(), { hour: 'numeric', minute: '2-digit' });
 const dayWord = (d: Date): string => {
   const today = new Date();
   const tomorrow = new Date();
   tomorrow.setDate(today.getDate() + 1);
-  return d.toDateString() === today.toDateString() ? 'today' : d.toDateString() === tomorrow.toDateString() ? 'tomorrow' : d.toLocaleDateString('en-US', { weekday: 'short' });
+  return d.toDateString() === today.toDateString() ? 'today' : d.toDateString() === tomorrow.toDateString() ? 'tomorrow' : d.toLocaleDateString(loc(), { weekday: 'short' });
 };
 
 /** Big countdown text: "in 5h 58m", "in 4 min", or "Starting…" once the time has come. */
@@ -23,4 +23,5 @@ export function runWhen(nextRun?: string): string {
   if (!nextRun) return 'not scheduled';
   const d = new Date(nextRun);
   return `${dayWord(d)} at ${clock(d)}`;
-}
+}import { loc } from '../i18n';
+

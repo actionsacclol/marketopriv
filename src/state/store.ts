@@ -1,11 +1,12 @@
 import { create } from 'zustand';
 import { perfNow } from '../lib/perf';
 import { setCustomStyles } from '@shared/styles';
+import { setUserSets } from '../render/presets/scene';
 import type { Approval, AutopilotStatus, BrowserStatus, ChatState, ChromeStatus, Db, KipState, McpStatus, PageId, ProfileInfo, Reel, RenderShape } from '@shared/types';
 import { renderMp4 } from '../render/export';
 import { ensureVoiceover } from '../render/voice';
 import { setSayAs } from '@shared/pronounce';
-import { setElevenNames } from '@shared/voice';
+import { setElevenNames, setMyNames } from '@shared/voice';
 import { bannerOf } from '@shared/campaigns';
 
 // Renderer state: a live mirror of the main-process DB, navigation, the render
@@ -101,9 +102,11 @@ export function initStore(): () => void {
     // A fresh install starts on Setup.
     setSayAs(db.settings.sayAs);
     setCustomStyles(db.customStyles);
+    setUserSets(db.sceneSets ?? []);
     setElevenNames(db.settings.eleven?.voices ?? []);
     useApp.setState({ db, ...(db.brand.setupDone ? {} : { page: 'setup' as PageId }) });
   });
+  void api.myVoice.status().then((s) => setMyNames(s.voices));
   void api.app.profiles().then((profiles) => useApp.setState({ profiles }));
   void api.mcp.status().then((mcp) => useApp.setState({ mcp }));
   void api.browser.status().then((browser) => useApp.setState({ browser }));
@@ -133,9 +136,11 @@ export function initStore(): () => void {
       // Before the state changes: timing and cache keys read the list while rendering.
       setSayAs(db.settings.sayAs);
       setCustomStyles(db.customStyles);
+      setUserSets(db.sceneSets ?? []);
       setElevenNames(db.settings.eleven?.voices ?? []);
       useApp.setState({ db });
     }),
+    api.myVoice.onStatus((s) => setMyNames(s.voices)),
     api.mcp.onStatus((mcp) => useApp.setState({ mcp })),
     api.browser.onStatus((browser) => useApp.setState({ browser })),
     api.chrome.onStatus((chrome) => useApp.setState({ chrome })),

@@ -33,6 +33,8 @@ interface State {
   autopilot?: AutopilotSettings;
   /** Each profile in its own window (instance.ts). Takes effect at the next start. */
   multiInstance?: boolean;
+  /** The app's language (shared/languages.ts), for every profile and window. Left out = English. */
+  language?: string;
 }
 
 let root = '';
@@ -49,7 +51,7 @@ const file = (): string => path.join(root, 'profiles.json');
 function parse(raw: Partial<State>): State {
   const list = (raw.list ?? []).filter((p): p is Entry => !!p && typeof p.id === 'string' && typeof p.name === 'string' && /^[a-z0-9_]+$/.test(p.id));
   if (!list.some((p) => p.id === MAIN)) list.unshift({ id: MAIN, name: 'Main', createdAt: new Date().toISOString(), autopilot: true });
-  return { active: list.some((p) => p.id === raw.active) ? raw.active! : MAIN, list, autopilot: raw.autopilot, ...(raw.multiInstance === false ? { multiInstance: false } : {}) };
+  return { active: list.some((p) => p.id === raw.active) ? raw.active! : MAIN, list, autopilot: raw.autopilot, ...(raw.multiInstance === false ? { multiInstance: false } : {}), ...(typeof raw.language === 'string' && raw.language !== 'en' ? { language: raw.language } : {}) };
 }
 
 /** The list as saved in that file (through a BOM and a short hold by another program). Throws when it cannot be read. */
@@ -213,6 +215,17 @@ export function setMulti(on: boolean): void {
   change(() => {
     if (on) delete state.multiInstance;
     else state.multiInstance = false;
+  });
+}
+/** The app's language code (Setup > Language), the same in every profile. */
+export function language(): string {
+  fresh();
+  return state.language ?? 'en';
+}
+export function setLanguage(code: string): void {
+  change(() => {
+    if (code === 'en') delete state.language;
+    else state.language = code;
   });
 }
 /** The one profile this process works on, in multi-instance mode (null otherwise). */

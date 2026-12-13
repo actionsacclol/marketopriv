@@ -1,7 +1,7 @@
 import { isVoiced, storyBeats, storyVoiceSig, timingFor, num, type StoryBeat } from '@shared/presets';
 import { storySfx } from '@shared/sfx';
 import type { Fields, Reel } from '@shared/types';
-import { ELEVEN_DEFAULT_SPEED, ELEVEN_SPEED, cleanTune, clipKey, isEleven, readVoiceCache, voiceName, withRise, elevenPace, elevenRise, type VoiceCache, type VoiceTune } from '@shared/voice';
+import { ELEVEN_DEFAULT_SPEED, ELEVEN_SPEED, cleanTune, clipKey, isEleven, isMine, readVoiceCache, voiceName, withRise, elevenPace, elevenRise, type VoiceCache, type VoiceTune } from '@shared/voice';
 import { lexiconFor, spokenText } from '@shared/pronounce';
 import { mediaUrl } from '../media';
 import { scheduleSfx } from './sfx';
@@ -29,6 +29,23 @@ let worker: Worker | null = null;
 let queue: Promise<unknown> = Promise.resolve();
 const workerFor = (): Worker => (worker ??= new Worker(new URL('./kokoro/kokoroWorker.ts', import.meta.url), { type: 'module' }));
 
+/** Whether this computer's graphics card says the voice right (the worker checks once; some cards give noise). */
+const BACKEND_KEY = 'kokoro-backend-v1';
+const backendHint = (): string | undefined => {
+  try {
+    return localStorage.getItem(BACKEND_KEY) ?? undefined;
+  } catch {
+    return undefined;
+  }
+};
+const rememberBackend = (b: string): void => {
+  try {
+    localStorage.setItem(BACKEND_KEY, b);
+  } catch {
+    /* private storage off: the check runs again next time */
+  }
+};
+
 interface RunJob {
   text: string;
   speed: number;
@@ -43,8 +60,9 @@ function run(job_: RunJob): Promise<Float32Array> {
   const job = (): Promise<Float32Array> =>
     new Promise((resolve, reject) => {
       const w = workerFor();
-      w.onmessage = (e: MessageEvent<{ type: string; audio?: Float32Array; message?: string }>) => {
+      w.onmessage = (e: MessageEvent<{ type: string; audio?: Float32Array; message?: string; backend?: string }>) => {
         const m = e.data;
+        if (m.type === 'backend' && m.backend) rememberBackend(m.backend);
         if (m.type === 'done' && m.audio) resolve(m.audio);
         else if (m.type === 'error') reject(new Error(m.message ?? 'Speech generation failed.'));
       };
@@ -53,7 +71,7 @@ function run(job_: RunJob): Promise<Float32Array> {
         if (worker === w) worker = null;
         reject(new Error(e.message || 'The speech worker crashed.'));
       };
-      w.postMessage({ type: 'run', ...job_ });
+      w.postMessage({ type: 'run', backend: backendHint(), ...job_ });
     });
   const p = queue.then(job, job);
   queue = p.catch(() => undefined);
@@ -167,12 +185,21 @@ async function voiceModel(): Promise<{ dir: string | null; voices: string[] }> {
  * (a beat can have its own). `prefix` names clips that are only for
  * listening (the Voices page), so the hub can clear them out later.
  */
-export async function speakClip(say: string, tune: VoiceTune, speed: number, opts: { prefix?: string; onStatus?: (s: string) => void } = {}): Promise<{ file: string; dur: number; key: string; made: boolean }> {
+export async function speakClip(say: string, tune: VoiceTune, speed: number, opts: { prefix?: string; onStatus?: (s: string) => void } = {}): Promise<{ file: string; dur: number; key: string; made: boolean; words?: number[] }> {
   const t = cleanTune(tune);
   const key = clipKey(t, speed, say);
   const name = `${opts.prefix ?? ''}${key}.wav`;
   const hit = await window.marketo.voice.find(name);
   if (hit) return { file: hit, dur: (await decode(hit)).duration, key, made: false };
+  // The user's own voice: spoken by the hub's local voice server (free, so previews have it too).
+  if (isMine(t.voice)) {
+    opts.onStatus?.(say.slice(0, 40));
+    const r = await window.marketo.myVoice.speak({ voice: t.voice, text: spokenText(say), name });
+    if (!r.ok || !r.data) throw new Error(r.message ?? 'My voice failed.');
+    if (!t.warmth && !t.clarity) return { file: r.data.file, dur: r.data.dur, key, made: true, ...(r.data.words ? { words: r.data.words } : {}) };
+    const audio = await shape((await decode(r.data.file)).getChannelData(0), 1, t.warmth, t.clarity);
+    return { file: await saveWav(name, [audio]), dur: audio.length / SAMPLE_RATE, key, made: true, ...(r.data.words ? { words: r.data.words } : {}) };
+  }
   const model = await voiceModel();
   if (!model.dir) throw new Error('The voice model isn’t installed yet. The user downloads it once on the Voices page (about 340 MB). Until then, set voiceover to false on this reel.');
   for (const v of [t.voice, t.blend].filter(Boolean)) if (!model.voices.includes(v)) throw new Error(`Voice "${v}" isn’t installed.`);
@@ -281,8 +308,9 @@ export function ensureVoiceover(reel: Reel, onStatus?: (s: string) => void, opts
 
 /** Most letters in one take: long enough to flow, short enough that the read does not drift. */
 const TAKE_CHARS = 900;
-/** At most this much of a pause is kept on either side of a cut between two sentences. */
-const TAKE_HALF_PAUSE = 0.2;
+/** At most this much of a pause is kept on either side of a cut between two sentences: the Shorts this is made for
+ *  cut every pause (2026-12-11: theirs had 0.2 s of silence in 157 s, ours 16.5 s in 94 s). */
+const TAKE_HALF_PAUSE = 0.07;
 
 /**
  * Buys the lines that are not bought yet in long takes (several sentences in one request), and cuts each take apart
@@ -426,6 +454,101 @@ async function buyTakes(want: StoryBeat[], old: VoiceCache, tune: VoiceTune, got
   return out;
 }
 
+// Town take lines get their pauses cut short. The Shorts this style is made for cut every pause (2026-12-11:
+// Gneef's "Sorry" had 0.2 s of silence in 157 s; our first long take still had 19 s in 176 s, most of it between
+// two sentences on one row).
+/** Silence left before and after a town take line (seconds): the gap between two lines is their sum. */
+const EDGE_HEAD = 0.03;
+const EDGE_TAIL = 0.08;
+/** Of a pause inside a line, what stays after the word before it and before the word after it (seconds): a word
+ *  ends softly (a final s or d is quiet), a word starts sharply. */
+const KEEP_AFTER = 0.07;
+const KEEP_BEFORE = 0.035;
+/** The version of tighten a clip has had (2: edges too, and breaths count as pauses; 3: more kept after a word, the
+ *  bought line kept as it was). */
+const TIGHT = 3;
+
+type Clip = VoiceCache['clips'][string];
+
+/**
+ * A take line with the pauses inside it cut down to KEEP_AFTER + KEEP_BEFORE and the silence at its ends to EDGE_HEAD / EDGE_TAIL,
+ * found by level so lines bought before this existed are tightened too (ElevenLabs times a full stop as lasting
+ * through the pause after it, so the take cut alone leaves most of each pause on the line). An end that runs into
+ * the next line's crossfade (no pause there) is left alone.
+ * The cut line is a file of its own next to the bought one, and the word starts move with it.
+ */
+async function tighten(key: string, c: Clip): Promise<Clip> {
+  if (!c.take || (c.tight ?? 0) >= TIGHT) return c;
+  const src = c.raw ?? { file: c.file, dur: c.dur, ...(c.words ? { words: c.words } : {}) };
+  const x = (await decode(src.file)).getChannelData(0);
+  const body = Math.min(x.length, Math.round(src.dur * SAMPLE_RATE));
+  const F = Math.round(0.01 * SAMPLE_RATE);
+  const n = Math.floor(body / F);
+  if (n < 10) return { ...c, tight: TIGHT, raw: src };
+  const lv = new Float32Array(n);
+  for (let f = 0; f < n; f++) {
+    let sum = 0;
+    for (let i = f * F; i < (f + 1) * F; i++) sum += x[i] * x[i];
+    lv[f] = Math.sqrt(sum / F);
+  }
+  const loud = [...lv].sort((a, b) => a - b)[Math.floor(n * 0.9)] ?? 0;
+  // Breaths count as pauses: a tenth of the speech level.
+  const quiet = Math.max(0.003, loud * 0.1);
+  let first = 0;
+  while (first < n && lv[first] < quiet) first++;
+  let last = n - 1;
+  while (last > first && lv[last] < quiet) last--;
+  const after = Math.round(KEEP_AFTER * SAMPLE_RATE);
+  const before = Math.round(KEEP_BEFORE * SAMPLE_RATE);
+  const holes: Array<[number, number]> = [];
+  for (let f = first; f <= last; f++) {
+    if (lv[f] >= quiet) continue;
+    let g = f;
+    while (g <= last && lv[g] < quiet) g++;
+    const a = f * F;
+    const b = g * F;
+    if (b - a > after + before + 2 * F) holes.push([a + after, b - before]);
+    f = g;
+  }
+  // The ends: silence before the first word and after the last one (not where the file runs on past the line's end,
+  // which is the crossfade into the next line).
+  const head = Math.round(EDGE_HEAD * SAMPLE_RATE);
+  const tail = Math.round(EDGE_TAIL * SAMPLE_RATE);
+  if (first * F > head + F) holes.unshift([0, first * F - head]);
+  const end = (last + 1) * F;
+  const trimEnd = x.length - body < F && body - end > tail + F ? body - end - tail : 0;
+  if (!holes.length && !trimEnd) return { ...c, ...src, tight: TIGHT, raw: src };
+  const removed = holes.reduce((sum, [a, b]) => sum + b - a, 0);
+  const out = new Float32Array(x.length - removed - trimEnd);
+  const fade = Math.round(0.004 * SAMPLE_RATE);
+  const joins: number[] = [];
+  let o = 0;
+  let from = 0;
+  for (const [a, b] of holes) {
+    out.set(x.subarray(from, a), o);
+    o += a - from;
+    joins.push(o);
+    from = b;
+  }
+  out.set(x.subarray(from, x.length - trimEnd), o);
+  // Each join sits in a pause: a short fade either side so it cannot click.
+  for (const p of joins)
+    for (let i = 0; i < fade; i++) {
+      if (p - 1 - i >= 0) out[p - 1 - i] *= i / fade;
+      if (p + i < out.length) out[p + i] *= i / fade;
+    }
+  if (trimEnd) for (let i = 0; i < Math.min(fade, out.length); i++) out[out.length - 1 - i] *= i / fade;
+  const shift = (t: number): number => {
+    const at = Math.round(t * SAMPLE_RATE);
+    let gone = 0;
+    for (const [a, b] of holes) if (at > a) gone += Math.min(at, b) - a;
+    return Math.round(((at - gone) / SAMPLE_RATE) * 1000) / 1000;
+  };
+  // Its own file: the bought line stays under its key's name (the hub finds a bought line by that name).
+  const file = await saveWav(`${key}-tight.wav`, [out]);
+  return { ...c, file, dur: Math.max(0.05, src.dur - (removed + trimEnd) / SAMPLE_RATE), ...(src.words ? { words: src.words.map((w) => Math.max(0, shift(w))) } : {}), tight: TIGHT, raw: src };
+}
+
 /** A final render stopped because its ElevenLabs lines could not be bought (the reel is held, never re-voiced). */
 export class VoiceHeldError extends Error {}
 
@@ -524,6 +647,21 @@ async function build(reel: Reel, onStatus?: (s: string) => void, final = false):
     // Every line was bought (buyEleven throws otherwise), so this render is in the reel's own voice.
     if (storyBeats(reel.fields).some((b) => b.elKey)) reel = { ...reel, fields: { ...reel.fields, voice_free: '' } };
   }
+  // A town story's take lines have the pauses inside them cut (once per line).
+  if (reel.preset === 'town') {
+    let changed = false;
+    for (const b of storyBeats(reel.fields)) {
+      const c = b.elKey ? old.clips[b.elKey] : undefined;
+      if (!c?.take || (c.tight ?? 0) >= TIGHT) continue;
+      try {
+        old.clips[b.elKey] = await tighten(b.elKey, c);
+        changed = true;
+      } catch {
+        // the line plays as it was bought
+      }
+    }
+    if (changed) reel = { ...reel, fields: { ...reel.fields, vo_cache: JSON.stringify(old) } };
+  }
   const lines = storyBeats(reel.fields).filter((b) => b.key);
   const clips: VoiceCache['clips'] = {};
   let made = 0;
@@ -540,7 +678,7 @@ async function build(reel: Reel, onStatus?: (s: string) => void, final = false):
       continue;
     }
     const clip = await speakClip(b.say, b.tune, b.speed, { onStatus: (line) => onStatus?.(`Voice ${++made}: ${line}`) });
-    clips[b.key] = { file: clip.file, dur: clip.dur };
+    clips[b.key] = { file: clip.file, dur: clip.dur, ...(clip.words ? { words: clip.words } : {}) };
   }
 
   // Bought ElevenLabs lines stay in the cache while their line is unchanged, even while

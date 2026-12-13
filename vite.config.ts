@@ -10,7 +10,8 @@ import path from 'node:path';
 
 export default defineConfig({
   plugins: [
-    react(),
+    // Page text goes through the language's dictionary (src/i18n/jsx-runtime.ts).
+    react({ jsxImportSource: '@marketo-i18n' }),
     electron([
       {
         entry: 'electron/main.ts',
@@ -39,7 +40,11 @@ export default defineConfig({
     rendererPlugin(),
   ],
   resolve: {
-    alias: { '@shared': path.resolve(__dirname, 'shared') },
+    alias: {
+      '@shared': path.resolve(__dirname, 'shared'),
+      '@marketo-i18n/jsx-runtime': path.resolve(__dirname, 'src/i18n/jsx-runtime.ts'),
+      '@marketo-i18n/jsx-dev-runtime': path.resolve(__dirname, 'src/i18n/jsx-dev-runtime.ts'),
+    },
   },
   build: {
     rollupOptions: { input: { main: path.resolve(__dirname, 'index.html') } },

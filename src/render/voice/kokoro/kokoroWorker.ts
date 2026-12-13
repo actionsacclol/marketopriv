@@ -16,6 +16,8 @@ import { encode, PAD } from './vocab';
 
 interface RunMessage {
   type: 'run';
+  /** What an earlier check found on this computer: skip the check and use it. */
+  backend?: Backend;
   text: string;
   speed: number;
   modelUrl: string;
@@ -30,6 +32,7 @@ interface RunMessage {
 /** Load the model and run one short line so the first real request skips WebGPU's shader compile (~10 s). */
 interface WarmMessage {
   type: 'warm';
+  backend?: Backend;
   modelUrl: string;
   voiceUrl: string;
 }
@@ -38,7 +41,10 @@ type OutMessage =
   | { type: 'status'; status: string }
   | { type: 'progress'; ratio: number }
   | { type: 'done'; audio: Float32Array; sampleRate: number }
-  | { type: 'error'; message: string };
+  | { type: 'error'; message: string }
+  | { type: 'backend'; backend: Backend };
+
+type Backend = 'webgpu' | 'wasm';
 
 const post = (m: OutMessage, transfer?: Transferable[]): void => self.postMessage(m, { transfer });
 
@@ -69,17 +75,100 @@ async function ensureDict(): Promise<void> {
   loadDict(await new Response(res.body.pipeThrough(new DecompressionStream('deflate-raw'))).text());
 }
 
-async function ensureSession(url: string): Promise<ort.InferenceSession> {
+const wasmSession = (bytes: Uint8Array): Promise<ort.InferenceSession> => ort.InferenceSession.create(bytes, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+
+/** One short line through a session, for the GPU check. */
+async function probe(s: ort.InferenceSession, table: Float32Array): Promise<Float32Array> {
+  const ids = encode(textChunks('Hello there, this is a quick voice check.')[0]?.phonemes ?? '');
+  const padded = BigInt64Array.from([PAD, ...ids, PAD], (v) => BigInt(v));
+  const r = Math.min(ids.length, table.length / STYLE_DIM - 1);
+  const out = await s.run({
+    input_ids: new ort.Tensor('int64', padded, [1, padded.length]),
+    style: new ort.Tensor('float32', table.slice(r * STYLE_DIM, (r + 1) * STYLE_DIM), [1, STYLE_DIM]),
+    speed: new ort.Tensor('float32', Float32Array.of(1), [1]),
+  });
+  return out.waveform.data as Float32Array;
+}
+
+const zcr = (x: Float32Array): number => {
+  let n = 0;
+  for (let i = 1; i < x.length; i++) if (x[i - 1] < 0 !== x[i] < 0) n++;
+  return n / Math.max(1, x.length);
+};
+/** Loudness every 50 ms. */
+const envelope = (x: Float32Array, frames: number): number[] => {
+  const hop = Math.floor(SAMPLE_RATE * 0.05);
+  const out: number[] = [];
+  for (let f = 0; f < frames; f++) {
+    let e = 0;
+    for (let i = f * hop; i < Math.min(x.length, (f + 1) * hop); i++) e += x[i] * x[i];
+    out.push(Math.sqrt(e / hop));
+  }
+  return out;
+};
+const corr = (a: number[], b: number[]): number => {
+  const n = Math.min(a.length, b.length);
+  const ma = a.slice(0, n).reduce((s, v) => s + v, 0) / n;
+  const mb = b.slice(0, n).reduce((s, v) => s + v, 0) / n;
+  let ab = 0;
+  let aa = 0;
+  let bb = 0;
+  for (let i = 0; i < n; i++) {
+    ab += (a[i] - ma) * (b[i] - mb);
+    aa += (a[i] - ma) ** 2;
+    bb += (b[i] - mb) ** 2;
+  }
+  return aa > 0 && bb > 0 ? ab / Math.sqrt(aa * bb) : 0;
+};
+
+/** Some graphics cards run the model on WebGPU without an error but return noise (fuzz and electronic sounds
+ *  instead of a voice). Say one line on the GPU and on the CPU and keep the GPU only when the two sound alike. */
+function gpuSoundsRight(gpu: Float32Array, cpu: Float32Array): boolean {
+  for (const v of gpu) if (!Number.isFinite(v) || Math.abs(v) > 8) return false;
+  const ratio = gpu.length / Math.max(1, cpu.length);
+  if (ratio < 0.7 || ratio > 1.4) return false;
+  if (zcr(gpu) > zcr(cpu) * 1.8 + 0.03) return false;
+  const frames = Math.floor(Math.min(gpu.length, cpu.length) / (SAMPLE_RATE * 0.05));
+  return frames < 4 || corr(envelope(gpu, frames), envelope(cpu, frames)) > 0.5;
+}
+
+let checked: Backend | null = null;
+
+async function ensureSession(url: string, voiceUrl: string, hint?: Backend): Promise<ort.InferenceSession> {
   if (session?.url === url) return session.s;
   await session?.s.release();
   session = null;
   const bytes = new Uint8Array(await fetchBytes(url, 'voice model'));
-  let s: ort.InferenceSession;
-  try {
-    if (!('gpu' in navigator) || !(await (navigator as Navigator & { gpu: { requestAdapter(): Promise<unknown> } }).gpu.requestAdapter())) throw new Error('no WebGPU');
-    s = await ort.InferenceSession.create(bytes, { executionProviders: ['webgpu'] });
-  } catch {
-    s = await ort.InferenceSession.create(bytes, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+  let s: ort.InferenceSession | null = null;
+  const want = checked ?? hint;
+  if (want !== 'wasm') {
+    try {
+      if (!('gpu' in navigator) || !(await (navigator as Navigator & { gpu: { requestAdapter(): Promise<unknown> } }).gpu.requestAdapter())) throw new Error('no WebGPU');
+      s = await ort.InferenceSession.create(bytes, { executionProviders: ['webgpu'] });
+      if (!want) {
+        post({ type: 'status', status: 'Checking the graphics card…' });
+        const table = await voiceTable(voiceUrl);
+        const cpu = await wasmSession(bytes);
+        const ok = gpuSoundsRight(await probe(s, table), await probe(cpu, table));
+        if (ok) await cpu.release();
+        else {
+          console.warn('[voice] WebGPU output does not match the CPU: using the CPU');
+          await s.release();
+          s = cpu;
+        }
+        checked = ok ? 'webgpu' : 'wasm';
+        post({ type: 'backend', backend: checked });
+      }
+    } catch {
+      s = null;
+    }
+  }
+  if (!s) {
+    s = await wasmSession(bytes);
+    if (!checked) {
+      checked = 'wasm';
+      post({ type: 'backend', backend: 'wasm' });
+    }
   }
   for (const want of ['input_ids', 'style', 'speed']) if (!s.inputNames.includes(want)) throw new Error(`The voice model is not Kokoro (no input '${want}').`);
   session = { url, s };
@@ -111,7 +200,7 @@ function trimBounds(x: Float32Array): [number, number] {
   return [Math.max(0, first - keep), Math.min(x.length, last + keep)];
 }
 
-async function run({ text, speed, modelUrl, voiceUrl, blendUrl, blend, lexicon }: RunMessage): Promise<void> {
+async function run({ text, speed, modelUrl, voiceUrl, blendUrl, blend, lexicon, backend }: RunMessage): Promise<void> {
   post({ type: 'status', status: 'Reading the text…' });
   await ensureDict();
   setLexicon(lexicon ?? {});
@@ -123,7 +212,7 @@ async function run({ text, speed, modelUrl, voiceUrl, blendUrl, blend, lexicon }
   const table = await voiceTable(voiceUrl);
   const mix = blendUrl && blend && blend > 0 ? Math.min(1, blend) : 0;
   const second = mix ? await voiceTable(blendUrl!) : null;
-  const s = await ensureSession(modelUrl);
+  const s = await ensureSession(modelUrl, voiceUrl, backend);
   post({ type: 'status', status: 'Generating speech…' });
   const rows = table.length / STYLE_DIM;
   const pieces: Float32Array[] = [];
@@ -172,10 +261,10 @@ async function run({ text, speed, modelUrl, voiceUrl, blendUrl, blend, lexicon }
   post({ type: 'done', audio, sampleRate: SAMPLE_RATE }, [audio.buffer]);
 }
 
-async function warm({ modelUrl, voiceUrl }: WarmMessage): Promise<void> {
+async function warm({ modelUrl, voiceUrl, backend }: WarmMessage): Promise<void> {
   await ensureDict();
   const table = await voiceTable(voiceUrl);
-  const s = await ensureSession(modelUrl);
+  const s = await ensureSession(modelUrl, voiceUrl, backend);
   const ids = encode(textChunks('Ready.')[0]?.phonemes ?? '');
   const padded = BigInt64Array.from([PAD, ...ids, PAD], (v) => BigInt(v));
   await s.run({
