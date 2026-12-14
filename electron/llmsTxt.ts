@@ -88,7 +88,7 @@ How to use this file:
 
 - Home: today's numbers, notices, the first-run checklist.
 - Styles: every style as a card (hover to preview, click to read how it works, switch per account), the style mix,
-  and the "Create new style" card (first in the list).
+  and the "Create new style" card (first in the list), which makes a style from example videos and documents.
 - Create: Studio (make or edit a reel by hand), Next run (what the next autopilot run should do), Library (every
   reel), Long videos, Thumbnails, 3D sets.
 - Accounts: each account, its platforms, Chrome profile, goal and limits.
@@ -124,10 +124,16 @@ user asked for them. Keep within what the base preset can draw: a style built on
 footage, and a style built on clips cannot draw a 3D town.
 
 To make one:
-- On the Styles page: the "Create new style" card (first in the list). Name, built on, about, rules, then Save.
+- On the Styles page: the "Create new style" card (first in the list). Drop example videos and documents (hook
+  lists, scripts, a brand guide, pictures), give it a name or a line about it, and press "Build it with Kip": Kip
+  watches the videos (their pictures and what is said, transcribed on the computer), reads the documents and
+  writes the style. "Or write the rules yourself" keeps the old way: name, built on, about, rules, then Save.
+- Or drop the files in Kip's chat (the paperclip, or drag them onto it) and say "make a style like these".
 - Or tell Kip or a connected AI: "make a style where ..."; it calls save_style
-  {name, about, rules, base}. The new style appears on the Styles page; switch it on for the accounts that should
-  make it.
+  {name, about, rules, base, refs, docs, hooks}. refs are reference videos (list_reference_videos), docs are
+  documents (get_document lists them, add_document keeps a new one), hooks are opening lines. Every reel in the
+  style then gets its videos' timing and pictures, its documents to read and a few of its hooks. The new style
+  appears on the Styles page; switch it on for the accounts that should make it.
 - A style of the user's own can be changed (its card, or save_style with id) and removed (delete_style).
 
 To improve a style the user does not like: ask what is wrong in one finished video (the opening, the pacing, the

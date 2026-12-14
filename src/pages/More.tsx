@@ -61,7 +61,7 @@ function NetworkCard() {
       </span>
       <span className="min-w-0 flex-1">
         <span className="block text-base font-semibold text-white">Krypt Network</span>
-        <span className="block text-sm text-krypt-muted">Your Boost on #kryptcc: creators met, what your accounts gave, and how big the tag is on each platform.</span>
+        <span className="block text-sm text-krypt-muted">Your Boost on the Krypt Network tags: creators met, what your accounts gave, and how big the tag is on each platform.</span>
       </span>
       <span className="hidden shrink-0 text-right font-mono text-xs text-white/80 sm:block">
         <span className="block text-lg text-white">{met}</span>creators met

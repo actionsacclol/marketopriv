@@ -96,6 +96,8 @@ const CFG: Record<ThingKind, Cfg> = {
 
 export interface Thing {
   kind: ThingKind;
+  /** How strong the cold edge light is (0 = none). */
+  rim: { value: number };
   root: THREE.Group;
   spine: THREE.Group;
   neck: THREE.Group;
@@ -557,6 +559,18 @@ function seal(bag: Bag, mat: THREE.Material, parent: THREE.Object3D, shadow = tr
 const hang = (top: number, bottom: number, len: number, seg = 12): THREE.BufferGeometry => new THREE.CylinderGeometry(top, bottom, len, seg, 1).translate(0, -len / 2, 0);
 const ball = (r: number, w = 14, h = 10): THREE.BufferGeometry => new THREE.SphereGeometry(r, w, h);
 
+/** A cold light round the creature's edge, so its outline reads in the dark on a phone (the user, 2026-12-13, on a
+ *  night story that went murky). Strength in rim.value, set every frame from the light (strong at night). */
+function addRim(m: THREE.MeshStandardMaterial, rim: { value: number }): void {
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.rimK = rim;
+    sh.fragmentShader = sh.fragmentShader
+      .replace('void main() {', 'uniform float rimK;\nvoid main() {')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  { float fr = 1.0 - abs(dot(normalize(normal), normalize(vViewPosition))); totalEmissiveRadiance += vec3(0.5, 0.64, 1.0) * rimK * pow(fr, 5.0); }');
+  };
+  m.customProgramCacheKey = () => 'thing-rim';
+}
+
 export function buildThing(scene: THREE.Scene, kind: ThingKind): Thing {
   const c = CFG[kind];
   const r = rng(kind.length * 13 + kind.charCodeAt(0));
@@ -573,6 +587,9 @@ export function buildThing(scene: THREE.Scene, kind: ThingKind): Thing {
     skin.emissive = new THREE.Color('#0C1024');
   }
   const headSkin = new THREE.MeshStandardMaterial({ map: tex(HW, HH, (g) => paintFace(g, kind, c, false)), bumpMap: relief, bumpScale: kind === 'giant' ? 3 : 1.2, roughness: c.rough });
+  const rim = { value: 0 };
+  addRim(skin, rim);
+  addRim(headSkin, rim);
   if (kind === 'giant' || kind === 'shade') {
     headSkin.emissiveMap = tex(HW, HH, (g) => paintFace(g, kind, c, true));
     headSkin.emissive = new THREE.Color('#FFFFFF');
@@ -925,7 +942,7 @@ export function buildThing(scene: THREE.Scene, kind: ThingKind): Thing {
   head.add(headMid);
   root.visible = false;
   scene.add(root);
-  return { kind, root, spine, neck, head, headMid, jaw, teeth, arms, legs, halos, sway, h: THING_HEIGHT[kind] };
+  return { kind, root, spine, neck, head, headMid, jaw, teeth, arms, legs, halos, sway, h: THING_HEIGHT[kind], rim };
 }
 
 // ── Moving ──────────────────────────────────────────────────────────────────

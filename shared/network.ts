@@ -65,8 +65,11 @@ export interface NetSummary {
   metNew: number;
   /** Creators met, most met first. */
   people: Array<{ site: Site; handle: string; n: number; last: string }>;
-  /** The latest reading of #kryptcc on each platform, with the reading about a week before it. */
-  tag: Partial<Record<Site, { posts?: number; views?: number; at: string; weekAgo?: { posts?: number; views?: number }; series: Array<{ at: string; v: number }> }>>;
+  /**
+   * The network tags on each platform, added up (the latest reading of each tag read there), with the total about a week
+   * before; tags = how many of them have been read there, paused = the ones found restricted there.
+   */
+  tag: Partial<Record<Site, { posts?: number; views?: number; at: string; tags: number; paused: string[]; weekAgo?: { posts?: number; views?: number }; series: Array<{ at: string; v: number }> }>>;
   /** This install's own posts on the #kryptcc platforms in the window, with their latest numbers. */
   mine: { posts: number; views: number; likes: number; comments: number };
 }
@@ -100,9 +103,23 @@ export function summary(log: NetworkLog | undefined, reels: Reel[], days = 30, n
   const metNew = Object.values(L.met).filter((p) => now - Date.parse(p.first) <= 7 * DAY).length;
   const tag: NetSummary['tag'] = {};
   for (const site of BOOST_SITES) {
-    const reads = L.reads.filter((r) => r.site === site).sort((a, b) => a.at.localeCompare(b.at));
+    const paused = Object.entries(L.tags ?? {})
+      .filter(([k, h]) => k.startsWith(`${site}|`) && h.state === 'restricted')
+      .map(([k]) => k.slice(site.length + 1));
+    // Each reading is of one tag: the platform's total at that moment is the latest reading of every tag read so far.
+    const latest: Record<string, { posts?: number; views?: number }> = {};
+    const reads: Array<{ at: string; posts?: number; views?: number }> = [];
+    for (const r of L.reads.filter((x) => x.site === site).sort((a, b) => a.at.localeCompare(b.at))) {
+      latest[r.tag ?? 'kryptcc'] = r;
+      const vals = Object.values(latest);
+      const sum = (k: 'posts' | 'views'): number | undefined => (vals.some((v) => v[k] !== undefined) ? vals.reduce((n, v) => n + (v[k] ?? 0), 0) : undefined);
+      reads.push({ at: r.at, posts: sum('posts'), views: sum('views') });
+    }
     const last = reads[reads.length - 1];
-    if (!last) continue;
+    if (!last) {
+      if (paused.length) tag[site] = { at: '', tags: 0, paused, series: [] };
+      continue;
+    }
     const t = Date.parse(last.at);
     const week = [...reads].reverse().find((r) => t - Date.parse(r.at) >= 6 * DAY);
     const metric = (r: (typeof reads)[number]): number | undefined => r.posts ?? r.views;
@@ -110,6 +127,8 @@ export function summary(log: NetworkLog | undefined, reels: Reel[], days = 30, n
       posts: last.posts,
       views: last.views,
       at: last.at,
+      tags: Object.keys(latest).length,
+      paused,
       ...(week ? { weekAgo: { posts: week.posts, views: week.views } } : {}),
       series: reads.filter((r) => metric(r) !== undefined && now - Date.parse(r.at) <= days * DAY).map((r) => ({ at: r.at, v: metric(r)! })),
     };

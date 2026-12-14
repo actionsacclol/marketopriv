@@ -10,6 +10,8 @@ import { useKipDraft } from '../lib/kipDraft';
 import { renderCharacter } from '../render/char3d';
 import { refreshAutopilot, useApp } from '../state/store';
 import { AutoTextarea } from '../components/AutoTextarea';
+import { AttachButton, AttachChips, SentFiles, useFileDrop } from '../components/KipAttach';
+import { splitAttached, useKipFiles, withFiles } from '../lib/kipFiles';
 import { KipBackdrop, KipBgPicker, KipGrave, useKipBg } from '../components/KipBackdrop';
 
 // Kip: the hub's manager, and the purple character from its videos. One page
@@ -251,7 +253,8 @@ export function Steps({ steps, busy }: { steps: ChatStep[]; busy: boolean }) {
       {steps.map((s) =>
         s.role === 'user' ? (
           <div key={s.id} className="ml-auto max-w-[80%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-krypt-purple/25 px-4 py-2.5 text-sm text-white">
-            {s.text}
+            {splitAttached(s.text).said}
+            <SentFiles names={splitAttached(s.text).names} />
           </div>
         ) : s.role === 'assistant' ? (
           <div key={s.id} className="max-w-[90%] text-sm text-white/90">
@@ -309,11 +312,16 @@ export default function Kip() {
   const awake = !!ap?.on;
   const onRun = !!ap?.running;
 
+  const files = useKipFiles();
+  const reading = files.some((f) => f.state === 'reading');
+  const haveFiles = files.some((f) => f.state === 'ready');
+  const drop = useFileDrop();
   const send = (t: string): void => {
     const say = t.trim();
-    if (!say || busy || engine === 'none') return;
+    if ((!say && !haveFiles) || busy || engine === 'none') return;
+    if (reading) return toast('warn', 'Wait a moment: Kip is still reading your files.');
     setText('');
-    void window.marketo.kip.send(say);
+    void window.marketo.kip.send(withFiles(say));
   };
   const stop = (): void => void window.marketo.kip.stop();
   const fresh = (): void => void window.marketo.kip.reset();
@@ -384,7 +392,8 @@ export default function Kip() {
             <div className="text-xs font-semibold text-white">What he can do</div>
             <p>Show how your reels and accounts are doing, and what to change.</p>
             <p>Make, change and queue reels; leave ideas for you to pick from.</p>
-            <p>Make new styles from a description; change the style mix, variety, voices and your rules.</p>
+            <p>Make new styles from a description, or from videos and documents you drop in the chat (hooks, scripts, a video you like).</p>
+            <p>Change the style mix, variety, voices and your rules.</p>
             <p>He asks before anything that posts, deletes or spends voice credits.</p>
             <p>Answers your questions about Marketo: setup, limits, why a run did not post.</p>
             <p className="pt-1">
@@ -417,7 +426,12 @@ export default function Kip() {
           )}
         </div>
 
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" {...(engine === 'none' ? {} : drop.bind)}>
+          {drop.over && (
+            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl border-2 border-dashed border-krypt-purple bg-krypt-purple/15 text-sm font-semibold text-white">
+              Drop videos, documents or pictures for Kip
+            </div>
+          )}
           <div className="min-h-0 flex-1 overflow-auto rounded-2xl border border-white/10 bg-krypt-panel/60 p-4">
             {engine === 'none' ? (
               kip ? (
@@ -435,11 +449,13 @@ export default function Kip() {
               <Steps steps={steps} busy={busy} />
             )}
           </div>
+          <AttachChips className="mx-auto mt-3 w-full max-w-3xl" />
           <div className="mx-auto mt-3 flex w-full max-w-3xl items-end gap-2">
+            <AttachButton disabled={engine === 'none'} />
             <AutoTextarea
               className="input min-h-[46px] flex-1 resize-none"
               maxRows={16}
-              placeholder={engine === 'none' ? 'Kip is not ready yet' : 'Message Kip…'}
+              placeholder={engine === 'none' ? 'Kip is not ready yet' : 'Message Kip… (drop videos or documents here too)'}
               value={text}
               disabled={engine === 'none'}
               onChange={(e) => setText(e.target.value)}
@@ -455,7 +471,7 @@ export default function Kip() {
                 <Square className="h-4 w-4" /> Stop
               </GhostButton>
             ) : (
-              <PrimaryButton onClick={() => send(text)} disabled={engine === 'none' || !text.trim()}>
+              <PrimaryButton onClick={() => send(text)} disabled={engine === 'none' || reading || (!text.trim() && !haveFiles)}>
                 <Send className="h-4 w-4" /> Send
               </PrimaryButton>
             )}

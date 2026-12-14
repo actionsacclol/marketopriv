@@ -75,6 +75,8 @@ export interface Reel {
   postedBy?: string;
   /** Made as a follow-up of a reel that did 2x+ its account's usual (shared/learn.ts: create_reel follow_up_of). */
   followUpOf?: string;
+  /** The Reddit post its story was retold from (t3_... id; create_reel from_reddit), so it is never used twice. */
+  fromReddit?: string;
   /** A fresh cut of a reel that did well (shared/grow.ts: RECUT), for this account or another. */
   recutOf?: string;
   /** Made to copy an outlier's hook, length and format (Outlier id). */
@@ -210,10 +212,12 @@ export interface NetworkCounts {
 export interface NetworkLog {
   /** Local day (YYYY-MM-DD) → platform → counts. */
   days: Record<string, Partial<Record<Site, NetworkCounts>>>;
-  /** Creators met on #kryptcc (key "site|handle"). */
-  met: Record<string, { site: Site; handle: string; first: string; last: string; n: number }>;
-  /** How big #kryptcc read on its page (posts and views, when shown). */
-  reads: Array<{ at: string; site: Site; posts?: number; views?: number }>;
+  /** Creators met on the network tags (key "site|handle"), with when each was last liked, commented on, followed. */
+  met: Record<string, { site: Site; handle: string; first: string; last: string; n: number; like?: string; comment?: string; follow?: string }>;
+  /** How big a network tag read on its page (posts and views, when shown); tag left out = #kryptcc. */
+  reads: Array<{ at: string; site: Site; tag?: string; posts?: number; views?: number }>;
+  /** Tag health (shared/kryptTag.ts): key "site|#tag". */
+  tags?: Record<string, { state: 'restricted' | 'empty' | 'ok'; at: string; note?: string }>;
 }
 
 export interface AccountSnapshot {
@@ -340,6 +344,8 @@ export interface RefVideo {
   source?: string;
   /** What the frames show, in words: hook, captions, transitions. Written by the user or by an AI that looked at them. */
   notes?: string;
+  /** What is said in it, from the on-device speech-to-text ("m:ss text" a line). Missing = not transcribed or no speech. */
+  transcript?: string;
   profile: RefProfile;
   /** Pictures of it (JPEG paths): poster, the opening seconds, and one frame per shot. */
   sheets: { poster: string; hook: string; shots: string };
@@ -351,6 +357,7 @@ export interface RefVideoInput {
   path: string;
   name?: string;
   notes?: string;
+  transcript?: string;
   profile: RefProfile;
   poster: Uint8Array;
   hook: Uint8Array;
@@ -672,6 +679,10 @@ export interface ElevenTtsRequest {
   /** The lines around it, so the delivery flows (not spoken, not billed). */
   prev?: string;
   next?: string;
+  /** The reel it is for: every line of one reel is read by the same model (never Flash halfway through). */
+  reel?: string;
+  /** Never drop to Flash for the day's share (the town style: long, and the user's best; only the month's cap holds). */
+  full?: boolean;
 }
 export interface ElevenTtsResult {
   audio: Uint8Array;
@@ -683,7 +694,7 @@ export interface ElevenTtsResult {
 
 export type Site = 'instagram' | 'youtube' | 'x' | 'tiktok' | 'facebook' | 'threads' | 'pinterest' | 'discord';
 /** Where the browser tools can open a tab: the platforms, plus contentrewards.com for campaign submissions. */
-export type BrowserSite = Site | 'rewards';
+export type BrowserSite = Site | 'rewards' | 'reddit';
 /** The networks run with their own warm-up next to Instagram. */
 export type Network = 'x' | 'tiktok' | 'facebook' | 'threads' | 'pinterest' | 'discord';
 /** The platforms whose reel links live in Reel.links. */
@@ -814,6 +825,8 @@ export interface Settings {
   proxy?: ProxySettings;
   /** How many town stories this install has started (shared/townSeed.ts deals the next story seed from it). */
   townDealt?: number;
+  /** Which story community reddit_read reads next when none is named. */
+  redditTurn?: number;
   /** How many mindsets reels were started: the next one gets the next dealt scenario. */
   mindDealt?: number;
   /** Each account's signature hero for town stories (Create > Town studio), by handle. */
@@ -1165,6 +1178,8 @@ export interface Db {
   references: Reference[];
   /** Uploaded videos to copy the editing style of. */
   refVideos: RefVideo[];
+  /** Documents and pictures the user gave the hub (Kip chat, the style maker). */
+  docs?: HubDoc[];
   learnings: Learning[];
   /** What the user told the AI about their taste (Training page). Missing = nothing yet. */
   training?: Training;
@@ -1397,11 +1412,42 @@ export interface CustomStyle {
   rules: string;
   /** The built-in style it builds on (its format and preview are used). */
   base: string;
+  /** Reference videos it is made like (ids), from the style maker or Kip. */
+  refs?: string[];
+  /** The user's documents for it (ids): hook lists, scripts, a brand guide. */
+  docs?: string[];
+  /** Opening lines to start from, pulled from the user's files or written by them. */
+  hooks?: string[];
   createdAt: string;
   updatedAt: string;
 }
 
-export type StyleInput = { id?: string; name: string; label?: string; about?: string; rules: string; base?: string };
+export type StyleInput = { id?: string; name: string; label?: string; about?: string; rules: string; base?: string; refs?: string[]; docs?: string[]; hooks?: string[] };
+
+/** A file the user gave the hub (Kip chat, the style maker, add_document): its text is kept for any AI to read. */
+export interface HubDoc {
+  id: string;
+  name: string;
+  kind: 'pdf' | 'word' | 'text' | 'subtitles' | 'sheet' | 'web' | 'image';
+  /** The hub's own copy. */
+  file: string;
+  /** The text read out of it, in a file next to the copy (missing for a picture): kept out of the data file, which is saved often. */
+  textFile?: string;
+  /** Its first lines, for lists. */
+  preview?: string;
+  words: number;
+  /** Where it came from (the original path). */
+  source?: string;
+  notes?: string;
+  addedAt: string;
+}
+
+/** What the window hands main to store a document: a PDF's text is read in the window (pdf.js), the rest in main. */
+export interface DocInput {
+  path: string;
+  name?: string;
+  text?: string;
+}
 
 /** One set of instructions waiting in the reel queue (Create > Next run). */
 export interface QueuedRun {
@@ -1743,6 +1789,8 @@ export interface MarketoApi {
     /** More > Guide for your AI: write llms.txt, then open it ('open') or show it in its folder ('folder'). */
     llmsTxt(action: 'open' | 'folder' | 'path'): Promise<ActionResult<{ file: string; bytes: number }>>;
     pickFile(kind: 'video' | 'audio' | 'image' | 'model'): Promise<string | null>;
+    /** Several files at once: videos, documents and pictures (Kip chat, the style maker). */
+    pickFiles(kind: 'any' | 'doc'): Promise<string[]>;
     pickDirectory(): Promise<string | null>;
     copyText(text: string): Promise<void>;
     mediaUrl(p: string): string;
@@ -1852,6 +1900,14 @@ export interface MarketoApi {
     /** Store an analysed reference video (the hub keeps its own copy of the file). */
     add(input: RefVideoInput): Promise<ActionResult<RefVideo>>;
     update(id: string, patch: { name?: string; notes?: string }): Promise<ActionResult<RefVideo>>;
+    delete(id: string): Promise<ActionResult>;
+  };
+  /** Documents and pictures the user gave the hub. */
+  docs: {
+    /** A PDF's bytes, for pdf.js in the window (PDF files only). */
+    read(path: string): Promise<ActionResult<Uint8Array>>;
+    add(input: DocInput): Promise<ActionResult<HubDoc>>;
+    update(id: string, patch: { name?: string; notes?: string }): Promise<ActionResult<HubDoc>>;
     delete(id: string): Promise<ActionResult>;
   };
   /** Setup > Performance: one set of settings for the whole PC (every profile window follows it). */

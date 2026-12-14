@@ -289,7 +289,7 @@ function accept(sock: net.Socket, d: Deps): Live {
   const setTab = (t: { open?: unknown; url?: unknown; site?: unknown } | undefined): void => {
     const url = typeof t?.url === 'string' ? t.url : '';
     // The Content Rewards tab has no status of its own on the Accounts page.
-    if (t?.site === 'rewards') return;
+    if (t?.site === 'rewards' || t?.site === 'reddit') return;
     if (t?.site === 'youtube') {
       conn.ytTabOpen = !!t.open;
       conn.ytTabUrl = url;
@@ -348,7 +348,7 @@ function accept(sock: net.Socket, d: Deps): Live {
           conn.key = typeof m.key === 'string' && /^[a-f0-9]{32}$/.test(m.key) ? m.key : undefined;
           // A profile that just got the extension: read Chrome's list again.
           source().list(true);
-          if (Array.isArray(m.sites)) conn.sites = m.sites.filter((x): x is BrowserSite => x === 'rewards' || ALL_SITES.includes(x as Site));
+          if (Array.isArray(m.sites)) conn.sites = m.sites.filter((x): x is BrowserSite => x === 'rewards' || x === 'reddit' || ALL_SITES.includes(x as Site));
           setState(m);
           setTab(m.tab as { open?: unknown; url?: unknown });
           if (m.tabs && typeof m.tabs === 'object') {
@@ -372,7 +372,7 @@ function accept(sock: net.Socket, d: Deps): Live {
           conn.stopped = !!m.on;
           break;
         case 'blocked':
-          d.onEvent(conn, { type: 'blocked', url: String(m.url ?? ''), site: m.site === 'rewards' ? 'rewards' : ALL_SITES.includes(m.site as Site) ? (m.site as Site) : 'instagram' });
+          d.onEvent(conn, { type: 'blocked', url: String(m.url ?? ''), site: m.site === 'rewards' || m.site === 'reddit' ? m.site : ALL_SITES.includes(m.site as Site) ? (m.site as Site) : 'instagram' });
           return;
         default:
           return;

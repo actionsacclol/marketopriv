@@ -148,6 +148,18 @@ export function cleanTune(t: Partial<VoiceTune> | undefined): VoiceTune {
   };
 }
 
+const ADAM = 'el:pNInz6obpgDQGcFmaJgB';
+/**
+ * Styles with a narrator of their own: the hub starts every new reel in them on it when ElevenLabs is connected (a voice
+ * the caller passes still wins). town: the slightly high, sped-up narrator of story Shorts (Adam lifted). flat (2.5D):
+ * Adam as he is, at ElevenLabs' top speed because he reads slowly (the user, 2026-12-13: "jarnathan is not it",
+ * "use adam for it"; the town voice "should stay as is").
+ */
+export const STYLE_VOICES: Record<string, { voice: string; voice_rise: number; voice_speed: number }> = {
+  town: { voice: ADAM, voice_rise: 4.5, voice_speed: 1.4 },
+  flat: { voice: ADAM, voice_rise: 0, voice_speed: 1.2 },
+};
+
 /** How far an ElevenLabs voice can be lifted (semitones). */
 export const ELEVEN_RISE = { min: 0, max: 6, step: 0.5 } as const;
 

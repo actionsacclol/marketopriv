@@ -3,6 +3,7 @@ import { SAMPLE_FPS, VideoMeter, measureAudio, sampleSize } from '@shared/refAna
 import type { RefProfile, RefVideo, RefVideoInput } from '@shared/types';
 import { mediaUrl } from './media';
 import { useApp } from '../state/store';
+import { transcribeFile } from './transcribe';
 
 // Reference videos: decode the upload on this computer, measure it
 // (shared/refAnalysis.ts) and make the pictures an AI looks at: the opening
@@ -153,16 +154,48 @@ function clamp(x: number, lo: number, hi: number): number {
 }
 
 /** Analyse a video and store it as a reference. One at a time; the UI and the AI tool share this. */
-export async function addReferenceVideo(path: string, opts: { name?: string; notes?: string } = {}, onProgress?: (ratio: number, phase: string) => void): Promise<RefVideo> {
+/** What is said in a video, "m:ss words" a line ('' = no speech). A failure is not the upload's failure: the video is still kept. */
+async function transcriptOf(path: string, onProgress: (ratio: number, phase: string) => void): Promise<string> {
+  try {
+    const t = await transcribeFile(path, { onProgress: (f, m) => onProgress(f, m) });
+    const clock = (s: number): string => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+    return t.segments
+      .map((s) => ({ at: s.start, text: s.text.trim() }))
+      .filter((s) => s.text)
+      .map((s) => `${clock(s.at)} ${s.text}`)
+      .join('\n');
+  } catch (e) {
+    console.warn('reference video: no transcript', e);
+    return '';
+  }
+}
+
+/**
+ * transcribe: also write down what is said in it (on-device speech-to-text). true = always when it has sound (Kip's
+ * chat and the style maker, where the words are the point: the model is downloaded on first use); 'if-ready' = only
+ * when the model is already on this computer (the Research page).
+ */
+export async function addReferenceVideo(path: string, opts: { name?: string; notes?: string; transcribe?: boolean | 'if-ready' } = {}, onProgress?: (ratio: number, phase: string) => void): Promise<RefVideo> {
   if (useApp.getState().refJob) throw new Error('Another reference video is being read. Wait for it to finish.');
   const label = opts.name?.trim() || path.replace(/^.*[\\/]/, '');
   useApp.setState({ refJob: { name: label, ratio: 0, phase: 'opening' } });
   try {
+    const want = opts.transcribe ?? 'if-ready';
+    const listen = want === true || (want === 'if-ready' && (await window.marketo.whisper.status()).installed);
+    // Measuring is the whole bar without a transcript, the first 60% with one.
+    const part = listen ? 0.6 : 1;
     const a = await analyzeReference(path, (ratio, phase) => {
-      useApp.setState({ refJob: { name: label, ratio, phase } });
-      onProgress?.(ratio, phase);
+      useApp.setState({ refJob: { name: label, ratio: ratio * part, phase } });
+      onProgress?.(ratio * part, phase);
     });
-    const input: RefVideoInput = { path, name: opts.name, notes: opts.notes, ...a };
+    const transcript = listen && a.profile.audio.present
+      ? await transcriptOf(path, (ratio, phase) => {
+          const r = part + (1 - part) * Math.max(0, Math.min(1, ratio));
+          useApp.setState({ refJob: { name: label, ratio: r, phase } });
+          onProgress?.(r, phase);
+        })
+      : '';
+    const input: RefVideoInput = { path, name: opts.name, notes: opts.notes, transcript: transcript || undefined, ...a };
     const r = await window.marketo.refs.add(input);
     if (!r.ok || !r.data) throw new Error(r.message ?? 'Could not save the reference video.');
     return r.data;

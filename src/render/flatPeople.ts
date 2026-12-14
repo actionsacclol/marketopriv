@@ -97,6 +97,14 @@ interface Outfit {
   bow: boolean;
   badge: boolean;
   medal: boolean;
+  /** A vest over the shirt (the sleeves stay the shirt's). */
+  vest: string | null;
+  /** A white name tag on the chest. */
+  tag: boolean;
+  /** A bright band across the chest (a paramedic). */
+  stripe: string | null;
+  /** A black bow tie. */
+  tie: boolean;
 }
 
 function outfitOf(look: TownLook): Outfit {
@@ -121,6 +129,10 @@ function outfitOf(look: TownLook): Outfit {
     bow: has('bow'),
     badge: has('badge'),
     medal: has('medal'),
+    vest: null,
+    tag: has('nametag'),
+    stripe: null,
+    tie: false,
   };
   if (has('army')) Object.assign(o, { shirt: '#5E6B3A', pants: '#4F5A31', belt: '#3B2E1E', buttons: '#2E3420', hat: 'army', hatColor: '#56633A' });
   if (has('officer')) Object.assign(o, { shirt: '#59603F', pants: '#3E4430', belt: '#3B2A1A', buttons: '#D9B54A', collar: '#3E4430', hat: 'peaked', hatColor: '#4C5236', medal: true });
@@ -131,6 +143,14 @@ function outfitOf(look: TownLook): Outfit {
   if (has('chef')) Object.assign(o, { shirt: '#F4F4F6', pants: '#2A2B33', buttons: '#9AA1AB', hat: 'chef', hatColor: '#FFFFFF', apron: true });
   if (has('worker')) Object.assign(o, { shirt: '#3D6FB6', pants: '#2C3E66', hat: 'hardhat', hatColor: '#F5B70F' });
   if (has('suit')) Object.assign(o, { coat: '#2B2E38', shirt: '#F4F4F6', collar: '#F4F4F6' });
+  // Work clothes for everyday stories (2026-12-13).
+  if (has('cashier')) Object.assign(o, { shirt: '#E8EBF0', vest: '#2F6FD0', tag: true });
+  if (has('waiter')) Object.assign(o, { shirt: '#F7F7F8', vest: '#1E1F24', pants: '#1E1F24', tie: true });
+  if (has('scrubs')) Object.assign(o, { shirt: '#3E9C95', pants: '#3E9C95', tag: true });
+  if (has('police')) Object.assign(o, { shirt: '#1F2E4F', pants: '#1B2335', belt: '#111215', badge: true, hat: 'peaked', hatColor: '#1A2440' });
+  if (has('security')) Object.assign(o, { shirt: '#1D1E22', pants: '#24262C', belt: '#111215', badge: true });
+  if (has('paramedic')) Object.assign(o, { shirt: '#1F3E66', pants: '#1F3E66', belt: '#111215', stripe: '#E8E36A' });
+  if (has('gown')) Object.assign(o, { shirt: '#BFD8EA', pants: '#BFD8EA', collar: '#A9C7DD' });
   if (has('helmet')) Object.assign(o, { hat: 'helmet', hatColor: '#D8452E' });
   if (has('nightcap')) o.hat = 'nightcap';
   if (has('hood')) o.hat = 'hood';
@@ -175,6 +195,8 @@ export interface FlatFace {
   eyes: Eyes;
   mouth: Mouth;
   extra: FaceExtra;
+  /** On a phone call: the right hand holds a phone to the ear (painted here, the arm bent up to it). */
+  call?: boolean;
 }
 
 /**
@@ -317,7 +339,7 @@ export function paintFlat(card: FlatCard, av: Avatar, look: TownLook, face: Flat
       ctx.arcTo(x1, y1, (x1 + x2) / 2, (y1 + y2) / 2, r);
     }
     ctx.closePath();
-    ctx.fillStyle = o.coat ?? o.shirt;
+    ctx.fillStyle = o.coat ?? o.vest ?? o.shirt;
     ctx.fill();
     ctx.save();
     ctx.clip();
@@ -331,8 +353,8 @@ export function paintFlat(card: FlatCard, av: Avatar, look: TownLook, face: Flat
     ctx.fill();
     const mid = (a: number, b2: number, f: number): [number, number] => [n[0] + (p[0] - n[0]) * f + nx * a * wt, n[1] + (p[1] - n[1]) * f + ny * a * wt + b2];
     if (!back) {
-      // A coat open over the shirt.
-      if (o.coat) {
+      // A coat (or a vest) open over the shirt.
+      if (o.coat || o.vest) {
         ctx.fillStyle = o.shirt;
         ctx.beginPath();
         const [a1, a2] = [mid(-0.22, 0, 0), mid(0.22, 0, 0)];
@@ -393,6 +415,40 @@ export function paintFlat(card: FlatCard, av: Avatar, look: TownLook, face: Flat
         ctx.moveTo(a[0], a[1]);
         ctx.lineTo(b2[0], b2[1]);
         ctx.stroke();
+      }
+      if (o.stripe) {
+        ctx.fillStyle = o.stripe;
+        const a = mid(-1.3, 0, 0.46);
+        const b2 = mid(1.3, 0, 0.46);
+        const c = mid(1.3, 0, 0.56);
+        const d = mid(-1.3, 0, 0.56);
+        ctx.beginPath();
+        ctx.moveTo(a[0], a[1]);
+        ctx.lineTo(b2[0], b2[1]);
+        ctx.lineTo(c[0], c[1]);
+        ctx.lineTo(d[0], d[1]);
+        ctx.fill();
+      }
+      if (o.tag) {
+        const c = mid(0.42, 0, 0.3);
+        ctx.fillStyle = '#FBFAF5';
+        ctx.fillRect(c[0] - 0.075 * s, c[1] - 0.035 * s, 0.15 * s, 0.07 * s);
+        ctx.lineWidth = LW * 0.5;
+        ctx.strokeStyle = INK;
+        ctx.strokeRect(c[0] - 0.075 * s, c[1] - 0.035 * s, 0.15 * s, 0.07 * s);
+        ctx.fillStyle = '#2F6FD0';
+        ctx.fillRect(c[0] - 0.075 * s, c[1] - 0.035 * s, 0.15 * s, 0.022 * s);
+      }
+      if (o.tie) {
+        const c = mid(0, 0, 0.04);
+        ctx.fillStyle = '#141416';
+        for (const sx of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(c[0], c[1]);
+          ctx.lineTo(c[0] + sx * 0.08 * s, c[1] - 0.04 * s);
+          ctx.lineTo(c[0] + sx * 0.08 * s, c[1] + 0.04 * s);
+          ctx.fill();
+        }
       }
       if (o.medal || o.badge) {
         const b2 = mid(-0.42, 0, 0.26);
@@ -527,11 +583,39 @@ export function paintFlat(card: FlatCard, av: Avatar, look: TownLook, face: Flat
   };
 
   for (const i of legs) drawLeg(i);
-  drawArm(arms[0], true);
+  const onCall = !!face.call && !back;
+  if (!(onCall && arms[0] === 1)) drawArm(arms[0], true);
   // From behind, the near arm is also behind the body only when it points away.
   drawBody();
-  drawArm(arms[1], false);
+  if (!(onCall && arms[1] === 1)) drawArm(arms[1], false);
   drawHead();
+  // On a call (2026-12-13): the elbow out at the shoulder, the forearm up, the phone against the side of the head.
+  if (onCall) {
+    const sh = P(J.sh[1]);
+    const side = Math.sign(sh[0] - headAt.x) || -1;
+    const ear: [number, number] = [headAt.x + side * headAt.r * 0.92, headAt.y + headAt.r * 0.12];
+    const el: [number, number] = [sh[0] + side * 0.24 * s, sh[1] + 0.04 * s];
+    const hand: [number, number] = [ear[0] + side * 0.05 * s, ear[1] + 0.16 * s];
+    stroke([sh, el, hand], sleeve, 0.15 * s);
+    ctx.save();
+    ctx.translate(ear[0], ear[1]);
+    ctx.rotate(side * 0.18);
+    ctx.beginPath();
+    ctx.roundRect(-0.065 * s, -0.17 * s, 0.13 * s, 0.32 * s, 0.035 * s);
+    ctx.fillStyle = '#1B1C22';
+    ctx.fill();
+    ctx.lineWidth = LW;
+    ctx.strokeStyle = INK;
+    ctx.stroke();
+    ctx.restore();
+    ctx.beginPath();
+    ctx.arc(hand[0], hand[1], 0.075 * s, 0, Math.PI * 2);
+    ctx.fillStyle = l.skin;
+    ctx.fill();
+    ctx.lineWidth = LW;
+    ctx.strokeStyle = INK;
+    ctx.stroke();
+  }
   if (light && light.power > 0) shadeCard(card, right, light, headAt, LW);
   card.tex.needsUpdate = true;
 }

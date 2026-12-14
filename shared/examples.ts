@@ -21,6 +21,8 @@ export interface Example {
   fields: Fields;
   /** A screen recording in resources/examples used only to make the example video ("Make one like this" records the user's own). */
   video?: string;
+  /** Second the poster picture is taken at (default 1.6). */
+  poster?: number;
 }
 
 const STORY_COMMON: Fields = { voiceover: true, sfx: true, loop: false, cta_seconds: 2.2, logo: '', card_by: 'by Krypt' };
@@ -559,6 +561,16 @@ export const EXAMPLES: Example[] = [
     tags: ['2.5D', 'history', 'facts'],
     preset: 'flat',
     fields: { ...(formatById('flat-story')?.fields ?? {}), voiceover: false },
+  },
+  {
+    id: 'reddit2d-story',
+    name: 'Animated Reddit story',
+    about: 'An AITA post acted out in the 2.5D look: the post card over the first scene, a couple with a crying baby at the movies, speech bubbles for what was said, the twist, and the question to the viewer.',
+    tags: ['2.5D', 'reddit', 'story'],
+    preset: 'flat',
+    fields: { ...(formatById('reddit-2d')?.fields ?? {}), voiceover: false },
+    // The post card is on screen only in the first second: the poster shows it.
+    poster: 0.5,
   },
   {
     id: 'hose-story',

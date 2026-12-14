@@ -11,7 +11,7 @@ import { LECTURE_FLAG, LECTURE_HELP } from './lecture';
 import { SPACE_FLAG, SPACE_HELP } from './space';
 import { CUT_FLAG, CUT_HELP } from './cutaway';
 import { PS2_CAST_NAMES, PS2_FLAG, PS2_HELP, PS2_SETS } from './ps2';
-import { FLAT_CAST_HELP, TOWN_CAST_HELP, TOWN_FLAG, TOWN_HELP, TOWN_MOODS, TOWN_PLACES, TOWN_THINGS } from './town';
+import { FLAT_ANIMALS_HELP, FLAT_CAST_HELP, TWIST_PAUSE, TOWN_CAST_HELP, TOWN_FLAG, TOWN_HELP, TOWN_MOODS, TOWN_PLACES, TOWN_THINGS } from './town';
 import { MADE_HELP } from './townWorld';
 import { SCENE_CAST_HELP, SCENE_FLAG, SCENE_GRADES, SCENE_HELP, SCENE_LIGHTS, SCENE_SETS } from './scene';
 import { INK_CAST_NAMES, INK_FLAG, INK_HELP, INK_PALETTES, INK_SETS } from './ink';
@@ -532,6 +532,7 @@ export const PRESETS: PresetMeta[] = [
       { key: 'world', label: 'World', type: 'lines', default: '', help: MADE_HELP },
       { key: 'set', label: 'Starts at', type: 'select', default: 'street', options: [...TOWN_PLACES], help: 'Where the first row is; a row with set=... moves the story there.' },
       { key: 'time', label: 'Light', type: 'select', default: 'day', options: [...TOWN_MOODS], help: 'The light the story starts in; a row with day, sunset, night or rain in its flags changes it from there on. Most of a story is a bright sunny day: night and rain are for the turn.' },
+      { key: 'town_length', label: 'Length', type: 'select', default: 'full', options: ['full', 'short'], help: 'full = the usual 2-2.7 minute story; short = the 90-second cut (320-400 words, the same spine with fewer pictures and tries), for the town length test.' },
       { key: 'thing', label: 'Creature', type: 'select', default: 'none', options: [...TOWN_THINGS], help: 'The thing the town lives with, for rows that name "it": shade = very tall, black and ragged, two white eyes that glow (one bigger than the other), cracks of light across its face, and a mouth that opens on a white glare behind black teeth; pale = bone white and starved (ribs, a long neck, fingers to its knees), two black holes for eyes that weep black down its face, a thin mouth that drops open far too low on needle teeth; grin = hunched and grey with spines down its back, tiny red eyes far apart, and a head that is mostly a grin of far too many long teeth, never shut; giant = as tall as four houses, bark and moss, antlers, burning amber eyes, embers in its cracks, stone teeth, seen over the roofs (outdoors only). None of them is built from the blocks the people are. When the story describes it, describe THIS one (never eyes or a mouth it does not have).' },
       { key: 'highlight', label: 'Highlight colour', type: 'select', default: 'yellow', options: ['yellow', 'green', 'orange', 'red', 'cyan', 'white', 'accent'], help: 'A *starred* word in the captions, the big word, and what floats over heads.' },
       { key: 'captions', label: 'Captions', type: 'select', default: 'one', options: ['one', 'words', 'line', 'off'], help: 'one = one lower-case white word at a time (what this format is known by); words = 1-3 words popping in, the spoken one coloured; line = the whole sentence; off = none.' },
@@ -564,8 +565,9 @@ export const PRESETS: PresetMeta[] = [
           '1 | Sand pours onto the rail, right under the wheel. | driver:cheer:happy | GRIP | | | day',
           '1 | And thousands of tonnes start moving again. | driver:wave:grin, crowd:cheer | | | | crowd=12 shot=wide flash',
         ].join('\n'),
-        help: TOWN_HELP + FX_HELP,
+        help: TOWN_HELP + FLAT_ANIMALS_HELP + FX_HELP + ' A row flagged card shows a Reddit post card over the scene (the Reddit field fills its header); that row\'s sentence is the post title, read out, so it carries no captions.',
       },
+      { key: 'reddit', label: 'Reddit card', type: 'text', default: '', help: 'For a Reddit story (rows flagged card): r/<community> · u/<made-up name> · <votes>;<comments>, e.g. "r/AmItheAsshole · u/quietbaker · 9.5K;1.2K". Empty = no card.' },
       { key: 'cast', label: 'Cast', type: 'lines', default: ['driver | skin=light;hair=short:#3A2A1E;item=conductor+mustache'].join('\n'), help: FLAT_CAST_HELP },
       { key: 'set', label: 'Starts at', type: 'select', default: 'rail', options: [...TOWN_PLACES], help: 'Where the first row is; a row with set=... moves the story there.' },
       { key: 'world', label: 'World', type: 'lines', default: '', help: MADE_HELP },
@@ -1350,6 +1352,13 @@ function beatFlags(raw: string): { theme: '' | 'light' | 'dark'; wipe: boolean; 
     if (tok === 'light' || tok === 'dark') out.theme = tok;
     else if (tok === 'wipe') out.wipe = true;
     else if (tok.startsWith('pause=')) out.pause = Math.min(3, Math.max(0, Number(tok.slice(6)) || 0));
+    // The town's twist row: a beat of silence before the line, and a hit as it lands (shared/sfx.ts).
+    else if (tok === 'twist') {
+      out.tags.push(tok);
+      out.pause = Math.max(out.pause, TWIST_PAUSE);
+    }
+    // 2.5D Reddit stories: the post card over this row (its sentence is the post title).
+    else if (tok === 'card') out.tags.push(tok);
     else if (tok.startsWith('speed=')) {
       const s = Number(tok.slice(6));
       if (Number.isFinite(s) && s > 0) out.speed = Math.min(1.5, Math.max(0.7, s));

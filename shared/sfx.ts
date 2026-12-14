@@ -11,7 +11,7 @@ import { isMorphState } from './morph';
 import { isCutItem } from './cutaway';
 import { DIO_PIECE_GROUPS, dioRiseTime, dioThings } from './diorama';
 import { STICK_KNOCKS, STICK_LIGHTNING_AT } from './stickman';
-import { isTownMood, isTownPlace, townAmbience, townProps, townWho } from './town';
+import { BARK_EVERY, DOOR_KNOCKS, DOOR_OPEN_AT, DOOR_SLAM_AT, THROW_BREAKS, THROW_FLIGHT, THROW_FOOD, THROW_RELEASE, THROW_SPLASH, TWIST_PAUSE, isTownMood, isTownPlace, townAmbience, townProps, townWho } from './town';
 import { isSceneLight, SCENE_MOVES, sceneWho } from './scene';
 import { mindActs, mindLanes, mindStates } from './mind';
 // The beat-flag sounds (FX_SOUNDS in presets.ts; kept here too so the two files don't import each other).
@@ -758,6 +758,23 @@ function townSfx(beats: StoryBeat[], f?: Record<string, unknown>): SfxEvent[] {
     wasMove = move;
     if (who.crowd && ['cheer', 'dance', 'laugh', 'thumbsup'].includes(who.crowd.move)) at(0.1, 'applause', 0.28);
     if (who.it && !hadIt) at(0, 'boom', 0.5);
+    // The twist (flag twist): everything drops out for a beat (a low thump into the silence), then a music hit as the
+    // line lands (the user, 2026-12-13).
+    if (b.tags.includes('twist')) {
+      at(0, 'bass', 0.55);
+      at(Math.max(TWIST_PAUSE, b.voStart) - 0.04, 'stinger', 0.5);
+    }
+    // What happens in the picture (do=) is heard too.
+    for (const t of b.tags) {
+      const d = t.startsWith('do=') ? t.slice(3).split(':')[0] : '';
+      if (d === 'split') {
+        at(0.05, 'stone', 0.6);
+        at(0.1, 'boom', 0.45);
+      } else if (d === 'burn') at(0.1, 'fire', 0.5);
+      else if (d === 'smoke') at(0.1, 'whoosh', 0.35);
+      else if (d === 'wave' || d === 'drain') at(0.1, 'splash', 0.45);
+      else if (d === 'arrive') at(0.3, 'horn', 0.3);
+    }
     // The scream: a hit and a long shake of the air.
     if (who.it === 'scream' && wasIt !== 'scream') {
       at(0, 'impact', 0.85);
@@ -766,11 +783,42 @@ function townSfx(beats: StoryBeat[], f?: Record<string, unknown>): SfxEvent[] {
     }
     wasIt = who.it ?? '';
     hadIt = !!who.it;
-    const props = new Set<string>(townProps(b.b).map((p) => p.kind));
+    const list = townProps(b.b);
+    const props = new Set<string>(list.map((p) => p.kind));
+    // The door does what the row says (2026-12-13): it creaks open, swings shut, slams, is knocked on three times.
+    const dv = (list.find((p) => p.kind === 'door')?.value ?? '').trim().toLowerCase();
+    if (dv === 'open') at(DOOR_OPEN_AT, 'creak', 0.45);
+    else if (dv === 'close') at(DOOR_OPEN_AT + 0.5, 'door', 0.5);
+    else if (dv === 'slam') {
+      at(DOOR_SLAM_AT, 'door', 0.75);
+      at(DOOR_SLAM_AT + 0.01, 'thud', 0.55);
+    } else if (dv === 'knock') for (const k of DOOR_KNOCKS) at(k, 'knock', 0.6);
+    // A barking dog barks on the beat its mouth snaps open (a few times a row at most).
+    const barker = list.find((p) => (p.kind === 'dog' || p.kind === 'fox') && /\bbark\b/i.test(p.value));
+    if (barker) {
+      let barks = 0;
+      for (let k = Math.ceil(b.start / BARK_EVERY); k * BARK_EVERY < b.start + b.dur && barks < 5; k++, barks++) at(k * BARK_EVERY - b.start + 0.03, 'dog', 0.32);
+    }
+    // A call connecting: a soft blip on its first row.
+    if (props.has('call') && !hadProps.has('call')) at(0.05, 'blip', 0.25);
+    // A throw: the swish as it leaves the hand, then what it hits the floor with.
+    for (const r of who.roles) {
+      if (r.move !== 'throw' || !r.held) continue;
+      const h = r.held as string;
+      const land = THROW_RELEASE + THROW_FLIGHT;
+      at(THROW_RELEASE - 0.06, 'swish', 0.45);
+      if ((THROW_BREAKS as readonly string[]).includes(h)) at(land, 'glass', 0.65);
+      if ((THROW_SPLASH as readonly string[]).includes(h)) at(land + 0.02, 'splash', 0.35);
+      else if ((THROW_FOOD as readonly string[]).includes(h)) at(land, 'squish', 0.45);
+      else if (h === 'cash') at(land, 'paper', 0.45);
+      else if (h === 'coin') at(land, 'coin', 0.5);
+      else if (!(THROW_BREAKS as readonly string[]).includes(h)) at(land, 'thud', 0.5);
+      break;
+    }
     let n = 0;
     for (const p of props) {
       const hit = TOWN_PROP[p];
-      if (!hit || (hadProps.has(p) && !moved) || n >= 2) continue;
+      if (!hit || (hadProps.has(p) && !moved) || n >= 2 || (p === 'door' && dv)) continue;
       at(0.18 + n * 0.22, hit[0], hit[1]);
       n++;
     }

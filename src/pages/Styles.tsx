@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, Check, Copy, Film, Pencil, Plus, Trash2, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, Check, Copy, FileText, Film, Pencil, Plus, Trash2, Volume2, VolumeX } from 'lucide-react';
 import type { CustomStyle, IgAccount } from '@shared/types';
 import { ClipSources } from '../components/ClipSourcesEditor';
 import { NoAiClips } from '../components/NoAiClips';
 import { MemeStyleSettings } from '../components/MemeStyleSettings';
-import { STYLES, TONE_STYLES, allStyles, bestFirst, rankedStyles, styleName, styleNeeds, stylesOf, type ChannelStyle } from '@shared/styles';
+import { STYLES, TONE_STYLES, allStyles, rankedStyles, styleName, styleNeeds, stylesOf, type ChannelStyle } from '@shared/styles';
 import { MixCard, VarietyCard } from '../components/ReelControls';
 import { STYLE_PAGES } from '@shared/stylePages';
 import { Card, GhostButton, Page, PrimaryButton } from '../components/ui';
@@ -12,6 +12,7 @@ import { useApp } from '../state/store';
 import { cls } from '../lib/format';
 import { SlidePreview, slideUrls } from '../components/SlidePreview';
 import { modeOf } from '../lib/promoteMode';
+import { StyleMaker } from '../components/StyleMaker';
 
 // Styles: what each account's videos are (shared/styles.ts). The grid shows every
 // style with its preview and an on/off switch: every built-in style starts on, and
@@ -88,7 +89,7 @@ function NewStyleTile({ onOpen }: { onOpen: () => void }) {
           <Plus className="h-8 w-8 text-white" />
         </div>
         <div className="text-base font-semibold text-white">Create new style</div>
-        <p className="text-xs leading-relaxed text-krypt-muted">Write your own rules on top of a built-in style, or ask Kip to make one for you.</p>
+        <p className="text-xs leading-relaxed text-krypt-muted">Drop a video you like and your hooks or scripts: Kip turns them into a style.</p>
       </div>
     </button>
   );
@@ -161,62 +162,50 @@ function StyleTile({ st, media, accounts, onOpen }: { st: ChannelStyle; media: M
   );
 }
 
-/** Make a style of your own, or change one: a name, what it is, and how a video in it is made. */
-function StyleForm({ own, onDone }: { own?: CustomStyle; onDone: () => void }) {
-  const brand = useApp((s) => s.db!.brand);
-  const toast = useApp((s) => s.toast);
-  const [name, setName] = useState(own?.name ?? '');
-  const [about, setAbout] = useState(own?.about ?? '');
-  const [rules, setRules] = useState(own?.rules ?? '');
-  const [base, setBase] = useState(own?.base ?? 'main');
-  const [busy, setBusy] = useState(false);
-  const save = async (): Promise<void> => {
-    setBusy(true);
-    const r = await window.marketo.db.saveStyle({ id: own?.id, name, about, rules, base });
-    setBusy(false);
-    if (!r.ok) return toast('error', r.message ?? 'Could not save.');
-    toast('ok', own ? 'Style saved.' : 'Style made. Switch it on with the switch on its card.');
-    onDone();
-  };
+/** Make a style of your own, or change one: from example videos and documents with Kip, or by hand. */
+const StyleForm = StyleMaker;
+
+/** What one of the user's own styles is made from: its example videos, documents and hooks. */
+function OwnSources({ own }: { own: CustomStyle }) {
+  const db = useApp((s) => s.db!);
+  const vids = (own.refs ?? []).map((k) => db.refVideos.find((r) => r.id === k)).filter((r): r is NonNullable<typeof r> => !!r);
+  const files = (own.docs ?? []).map((k) => db.docs?.find((d) => d.id === k)).filter((d): d is NonNullable<typeof d> => !!d);
+  const hooks = own.hooks ?? [];
+  if (!vids.length && !files.length && !hooks.length) return <p className="text-xs text-krypt-muted">Made from words only. Press Change to give it example videos, documents or hooks: your AI copies their pace and look.</p>;
   return (
-    <Card className="max-w-3xl space-y-3">
-      <div>
-        <div className="text-sm font-semibold text-white">{own ? `Change "${own.name}"` : 'New style'}</div>
-        <p className="mt-0.5 text-xs leading-relaxed text-krypt-muted">A style of your own is a set of written rules your AI follows, on top of one of the built-in styles. You can also just tell Kip or your AI: "make a new style where …".</p>
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="space-y-1 text-xs text-krypt-muted">
-          Name
-          <input className="input w-full text-sm" maxLength={40} placeholder="e.g. Speedrun tips" value={name} onChange={(e) => setName(e.target.value)} />
-        </label>
-        <label className="space-y-1 text-xs text-krypt-muted">
-          Built on
-          <select className="input w-full text-sm" value={base} onChange={(e) => setBase(e.target.value)}>
-            {bestFirst(STYLES).map((x) => (
-              <option key={x.id} value={x.id}>
-                {styleName(x, brand).name}
-              </option>
+    <div className="grid gap-4 xl:grid-cols-2">
+      {(vids.length > 0 || files.length > 0) && (
+        <Section title="Made from">
+          <ul className="space-y-1.5 text-sm text-white/85">
+            {vids.map((r) => (
+              <li key={r.id} className="flex items-center gap-2 rounded-lg border border-white/10 bg-black/20 px-3 py-2">
+                <Film className="h-4 w-4 shrink-0 text-krypt-muted" /> <span className="truncate">{r.name}</span>
+                <span className="ml-auto shrink-0 text-[11px] text-krypt-muted">
+                  {Math.round(r.profile.seconds)}s{r.transcript ? ', words heard' : ''}
+                </span>
+              </li>
             ))}
-          </select>
-        </label>
-      </div>
-      <label className="block space-y-1 text-xs text-krypt-muted">
-        What it is (one or two lines for its card)
-        <input className="input w-full text-sm" maxLength={240} placeholder="e.g. One game setting explained in 20 seconds, with the before and after on screen." value={about} onChange={(e) => setAbout(e.target.value)} />
-      </label>
-      <label className="block space-y-1 text-xs text-krypt-muted">
-        How a video in this style is made
-        <textarea className="input min-h-[130px] w-full text-sm leading-relaxed" maxLength={2000} placeholder="The kind of story, how it opens, what each part shows, the look, the length, how it ends." value={rules} onChange={(e) => setRules(e.target.value)} />
-      </label>
-      <div className="flex items-center gap-2">
-        <PrimaryButton disabled={busy || name.trim().length < 2 || rules.trim().length < 20} onClick={() => void save()}>
-          <Check className="h-4 w-4" /> {own ? 'Save' : 'Make style'}
-        </PrimaryButton>
-        <GhostButton disabled={busy} onClick={onDone}>
-          Cancel
-        </GhostButton>
-      </div>
-    </Card>
+            {files.map((d) => (
+              <li key={d.id} className="flex items-center gap-2 rounded-lg border border-white/10 bg-black/20 px-3 py-2">
+                <FileText className="h-4 w-4 shrink-0 text-krypt-muted" /> <span className="truncate">{d.name}</span>
+                <span className="ml-auto shrink-0 text-[11px] text-krypt-muted">{d.kind === 'image' ? 'picture' : `${d.words.toLocaleString('en-US')} words`}</span>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+      {hooks.length > 0 && (
+        <Section title={`Its hooks · ${hooks.length}`}>
+          <ul className="max-h-[320px] space-y-1.5 overflow-auto text-sm text-white/85">
+            {hooks.map((h) => (
+              <li key={h} className="rounded-lg border border-white/10 bg-black/20 px-3 py-2">
+                {h}
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+    </div>
   );
 }
 
@@ -332,6 +321,7 @@ function StylePageView({ st, media, accounts, onBack }: { st: ChannelStyle; medi
               <p className="mt-2 text-xs text-krypt-muted">Built on {styleName(STYLES.find((x) => x.id === own.base) ?? STYLES[0], brand).name}: the preview shown is that style's.</p>
             </Section>
           )}
+          {own && !editing && <OwnSources own={own} />}
           <Card>
             <div className="flex flex-wrap items-center gap-2">
               <div className="text-sm font-semibold text-white">Run it on</div>

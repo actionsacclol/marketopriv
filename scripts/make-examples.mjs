@@ -40,7 +40,7 @@ for (const ex of EXAMPLES.filter((e) => !only.length || only.includes(e.id))) {
     if (!mp4 || !fs.existsSync(mp4)) throw new Error(`render failed: ${rendered.slice(0, 300)}`);
     const dest = path.join(out, `${ex.id}.mp4`);
     execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-i', mp4, '-vf', 'scale=720:1280:flags=lanczos', '-c:v', 'libx264', '-preset', 'slow', '-crf', '26', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', dest]);
-    execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-ss', '1.6', '-i', dest, '-frames:v', '1', '-q:v', '4', path.join(out, `${ex.id}.jpg`)]);
+    execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-ss', String(ex.poster ?? 1.6), '-i', dest, '-frames:v', '1', '-q:v', '4', path.join(out, `${ex.id}.jpg`)]);
     console.log(`${(fs.statSync(dest).size / 1e6).toFixed(1)} MB`);
   } catch (e) {
     console.log(e.message);

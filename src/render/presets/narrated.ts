@@ -143,20 +143,21 @@ function arrow(ctx: Ctx, x: number, y: number, s: number, up: boolean, color: st
 }
 
 function postCard(ctx: Ctx, env: Env, b: StoryBeat, local: number): void {
-  const f = env.fields;
   const meta = b.a.split('·').map((x) => x.trim()).filter(Boolean);
-  const sub = meta[0] || 'r/stories';
-  const by = meta.slice(1).join(' · ') || 'u/anonymous';
   const [ups, comments] = list(b.b);
-  const title = clean(b.headline);
-  const part = str(f, 'part');
+  redditCard(ctx, { sub: meta[0] || 'r/stories', by: meta.slice(1).join(' · ') || 'u/anonymous', ups, comments, title: clean(b.headline), part: str(env.fields, 'part') }, local, b.dur);
+}
+
+/** A Reddit post card (community, poster, title, votes, comments) popping in and out over a beat; local < 0 = held. */
+export function redditCard(ctx: Ctx, c: { sub: string; by: string; ups: string; comments: string; title: string; part: string }, local: number, dur: number, cy = 860): void {
+  const { sub, by, ups, comments, title, part } = c;
   const inP = local < 0 ? 1 : easeBack(prog(local, 0, 0.32));
-  const outP = easeOut(prog(local, b.dur - 0.22, 0.22));
+  const outP = local < 0 ? 0 : easeOut(prog(local, dur - 0.22, 0.22));
   const cardW = 940;
   const x = W / 2 - cardW / 2;
   const t = fit(ctx, title, { maxW: cardW - 96, maxH: 520, max: 58, min: 34, maxLines: 7, weight: 700, family: FONT.board, lh: 1.22 });
   const h = 150 + t.lines.length * t.lh + 130;
-  const y = 860 - h / 2;
+  const y = cy - h / 2;
   withAlpha(ctx, clamp01(inP) * (1 - outP), () =>
     scaled(ctx, lerp(0.86, 1, inP) * lerp(1, 0.94, outP), W / 2, y + h / 2, () => {
       ctx.save();

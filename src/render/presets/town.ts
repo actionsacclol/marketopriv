@@ -13,6 +13,9 @@ import {
   type TownMood,
   type TownMove,
   type TownObject,
+  isTownAnimal,
+  isTownFace,
+  type TownFace,
   type TownPlace,
   type TownProp,
   type TownShot,
@@ -20,8 +23,16 @@ import {
   TOWN_OBJECTS,
   type TownThing,
   type TownWho,
+  type TownHeld,
+  DOOR_KNOCKS,
+  DOOR_OPEN_AT,
+  DOOR_SLAM_AT,
+  DOOR_STATES,
+  THROW_FLIGHT,
+  THROW_RELEASE,
 } from '@shared/town';
 import { mouthAt } from '../char3d';
+import { animalSize } from '../flatAnimals';
 import { WORLD_ENV, type WorldEnv } from '../townWorlds';
 import { madeEnv, madeLip } from '../townMade';
 import { MADE_SLOTS, parseWorld, type MadeWorld } from '@shared/townWorld';
@@ -33,11 +44,11 @@ const envOf = (place: TownPlace): WorldEnv => ((MADE_SLOTS as readonly string[])
 import { thingHead } from '../townThings';
 import { splitShift, type TownEvent } from '../townEvents';
 import type { TownDo } from '@shared/town';
-import { THING_HEIGHT, TOWN_LOCAL_POOL, TOWN_SPOT, type TownLocal, loadTownSurfaces, renderTown, townCrowdReach, townIndoor, type TownActor, type TownCam, type TownFrame, type TownHead } from '../town3d';
+import { THING_HEIGHT, TOWN_LOCAL_POOL, TOWN_SEATS, TOWN_SPOT, type TownSeat, type TownLocal, loadTownSurfaces, renderTown, townCrowdReach, townIndoor, type TownActor, type TownCam, type TownFrame, type TownHead } from '../town3d';
 import { applyView, fxMoves, fxPost, fxView } from './fx';
 import { bigWord, bubble, mark } from './blox';
 import { focusLines, townMarks } from './townMarks';
-import { captions, wordTimesOf } from './narrated';
+import { captions, redditCard, wordTimesOf } from './narrated';
 import { FONT, H, W, clamp01, easeOut, font, lerp, markLightFrame, prog, registerPreloader, registerPreset, wrap, type Ctx, type Env } from '../engine';
 
 // The town's real surfaces (town3d.ts loadTownSurfaces) load before frames are drawn for good.
@@ -56,9 +67,9 @@ const D = Math.PI / 180;
 const HIGHLIGHTS: Record<string, string> = { yellow: '#FDE047', green: '#4ADE80', orange: '#FB923C', red: '#F87171', cyan: '#67E8F9', white: '#FFFFFF' };
 const SPEED: Partial<Record<TownMove, number>> = { walk: 1.7, run: 3.9, sneak: 0.9 };
 /** How far apart two people stand for what they do to each other. */
-const TOGETHER_GAP: Partial<Record<TownMove, number>> = { give: 1.15, hug: 0.62, shake: 0.95, whisper: 0.55, push: 0.85, drag: 0.95 };
+const TOGETHER_GAP: Partial<Record<TownMove, number>> = { give: 1.15, hug: 0.62, shake: 0.95, whisper: 0.55, push: 0.85, drag: 0.95, throw: 2.6 };
 /** What the other one does, when the row leaves them idle. */
-const TOGETHER_REPLY: Partial<Record<TownMove, TownMove>> = { give: 'take', hug: 'hug', shake: 'shake', whisper: 'listen', push: 'shoved', drag: 'dragged' };
+const TOGETHER_REPLY: Partial<Record<TownMove, TownMove>> = { give: 'take', hug: 'hug', shake: 'shake', whisper: 'listen', push: 'shoved', drag: 'dragged', throw: 'cower' };
 /** Moves that leave the head free to turn to whoever talks. */
 const STANDERS = new Set<TownMove>(['idle', 'think', 'cross', 'hips', 'sad', 'shock', 'listen', 'frozen', 'carry', 'phone', 'sit']);
 /** Everyone in a together move, either side of it. */
@@ -93,6 +104,8 @@ interface Row {
   roll: boolean;
   /** What happens in the picture (do=). */
   does: Array<{ kind: TownDo; what: string }>;
+  /** Every baby held in the row cries. */
+  babycry: boolean;
 }
 
 const tagOf = (b: StoryBeat, name: string): string => {
@@ -113,6 +126,8 @@ function rowsOf(beats: StoryBeat[], f: Fields): Row[] {
   let crowdN = 12;
   let form: TownForm = 'fan';
   let last: TownShot | '' = '';
+  let nearRun = 0;
+  let cutaways = 0;
   const shown = new Set<TownPlace>();
   let alone = false;
   // From the script itself, so two stories do not get the same run of shots.
@@ -160,11 +175,19 @@ function rowsOf(beats: StoryBeat[], f: Fields): Row[] {
     if (shot === 'thing' && !props.some((p) => (TOWN_OBJECTS as readonly string[]).includes(p.kind)) && !who.roles[0]?.held) shot = m ? 'close' : 'wide';
     // A fleet, a smoke column or a wave is far behind the people: a shot from above or up close would miss it.
     if (b.tags.some((g) => /^do=(?:arrive|smoke|wave)/.test(g)) && (shot === 'high' || shot === 'close' || shot === 'face' || shot === 'aerial')) shot = 'wide';
+    // A cutaway after four near shots in a row (the user, 2026-12-13: too many talking faces): the thing they talk
+    // about filling the screen, or the place from above, then back to the faces. Only where the row left it to us.
+    const near = shot === 'mid' || shot === 'close' || shot === 'face' || shot === 'over' || shot === 'low' || shot === 'eyes';
+    if (near && nearRun >= 4 && !(TOWN_SHOTS as readonly string[]).includes(asked) && !walking) {
+      const thing = props.some((p) => (TOWN_OBJECTS as readonly string[]).includes(p.kind)) || !!who.roles[0]?.held;
+      shot = thing ? 'thing' : (['high', 'wide', 'top'] as TownShot[])[cutaways++ % 3];
+    }
+    nearRun = shot === 'mid' || shot === 'close' || shot === 'face' || shot === 'over' || shot === 'low' || shot === 'eyes' ? nearRun + 1 : 0;
     last = shot;
     shown.add(place);
     const insert = props.find((p) => (TOWN_INSERTS as readonly string[]).includes(p.kind) && p.value) ?? null;
     const grade: Row['grade'] = b.tags.includes('grade=red') ? 'red' : b.tags.includes('grade=gray') ? 'gray' : '';
-    return { place, mood, who, props, insert, grade, shot, crowdN, form, still: b.tags.includes('still'), alone, push: b.tags.includes('push'), planes: b.tags.includes('planes'), roll: b.tags.includes('roll'), does: b.tags.filter((g) => g.startsWith('do=')).map((g) => { const [kind, what] = g.slice(3).split(':'); return { kind: kind as TownDo, what: what ?? '' }; }) };
+    return { place, mood, who, props, insert, grade, shot, crowdN, form, still: b.tags.includes('still'), alone, push: b.tags.includes('push'), planes: b.tags.includes('planes'), roll: b.tags.includes('roll'), babycry: b.tags.includes('babycry'), does: b.tags.filter((g) => g.startsWith('do=')).map((g) => { const [kind, what] = g.slice(3).split(':'); return { kind: kind as TownDo, what: what ?? '' }; }) };
   });
   memo = { key, rows: out };
   return out;
@@ -238,6 +261,35 @@ function spots(m: number, i: number): Array<{ x: number; z: number; yaw: number 
   return out;
 }
 
+/** Everyday things with a spot of their own (2026-12-13): the counter between the first two (one on each side, facing
+ *  each other across it), the meal table in the middle (whoever sits sits at it), a car back out of the way. */
+function ownSpot(kind: string, row: Row): { x: number; z: number } | null {
+  const m = row.who.roles.length;
+  if (kind === 'counter') {
+    if (m < 2) return { x: 1.6, z: -0.7 };
+    const sp = spots(m, 0);
+    return { x: (sp[0].x + sp[1].x) / 2, z: -0.8 };
+  }
+  if (kind === 'meal') return { x: 0, z: -0.35 };
+  // Outdoors a car stands beside them on the road side (towards the camera); indoors (a garage, a lot) further back.
+  if (kind === 'car') return townIndoor(row.place) ? { x: 3.4, z: -3.6 } : { x: 3.7, z: 1.6 };
+  if (kind === 'cart') return { x: 2.0, z: 0.5 };
+  return null;
+}
+
+/** Seats at a table or a meal: one each side facing each other, three quarters to the camera, then two behind it. */
+function tableSeats(at: { x: number; z: number }): TownSeat[] {
+  return [
+    { x: at.x - 1.05, z: at.z + 0.05, yaw: 55, top: 0 },
+    { x: at.x + 1.05, z: at.z + 0.05, yaw: -55, top: 0 },
+    { x: at.x - 0.5, z: at.z - 1.1, yaw: 12, top: 0 },
+    { x: at.x + 0.5, z: at.z - 1.1, yaw: -12, top: 0 },
+  ];
+}
+
+/** Moves someone does without getting up: seated, they stay seated for these. */
+const SEATED_OK = new Set<TownMove>(['sit', 'idle', 'talk', 'listen', 'think', 'sad', 'shock', 'laugh', 'facepalm', 'shrug', 'phone', 'eat', 'frozen', 'cross', 'type', 'whisper', 'sleep', 'lookback']);
+
 /** Where the props of a row stand, next to the spot (the same places standing() puts them). */
 function propSpots(row: Row): Map<string, { x: number; z: number }> {
   const out = new Map<string, { x: number; z: number }>();
@@ -246,7 +298,9 @@ function propSpots(row: Row): Map<string, { x: number; z: number }> {
   const out1 = townIndoor(row.place) ? 1 : 1.5;
   for (const p of row.props) {
     if (!(TOWN_OBJECTS as readonly string[]).includes(p.kind) || out.has(p.kind)) continue;
-    if (p.kind === 'stage') out.set(p.kind, { x: 0, z: -3.4 });
+    const own = ownSpot(p.kind, row);
+    if (own) out.set(p.kind, own);
+    else if (p.kind === 'stage') out.set(p.kind, { x: 0, z: -3.4 });
     else if (p.kind === 'rope') out.set(p.kind, { x: 0, z: 0.3 });
     else {
       const [dx, dz] = SLOTS[Math.min(slot++, SLOTS.length - 1)];
@@ -265,6 +319,8 @@ interface Block {
   ez: number;
   /** Which way they face once there (degrees), or null: the usual way. */
   face: number | null;
+  /** Sitting in a seat (a room's own, or at a table): where, from the spot of the place. */
+  seat?: TownSeat;
 }
 
 let blockMemo: { all: Row[]; out: Array<Map<string, Block>> } | null = null;
@@ -278,19 +334,62 @@ function blocking(all: Row[]): Array<Map<string, Block>> {
   if (blockMemo?.all === all) return blockMemo.out;
   const out: Array<Map<string, Block>> = [];
   let kept = new Map<string, { x: number; z: number; face: number | null }>();
+  let seated = new Map<string, TownSeat>();
   all.forEach((row, i) => {
-    if (i > 0 && all[i - 1].place !== row.place) kept = new Map();
+    if (i > 0 && all[i - 1].place !== row.place) {
+      kept = new Map();
+      seated = new Map();
+    }
     const sp = spots(row.who.roles.length, i);
     const props = propSpots(row);
+    // The seats of this row: the room's own, or around a meal or a table standing in it.
+    const at = props.get('meal') ?? props.get('table');
+    const seats: TownSeat[] = TOWN_SEATS[row.place] ?? (at ? tableSeats(at) : []);
+    const seatOf = new Map<string, TownSeat>();
+    for (const r of row.who.roles) {
+      const was = seated.get(r.name);
+      if (r.to || !seats.length) continue;
+      if (was && SEATED_OK.has(r.move)) seatOf.set(r.name, was);
+    }
+    for (const r of row.who.roles) {
+      if (r.to || !seats.length || r.move !== 'sit' || seatOf.has(r.name)) continue;
+      const taken = (q: TownSeat): boolean => [...seatOf.values(), ...seated.values()].some((o) => o === q);
+      const free = seats.find((q) => !taken(q));
+      if (free) seatOf.set(r.name, free);
+    }
+    for (const r of row.who.roles) {
+      if (seatOf.has(r.name)) seated.set(r.name, seatOf.get(r.name)!);
+      else seated.delete(r.name);
+    }
     const starts = row.who.roles.map((r, k) => {
+      const seat = seatOf.get(r.name);
+      if (seat) return { x: seat.x, z: seat.z };
       const was = kept.get(r.name);
       if (r.to === 'in') return { x: (k % 2 ? 1 : -1) * 7.5, z: sp[k].z };
       return was ? { x: was.x, z: was.z } : { x: sp[k].x, z: sp[k].z };
+    });
+    // A meal table takes up the middle: nobody is put fresh inside it (a counter stands between the first two on purpose).
+    const blocked = [props.get('meal')].filter((p): p is { x: number; z: number } => !!p);
+    // Someone placed fresh never stands inside someone kept from an earlier row (2026-12-13: the narrator was put on
+    // the very spot the mom had walked to, so they were one person and his bubble floated over her).
+    row.who.roles.forEach((r, k) => {
+      if (kept.has(r.name) || r.to === 'in' || seatOf.has(r.name)) return;
+      const near = (p: { x: number; z: number }): number => Math.min(...starts.filter((_, j) => j !== k).map((o) => Math.hypot(o.x - p.x, o.z - p.z)), ...blocked.map((o) => Math.hypot(o.x - p.x, o.z - p.z) - 0.2), 99);
+      if (near(starts[k]) >= 1.2) return;
+      const cand = [...sp, ...sp.map((p) => ({ x: p.x + 1.7, z: p.z })), ...sp.map((p) => ({ x: p.x - 1.7, z: p.z })), { x: 2.4, z: 0.6 }, { x: -2.4, z: 0.6 }].map((p) => ({ x: p.x, z: p.z }));
+      const best = cand.sort((a, b) => near(b) - near(a) || Math.abs(a.x) - Math.abs(b.x))[0];
+      if (best) starts[k] = best;
     });
     const here = new Map<string, Block>();
     const pairs: Array<[number, number]> = [];
     row.who.roles.forEach((r, k) => {
       const s = starts[k];
+      const seat = seatOf.get(r.name);
+      if (seat) {
+        here.set(r.name, { sx: seat.x, sz: seat.z, ex: seat.x, ez: seat.z, face: seat.yaw, seat });
+        kept.set(r.name, { x: seat.x, z: seat.z, face: seat.yaw });
+        return;
+      }
       let e = { x: s.x, z: s.z };
       let face: number | null = kept.get(r.name)?.face ?? null;
       const toward = (p: { x: number; z: number }, gap: number): void => {
@@ -363,6 +462,65 @@ interface Standing {
   thing: TownFrame['thing'];
   objects: TownFrame['objects'];
   locals: TownLocal[];
+  flying?: TownFrame['flying'];
+  mess?: TownFrame['mess'];
+}
+
+/** A throw in a row (2026-12-13): who throws what, and where it lands (from the place's spot). At someone (to=name or
+ *  the next one in the row) it lands at their feet; with nobody to throw at, across the room. */
+interface Thrown { held: TownHeld; k: number; at: { x: number; z: number }; dir: number }
+function throwOf(all: Row[], j: number): Thrown | null {
+  const row = all[j];
+  const roles = row.who.roles;
+  const k = roles.findIndex((r) => r.move === 'throw' && !!r.held);
+  if (k < 0) return null;
+  const sp = spots(roles.length, j);
+  const blk = blocking(all)[j];
+  const pos = (q: number): { x: number; z: number } => {
+    const b = blk.get(roles[q].name);
+    return b ? { x: b.ex, z: b.ez } : { x: sp[q].x, z: sp[q].z };
+  };
+  const from = pos(k);
+  const held = roles[k].held as TownHeld;
+  const pk = partnerOf(roles, k);
+  if (pk >= 0) {
+    const to = pos(pk);
+    const d = Math.hypot(to.x - from.x, to.z - from.z) || 1;
+    return { held, k, at: { x: to.x - ((to.x - from.x) / d) * 0.45, z: to.z - ((to.z - from.z) / d) * 0.45 + 0.25 }, dir: Math.sign(to.x - from.x) || 1 };
+  }
+  const dir = from.x > 0.2 ? -1 : 1;
+  return { held, k, at: { x: from.x + dir * 2.1, z: from.z - 1.6 }, dir };
+}
+
+/** How a door stands during a row: the way it was left at this place, or what the row does to it (open, close, slam,
+ *  knock), timed by the row's own clock (the sounds go by the same times). */
+function doorState(all: Row[], i: number, local: number): { open: number; jolt: number } {
+  const val = (j: number): string => (all[j].props.find((q) => q.kind === 'door')?.value ?? '').trim().toLowerCase();
+  let was = 0;
+  for (let j = i - 1; j >= 0 && all[j].place === all[i].place; j--) {
+    const v = val(j);
+    if (!(DOOR_STATES as readonly string[]).includes(v)) continue;
+    was = v === 'open' ? 1 : 0;
+    break;
+  }
+  const ease = (x: number): number => x * x * (3 - 2 * x);
+  const v = val(i);
+  if (v === 'open') return { open: ease(clamp01((local - DOOR_OPEN_AT) / 0.6)), jolt: 0 };
+  if (v === 'close') return { open: 1 - ease(clamp01((local - DOOR_OPEN_AT) / 0.55)), jolt: 0 };
+  if (v === 'slam') {
+    const k = clamp01((local - (DOOR_SLAM_AT - 0.12)) / 0.12);
+    const after = local - DOOR_SLAM_AT;
+    return { open: 1 - k * k, jolt: after > 0 ? Math.exp(-after * 6) * Math.sin(after * 55) : 0 };
+  }
+  if (v === 'knock') {
+    let j = 0;
+    for (const k of DOOR_KNOCKS) {
+      const d = local - k;
+      if (d >= 0 && d < 0.15) j = Math.max(j, Math.exp(-d * 28));
+    }
+    return { open: 0, jolt: j * 0.6 };
+  }
+  return { open: was, jolt: 0 };
 }
 
 function standing(beats: StoryBeat[], all: Row[], i: number, t: number, cast: Map<string, TownLook>, seed: string, thingKind: Exclude<TownThing, 'none'>): Standing {
@@ -384,6 +542,29 @@ function standing(beats: StoryBeat[], all: Row[], i: number, t: number, cast: Ma
     const since = t - beats[j].start;
     const before = j > 0 && all[j - 1].place === row.place ? all[j - 1].who.roles.find((x) => x.name === r.name) : undefined;
     const blk = blocking(all)[i].get(r.name);
+    if (blk?.seat) {
+      const q = blk.seat;
+      const wasSeated = !!before && (before.move === 'sit' || !!blocking(all)[i - 1]?.get(r.name)?.seat);
+      const face: TownFace | '' = r.face || (isTownFace(r.move) ? r.move : '');
+      const talk = r.move === 'talk' ? (voiced ? mouthAt(b.say, local, b.voStart, b.voDur) : mouthAt(b.headline, local, 0.1, Math.max(0.4, b.dur - 0.3))) : 0;
+      return {
+        id: r.name,
+        look,
+        move: 'sit',
+        local: wasSeated ? t : since,
+        from: wasSeated || !before ? null : before.move,
+        fromLocal: j > 0 ? t - beats[j - 1].start : 0,
+        blend: wasSeated ? 1 : prog(since, 0, 0.3),
+        talk,
+        x: base.x + q.x,
+        z: base.z + q.z,
+        y: q.top ? q.top - 0.24 * look.scale : 0,
+        seated: q.top > 0,
+        yaw: q.yaw,
+        face,
+        held: r.held,
+      };
+    }
     let x = base.x + (blk ? blk.sx : sp[k].x);
     let z = base.z + (blk ? blk.sz : sp[k].z);
     let yaw = r.turn === 'back' ? 180 + (k ? -14 : 12) : r.turn === 'left' ? -80 : r.turn === 'right' ? 80 : r.move === 'lookback' ? sp[k].yaw - 105 : blk?.face ?? sp[k].yaw;
@@ -577,11 +758,46 @@ function standing(beats: StoryBeat[], all: Row[], i: number, t: number, cast: Ma
   // Reaching for or peeking at something: it stands right beside them, so they are seen side on, not from behind.
   const lead = row.who.roles[0];
   const beside = !!lead && !lead.turn && !!actors[0] && (lead.move === 'reach' || lead.move === 'peek');
+  const knocking = !!lead && !!actors[0] && lead.move === 'knock';
   const objects: TownFrame['objects'] = [];
   for (const p of row.props) {
+    if (isTownAnimal(p.kind)) {
+      if (objects.some((o) => o.kind === p.kind)) continue;
+      // Beside the person named before it, else in the next free spot.
+      // Far enough out that a big one (a horse, a cow) stands clear of the person instead of behind them.
+      const half = animalSize(p.kind).w / 2;
+      const owner = p.who ? actors.find((a) => a.id === p.who) : undefined;
+      const words = p.value.toLowerCase().split(/[\s+,]+/);
+      if (owner && words.includes('leash')) {
+        const moving = !!SPEED[owner.move];
+        const dir = moving ? (Math.sin((owner.yaw * Math.PI) / 180) >= 0 ? 1 : -1) : owner.x < base.x - 0.3 ? -1 : 1;
+        const pose = moving && !words.some((w) => w === 'bark' || w === 'growl' || w === 'sit' || w === 'lie') ? `${p.value} walk` : p.value;
+        objects.push({ kind: p.kind, text: pose, x: owner.x + dir * (0.45 + half * 0.85), z: owner.z + 0.25, lead: actors.indexOf(owner), face: moving ? dir : undefined });
+      } else if (owner) objects.push({ kind: p.kind, text: p.value, x: owner.x + 0.7 + half, z: owner.z - 0.3 });
+      else if (actors[0] && words.some((w) => w === 'bark' || w === 'growl')) {
+        // Barking or growling at someone: out in front of them, side on, facing them.
+        const side = actors[0].x > base.x + 0.5 ? -1 : 1;
+        objects.push({ kind: p.kind, text: p.value, x: actors[0].x + side * (0.75 + half * 0.8), z: actors[0].z + 0.35, face: -side });
+      }
+      else {
+        const [dx, dz] = SLOTS[Math.min(slot++, SLOTS.length - 1)];
+        objects.push({ kind: p.kind, text: p.value, x: base.x + Math.sign(dx) * Math.max(Math.abs(dx), 0.8 + half), z: base.z + dz });
+      }
+      continue;
+    }
     if (!(TOWN_OBJECTS as readonly string[]).includes(p.kind)) continue;
     if (objects.some((o) => o.kind === p.kind)) continue;
     const kind = p.kind as TownObject;
+    if (kind === 'door') {
+      // Someone knocking stands at it, half turned away; otherwise it stands where things stand.
+      const d = doorState(all, i, local);
+      if (knocking) objects.push({ kind, text: '', x: actors[0].x + 0.85, z: actors[0].z - 0.95, ...d });
+      else {
+        const [dx, dz] = SLOTS[Math.min(slot++, SLOTS.length - 1)];
+        objects.push({ kind, text: '', x: base.x + dx, z: base.z + dz, ...d });
+      }
+      continue;
+    }
     if (kind === 'pile' || kind === 'crack') {
       // It grows: by how many rows in a row at this place have had it, and through this one.
       let back = 0;
@@ -592,6 +808,9 @@ function standing(beats: StoryBeat[], all: Row[], i: number, t: number, cast: Ma
         const [dx] = SLOTS[Math.min(slot++, SLOTS.length - 1)];
         objects.push({ kind, text: '', x: base.x + (dx > 0 ? 1.9 : -2.2), z: base.z - 1.1, grow });
       }
+    } else if (ownSpot(kind, row)) {
+      const o = ownSpot(kind, row)!;
+      objects.push({ kind, text: p.value, x: base.x + o.x, z: base.z + o.z });
     } else if (kind === 'stage') objects.push({ kind, text: p.value, x: base.x, z: base.z - 3.4 });
     // The rope runs through the hands of whoever pulls on it.
     else if (kind === 'rope') objects.push({ kind, text: '', x: base.x, z: base.z + 0.3 });
@@ -610,8 +829,44 @@ function standing(beats: StoryBeat[], all: Row[], i: number, t: number, cast: Ma
   }
   const first = objects.find((o) => o.kind !== 'stage');
   if (beside && first) actors[0].yaw = (Math.atan2(first.x - actors[0].x, first.z - actors[0].z) * 180) / Math.PI;
+  const door = objects.find((o) => o.kind === 'door');
+  if (knocking && door) actors[0].yaw = (Math.atan2(door.x - actors[0].x, door.z - actors[0].z) * 180) / Math.PI;
+
+  // A crying baby (flag babycry).
+  if (row.babycry) for (const a of actors) if (a.held === 'baby') a.cry = true;
+
+  // Throwing: it leaves the hand at THROW_RELEASE (by the row's own clock, so the sound lands with it), flies over in
+  // THROW_FLIGHT, and what it leaves stays on the floor at this place for the rows after.
+  const flying: NonNullable<TownFrame['flying']> = [];
+  const th = throwOf(all, i);
+  if (th && actors[th.k]) {
+    const a = actors[th.k];
+    if (a.move === 'throw') {
+      a.local = local;
+      a.from = null;
+      a.blend = 1;
+      if (partnerOf(row.who.roles, th.k) < 0) a.yaw = th.dir * 80;
+      if (local >= THROW_RELEASE) {
+        a.held = '';
+        const u = (local - THROW_RELEASE) / THROW_FLIGHT;
+        if (u < 1) {
+          const x0 = a.x + th.dir * 0.3;
+          const y0 = 1.95 * a.look.scale;
+          const x1 = base.x + th.at.x;
+          const z1 = base.z + th.at.z;
+          flying.push({ held: th.held, x: x0 + (x1 - x0) * u, y: y0 + (0.08 - y0) * u * u + 2.4 * u * (1 - u), z: a.z + (z1 - a.z) * u, spin: u * Math.PI * 3 });
+        }
+      }
+    }
+  }
+  const mess: NonNullable<TownFrame['mess']> = [];
+  for (let j = i; j >= 0 && all[j].place === row.place && mess.length < 4; j--) {
+    const tj = throwOf(all, j);
+    if (!tj || (j === i && local < THROW_RELEASE + THROW_FLIGHT)) continue;
+    mess.push({ held: tj.held, x: base.x + tj.at.x, z: base.z + tj.at.z, seed: j * 1.7 });
+  }
   const locals = localsOf(row, t, [...actors, ...objects, ...(thing ? [thing] : [])]);
-  return { actors, crowd, thing, objects, locals };
+  return { actors, crowd, thing, objects, locals, flying, mess };
 }
 
 /** A happening that goes on over several rows in a row at one place (the halves keep drifting, the fire keeps
@@ -637,6 +892,8 @@ function eventsOf(all: Row[], beats: StoryBeat[], i: number, t: number, objects:
 
 /** The camera of a row. It starts a little far and moves in at one steady speed until the cut. */
 function camOf(row: Row, i: number, st: Standing, through: number): TownCam {
+  // Inside a car only the shots through the windshield work (low is under the dashboard, over is the back of a head).
+  if (row.place === 'drive' && !['wide', 'full', 'mid', 'close'].includes(row.shot)) row = { ...row, shot: row.shot === 'eyes' || row.shot === 'face' ? 'close' : 'mid' };
   const base = TOWN_SPOT[row.place];
   const indoor = townIndoor(row.place);
   const a0 = st.actors[0];
@@ -658,9 +915,12 @@ function camOf(row: Row, i: number, st: Standing, through: number): TownCam {
     F[0] = mob.x;
     F[1] = mob.z - reach.back;
   }
-  const cx = n ? st.actors.reduce((s, a) => s + a.x, 0) / n : F[0];
-  const cz = n ? st.actors.reduce((s, a) => s + a.z, 0) / n : F[1];
-  const spread = n > 1 ? Math.max(...st.actors.map((a) => Math.hypot(a.x - cx, a.z - cz))) : mob && reach ? reach.r : 0;
+  // Whoever is still off at the side (walking in, or already gone off) does not pull the shot away from those on it.
+  const onSet = st.actors.filter((a) => Math.abs(a.x - base.x) < 4.5);
+  const pool = onSet.length ? onSet : st.actors;
+  const cx = n ? pool.reduce((s, a) => s + a.x, 0) / pool.length : F[0];
+  const cz = n ? pool.reduce((s, a) => s + a.z, 0) / pool.length : F[1];
+  const spread = n > 1 ? Math.max(0, ...pool.map((a) => Math.hypot(a.x - cx, a.z - cz))) : mob && reach ? reach.r : 0;
   const th = st.thing;
   // What shows of the creature (less when it stands in the sea or in a chasm).
   const thH = th ? THING_HEIGHT[th.kind] + (th.y ?? 0) : 0;
@@ -694,7 +954,7 @@ function camOf(row: Row, i: number, st: Standing, through: number): TownCam {
       break;
     case 'thru': {
       // Waist up from further off, through what is in front (drawn over the picture, see foreground()).
-      const o = st.actors[1];
+      const o = st.actors[1] && Math.abs(st.actors[1].x - base.x) < 4.5 ? st.actors[1] : undefined;
       at = o ? [F[0] * 0.7 + o.x * 0.3, hh - 0.5, F[1] * 0.7 + o.z * 0.3] : [F[0], hh - 0.5, F[1]];
       dist = (n >= 2 ? 6.2 : 5.2) * (0.8 + 0.2 * k0);
       camY = hh + 0.3;
@@ -711,6 +971,12 @@ function camOf(row: Row, i: number, st: Standing, through: number): TownCam {
         const tall = heap ? 0.8 : ob.kind === 'statue' || ob.kind === 'door' || ob.kind === 'tent' || ob.kind === 'cage' ? 1.4 : ob.kind === 'sign' || ob.kind === 'board' ? 1.6 : 0.55;
         at = [ob.x, tall, ob.z];
         pos = [ob.x + side * (heap ? 1.6 : 1.1), tall + (heap ? 0.9 : 0.35), ob.z + (heap ? 4.2 : tall > 1 ? 3.2 : 2.1)];
+        fov = 48;
+      } else if (row.who.roles[0]?.held === 'balloon') {
+        // A balloon floats over their head on its string: look up at it from further back, the person under it
+        // (aimed at the hands, the shot was all shirt: 2026-12-13).
+        at = [F[0], hh + 1.0 * k0, F[1]];
+        pos = [F[0] + side * 0.9, hh + 0.2 * k0, F[1] + 3.6];
         fov = 48;
       } else {
         // What they hold: low, near the hands.
@@ -732,7 +998,8 @@ function camOf(row: Row, i: number, st: Standing, through: number): TownCam {
       break;
     case 'full':
       at = [cx, 1.0 * k0, cz];
-      dist = 6 + spread * 1.2;
+      // Far enough back that two people standing apart both fit the tall frame.
+      dist = Math.max(6 + spread * 1.2, 2 + spread * 3.3);
       // Over their heads, looking down a little: the place and whoever is in it stay in the picture.
       camY = indoor ? 2.1 : 2.9;
       fov = 56;
@@ -822,7 +1089,8 @@ function camOf(row: Row, i: number, st: Standing, through: number): TownCam {
     }
     default: {
       // mid: waist up, a little towards whoever else is there.
-      const o = st.actors[1];
+      // (Not toward someone still off at the side, walking in: the one on the set would leave the picture.)
+      const o = st.actors[1] && Math.abs(st.actors[1].x - base.x) < 4.5 ? st.actors[1] : undefined;
       at = o ? [F[0] * 0.7 + o.x * 0.3, hh - 0.5, F[1] * 0.7 + o.z * 0.3] : [F[0], hh - 0.48, F[1]];
       dist = (n >= 3 ? 5 : n === 2 ? 4.4 : 3.7) * (0.8 + 0.2 * k0);
       camY = hh + (indoor ? 0.3 : 0.55);
@@ -948,7 +1216,7 @@ export function overHead(ctx: Ctx, text: string, head: TownHead, color: string):
 }
 
 /** One word at a time, lower case, white with a black edge: the caption this format is known by. */
-export function oneWord(ctx: Ctx, env: Env, b: StoryBeat, local: number, hi: string): void {
+export function oneWord(ctx: Ctx, env: Env, b: StoryBeat, local: number, hi: string, at = Math.round(H * 0.69)): void {
   const raw = b.headline.trim().split(/\s+/).filter(Boolean);
   if (!raw.length) return;
   const hot: boolean[] = [];
@@ -970,7 +1238,7 @@ export function oneWord(ctx: Ctx, env: Env, b: StoryBeat, local: number, hi: str
   font(ctx, size, 900, FONT.meme);
   const w = ctx.measureText(word).width;
   if (w > 900) size = Math.floor((size * 900) / w);
-  const y = Math.round(H * 0.69);
+  const y = at;
   const pop = lerp(1.1, 1, easeOut(prog(local, times[idx], 0.07)));
   ctx.save();
   ctx.translate(W / 2, y);
@@ -1032,7 +1300,164 @@ function paperShadow(ctx: Ctx, x: number, y: number, w: number, h: number, color
   ctx.restore();
 }
 
+/** "mom> where are you / me> at the movies": who sent each one (me = the owner of the phone) and what it says. */
+export function textsOf(value: string): Array<{ from: string; text: string }> {
+  return value
+    .split(/\s*\/\s*/)
+    .map((m) => {
+      const k = m.indexOf('>');
+      const from = k > 0 ? m.slice(0, k).trim().toLowerCase() : 'them';
+      return { from: from || 'them', text: (k > 0 ? m.slice(k + 1) : m).trim() };
+    })
+    .filter((m) => m.text)
+    .slice(0, 6);
+}
+
+const SANS = 'Helvetica, Arial, sans-serif';
+const cap1 = (w: string): string => w.charAt(0).toUpperCase() + w.slice(1);
+
+function roundRect(ctx: Ctx, x: number, y: number, w: number, h: number, r: number): void {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+/** A phone held up to the camera, its chat filling in as the row goes (our own plain look: blue on the right for the
+ *  owner, grey on the left for the others, the other person's name and a round initial at the top). */
+function drawTexts(ctx: Ctx, value: string, mood: TownMood, through: number, i: number): void {
+  const raw = textsOf(value);
+  const senders = [...new Set(raw.map((m) => m.from))];
+  const owner = senders.includes('me') ? 'me' : (senders[1] ?? '');
+  const msgs = raw.map((m) => ({ from: m.from === owner ? 'me' : m.from, text: m.text }));
+  const night = mood === 'night';
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, night ? '#0B1024' : '#3A3F4E');
+  bg.addColorStop(1, night ? '#1C1A33' : '#6A6074');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+  for (let k = 0; k < 14; k++) {
+    ctx.fillStyle = `rgba(255,${200 + Math.round(hash(k * 2.1) * 50)},${150 + Math.round(hash(k * 3.7) * 80)},${0.06 + hash(k) * 0.08})`;
+    ctx.beginPath();
+    ctx.arc(hash(k * 5.3 + i) * W, hash(k * 7.9 + i) * H, 60 + hash(k * 1.3) * 120, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const zoom = 1 + 0.04 * through;
+  ctx.translate(W / 2, H * 0.5);
+  ctx.scale(zoom, zoom);
+  ctx.rotate((hash(i * 4.7 + 2) - 0.5) * 0.04);
+  const PW = 900;
+  const PH = 1700;
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.55)';
+  ctx.shadowBlur = 60;
+  ctx.shadowOffsetY = 24;
+  ctx.fillStyle = '#121216';
+  roundRect(ctx, -PW / 2, -PH / 2, PW, PH, 90);
+  ctx.fill();
+  ctx.restore();
+  const SX = -PW / 2 + 24;
+  const SY = -PH / 2 + 24;
+  const SW = PW - 48;
+  const SH = PH - 48;
+  ctx.save();
+  roundRect(ctx, SX, SY, SW, SH, 70);
+  ctx.clip();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(SX, SY, SW, SH);
+  // The top: back arrow, the other person's initial and name.
+  const others = [...new Set(msgs.filter((m) => m.from !== 'me').map((m) => m.from))];
+  const who = others.length > 1 ? others.map(cap1).join(', ') : cap1(others[0] ?? 'them');
+  ctx.fillStyle = '#F4F4F7';
+  ctx.fillRect(SX, SY, SW, 250);
+  ctx.fillStyle = '#D9D9DE';
+  ctx.fillRect(SX, SY + 250, SW, 2);
+  ctx.fillStyle = '#2F80ED';
+  font(ctx, 64, 500, SANS);
+  ctx.textAlign = 'left';
+  ctx.fillText('‹', SX + 34, SY + 150);
+  const hue = Math.round(hash(who.length * 3.1 + (who.charCodeAt(0) || 0)) * 360);
+  ctx.fillStyle = `hsl(${hue},45%,62%)`;
+  ctx.beginPath();
+  ctx.arc(0, SY + 118, 54, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#FFFFFF';
+  font(ctx, 52, 700, SANS);
+  ctx.textAlign = 'center';
+  ctx.fillText(who.charAt(0), 0, SY + 136);
+  ctx.fillStyle = '#1C1C1E';
+  font(ctx, 34, 600, SANS);
+  ctx.fillText(who.length > 22 ? who.slice(0, 21) + '…' : who, 0, SY + 222);
+  // The messages, each one in when its turn in the row comes; the newest at the bottom once they fill the screen.
+  const n = msgs.length;
+  const shown = msgs.map((_, k) => clamp01((through - (0.04 + (k / Math.max(1, n)) * 0.8)) / 0.06));
+  const FS = 60;
+  const MAXW = SW * 0.74;
+  type Laid = { lines: string[]; w: number; h: number; mine: boolean; name: string; k: number };
+  const laid: Laid[] = msgs.map((m, k) => {
+    font(ctx, FS, 400, SANS);
+    const lines = wrap(ctx, m.text, MAXW - 64).slice(0, 5);
+    const w = Math.min(MAXW, Math.max(...lines.map((l) => ctx.measureText(l).width)) + 64);
+    const name = m.from !== 'me' && others.length > 1 ? cap1(m.from) : '';
+    return { lines, w, h: lines.length * FS * 1.22 + 40 + (name ? 40 : 0), mine: m.from === 'me', name, k };
+  });
+  const GAP = 22;
+  const top = SY + 290;
+  const bottom = SY + SH - 60;
+  const inNow = laid.filter((l) => shown[l.k] > 0);
+  let total = inNow.reduce((a, l) => a + l.h + GAP, 0);
+  let y = Math.min(top, bottom - total);
+  for (const l of inNow) {
+    const k = shown[l.k];
+    const pop = easeOut(k);
+    const x = l.mine ? SX + SW - 34 - l.w : SX + 34;
+    let by = y;
+    if (l.name) {
+      ctx.fillStyle = '#8E8E93';
+      font(ctx, 30, 500, SANS);
+      ctx.textAlign = 'left';
+      ctx.fillText(l.name, x + 20, by + 28);
+      by += 40;
+    }
+    const bh = l.h - (l.name ? 40 : 0);
+    ctx.save();
+    ctx.translate(l.mine ? x + l.w : x, by + bh);
+    ctx.scale(0.6 + 0.4 * pop, 0.6 + 0.4 * pop);
+    ctx.globalAlpha = Math.min(1, k * 2);
+    ctx.translate(l.mine ? -l.w : 0, -bh);
+    ctx.fillStyle = l.mine ? '#2F80ED' : '#E9E9EB';
+    roundRect(ctx, 0, 0, l.w, bh, 40);
+    ctx.fill();
+    ctx.fillStyle = l.mine ? '#FFFFFF' : '#1C1C1E';
+    font(ctx, FS, 400, SANS);
+    ctx.textAlign = 'left';
+    l.lines.forEach((line, q) => ctx.fillText(line, 32, 20 + FS * 0.92 + q * FS * 1.22));
+    ctx.restore();
+    y += l.h + GAP;
+  }
+  total = 0;
+  // The last one read, under the owner's newest message.
+  const lastMine = [...inNow].reverse().find((l) => l.mine);
+  if (lastMine && lastMine === inNow[inNow.length - 1] && shown[lastMine.k] >= 1) {
+    ctx.fillStyle = '#8E8E93';
+    font(ctx, 28, 500, SANS);
+    ctx.textAlign = 'right';
+    ctx.fillText('Read', SX + SW - 40, y + 14);
+  }
+  ctx.restore();
+  ctx.textAlign = 'center';
+}
+
 export function drawInsert(ctx: Ctx, p: TownProp, mood: TownMood, through: number, i: number): void {
+  if (p.kind === 'texts') {
+    ctx.save();
+    drawTexts(ctx, p.value, mood, through, i);
+    ctx.restore();
+    return;
+  }
   const tilt = (hash(i * 4.7 + 2) - 0.5) * 0.09;
   const zoom = 1 + 0.07 * through;
   // "_" = a blank sheet.
@@ -1263,6 +1688,118 @@ function foreground(ctx: Ctx, row: Row, i: number, local: number): void {
   ctx.restore();
 }
 
+/** A phone call seen from both ends (call=PLACE, 2026-12-13): the first one on top where the row is set, the second
+ *  one at the bottom at the other place, each waist up with the phone at the ear, a dark bar between them with the
+ *  time on the call. Each half is the middle of its own picture, cut round the head. */
+function drawCall(ctx: Ctx, beats: StoryBeat[], all: Row[], i: number, t: number, st: Standing, where: string, hi: string): void {
+  const row = all[i];
+  const b = beats[i];
+  const local = t - b.start;
+  const asked = where.trim().toLowerCase();
+  const other: TownPlace = isTownPlace(asked) && asked !== row.place ? asked : row.place === 'home' ? 'kitchen' : 'home';
+  let j = i;
+  while (j > 0 && all[j - 1].props.some((p) => p.kind === 'call')) j--;
+  const since = Math.max(0, t - beats[j].start);
+  const sides: Array<{ place: TownPlace; k: number; top: number }> = [
+    { place: row.place, k: 0, top: 0 },
+    { place: other, k: 1, top: H / 2 },
+  ];
+  for (const side of sides) {
+    const a: TownActor = { ...st.actors[side.k], headTo: 0 };
+    if (side.k === 1) {
+      // Over there: in a seat of that place if it has seats (the car, the couch), else standing in the middle of it.
+      const sb = TOWN_SPOT[other];
+      const q = TOWN_SEATS[other]?.[0];
+      if (q) {
+        a.x = sb.x + q.x;
+        a.z = sb.z + q.z;
+        a.y = q.top ? q.top - 0.24 * a.look.scale : 0;
+        a.seated = q.top > 0;
+        a.yaw = q.yaw;
+        a.move = 'sit';
+      } else {
+        a.x = sb.x + 0.2;
+        a.z = sb.z + 0.5;
+        a.y = 0;
+        a.seated = false;
+        a.yaw = -16;
+        if (a.move === 'sit') a.move = 'idle';
+      }
+    } else if (!a.seated && a.move !== 'sit') a.yaw = 16;
+    if (a.move === 'idle' || a.move === 'talk' || a.move === 'phone') {
+      a.move = 'call';
+      a.from = null;
+      a.blend = 1;
+    } else a.onPhone = true;
+    const half: Standing = { actors: [a], crowd: null, thing: null, objects: side.k === 0 ? st.objects : [], locals: [], flying: side.k === 0 ? st.flying : [], mess: side.k === 0 ? st.mess : [] };
+    const r2: Row = { ...row, place: side.place, shot: 'mid', who: { ...row.who, roles: [row.who.roles[side.k]] } };
+    const cam = camOf(r2, i + side.k * 0.5, half, clamp01(local / b.dur));
+    const out = renderTown({ t, place: side.place, mood: row.mood, cam, dof: true, actors: half.actors, crowd: null, thing: null, objects: half.objects, locals: [], flying: half.flying, mess: half.mess, made: curMade, flat: flatPeople }, hi);
+    const sw = out.canvas.width;
+    const sh = out.canvas.height;
+    const head = out.heads[0];
+    const cy = Math.max(0, Math.min(sh / 2, (head ? head.y : 0.35) * sh - sh * 0.2));
+    const lift = row.mood === 'night' ? 2.6 : row.mood === 'day' ? 1.1 : 1.6;
+    if (row.grade) ctx.filter = row.grade === 'red' ? `grayscale(1) contrast(1.3) brightness(${lift})` : 'grayscale(1) contrast(1.1)';
+    ctx.drawImage(out.canvas, 0, cy, sw, sh / 2, 0, side.top, W, H / 2);
+    ctx.filter = 'none';
+    if (head) {
+      const h2: TownHead = { ...head, y: side.top / H + head.y - cy / sh, top: side.top / H + head.top - cy / sh };
+      const role = row.who.roles[side.k];
+      townMarks(ctx, h2, role.face ?? '', local);
+      const mine = row.props.filter((p) => p.who === role.name || (!p.who && side.k === 0));
+      const said = mine.find((p) => p.kind === 'bubble');
+      const thought = mine.find((p) => p.kind === 'think');
+      const over = mine.find((p) => p.kind === 'over');
+      const minY = side.top + 200;
+      if (said) bubble(ctx, said.value, h2, false, local, minY);
+      else if (thought) bubble(ctx, thought.value, h2, true, local, minY);
+      else if (over) overHead(ctx, over.value, h2, hi);
+    }
+  }
+  gradeOver(ctx, row.grade);
+  // The bar between the two ends, and the call on it: a green phone and how long they have been talking.
+  ctx.fillStyle = '#0B0C10';
+  ctx.fillRect(0, H / 2 - 7, W, 14);
+  const secs = Math.floor(since);
+  const label = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+  font(ctx, 44, 700, SANS);
+  const tw = ctx.measureText(label).width;
+  const pw = tw + 130;
+  const ph = 84;
+  const px = 36;
+  const py = H / 2 - ph / 2;
+  ctx.fillStyle = 'rgba(18,19,24,0.94)';
+  roundRect(ctx, px, py, pw, ph, ph / 2);
+  ctx.fill();
+  ctx.fillStyle = '#34C759';
+  ctx.beginPath();
+  ctx.arc(px + 44, H / 2, 28, 0, Math.PI * 2);
+  ctx.fill();
+  // The handset: a bar with an ear and a mouth piece, tipped.
+  ctx.save();
+  ctx.translate(px + 44, H / 2);
+  ctx.rotate(-0.75);
+  ctx.fillStyle = '#FFFFFF';
+  roundRect(ctx, -15, -4, 30, 8, 4);
+  ctx.fill();
+  roundRect(ctx, -17, -4, 9, 15, 3);
+  ctx.fill();
+  roundRect(ctx, 8, -4, 9, 15, 3);
+  ctx.fill();
+  ctx.restore();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, px + 88, H / 2 + 2);
+  // Darker towards the bottom, where the platform's own text sits.
+  const g = ctx.createLinearGradient(0, H * 0.74, 0, H);
+  g.addColorStop(0, 'rgba(6,6,10,0)');
+  g.addColorStop(1, 'rgba(6,6,10,0.45)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, H * 0.74, W, H * 0.26);
+}
+
 function draw(ctx: Ctx, env: Env): void {
   const beats = storyBeats(env.fields);
   if (!beats.length) return;
@@ -1300,6 +1837,20 @@ function draw(ctx: Ctx, env: Env): void {
     curMade = parseWorld(worldSrc);
   }
   const st = standing(beats, all, i, t, cast, seed, thingKind);
+  const call = row.props.find((p) => p.kind === 'call');
+  if (call && st.actors.length >= 2) {
+    flatPeople = str(env.fields, 'people') === 'flat';
+    drawCall(ctx, beats, all, i, t, st, call.value, hi);
+    // The words go on the bar between the two ends, off both faces.
+    bigWord(ctx, b.a, local, 300, hi);
+    const m = str(env.fields, 'captions') || 'one';
+    if (m === 'one') oneWord(ctx, env, b, local, hi, Math.round(H / 2));
+    else if (m !== 'off') captions(ctx, env, b, local, Math.round(H / 2), hi);
+    ctx.restore();
+    fxPost(ctx, b, local);
+    markLightFrame(false);
+    return;
+  }
   // A long line gets a second angle on a word near its middle, so no shot runs much past two seconds.
   const cut = splitAt(b, row);
   const second = cut !== null && local >= cut;
@@ -1310,7 +1861,7 @@ function draw(ctx: Ctx, env: Env): void {
   const through = cut === null ? local / b.dur : second ? (local - cut) / (b.dur - cut) : local / cut;
   flatPeople = str(env.fields, 'people') === 'flat';
   const cam = camOf(shotRow, second ? i + 0.5 : i, react ? { ...st, actors: [st.actors[1], st.actors[0], ...st.actors.slice(2)] } : st, clamp01(through));
-  const out = renderTown({ t, place: row.place, mood: row.mood, cam, dof: shotRow.shot === 'mid' || shotRow.shot === 'close' || shotRow.shot === 'over' || shotRow.shot === 'face' || shotRow.shot === 'it' || shotRow.shot === 'eyes' || shotRow.shot === 'thing' || shotRow.shot === 'thru', actors: st.actors, crowd: st.crowd, thing: st.thing, objects: st.objects, locals: st.locals, made: curMade, planes: row.planes, events: eventsOf(all, beats, i, t, st.objects), flat: str(env.fields, 'people') === 'flat' }, hi);
+  const out = renderTown({ t, place: row.place, mood: row.mood, cam, dof: shotRow.shot === 'mid' || shotRow.shot === 'close' || shotRow.shot === 'over' || shotRow.shot === 'face' || shotRow.shot === 'it' || shotRow.shot === 'eyes' || shotRow.shot === 'thing' || shotRow.shot === 'thru', actors: st.actors, crowd: st.crowd, thing: st.thing, objects: st.objects, locals: st.locals, flying: st.flying, mess: st.mess, made: curMade, planes: row.planes, events: eventsOf(all, beats, i, t, st.objects), flat: str(env.fields, 'people') === 'flat' }, hi);
   // Red: the shapes have to stay readable under the red, so a night picture is lifted first.
   const lift = row.mood === 'night' ? 2.6 : row.mood === 'day' ? 1.1 : 1.6;
   if (row.grade) ctx.filter = row.grade === 'red' ? `grayscale(1) contrast(1.3) brightness(${lift})` : 'grayscale(1) contrast(1.1)';
@@ -1355,6 +1906,24 @@ function draw(ctx: Ctx, env: Env): void {
     else if (over) overHead(ctx, over.value, out.thing, hi);
   }
 
+  // A Reddit story's post card (rows flagged card): one card across a run of such rows, its title their sentences.
+  const card = str(env.fields, 'reddit').trim();
+  if (card && b.tags.includes('card')) {
+    let s = i;
+    let e = i;
+    while (s > 0 && beats[s - 1].tags.includes('card')) s--;
+    while (e < beats.length - 1 && beats[e + 1].tags.includes('card')) e++;
+    const meta = card.split('·').map((x) => x.trim()).filter(Boolean);
+    const votes = (meta.find((m) => m.includes(';')) ?? '').split(';').map((x) => x.trim());
+    const by = meta.filter((m, k) => k > 0 && !m.includes(';')).join(' · ') || 'u/anonymous';
+    const title = beats.slice(s, e + 1).map((x) => x.headline.replace(/\*/g, '').trim()).join(' ');
+    const end = beats[e].start + beats[e].dur;
+    redditCard(ctx, { sub: meta[0] || 'r/stories', by, ups: votes[0] ?? '', comments: votes[1] ?? '', title, part: str(env.fields, 'part') }, t - beats[s].start, end - beats[s].start, 700);
+    ctx.restore();
+    fxPost(ctx, b, local);
+    markLightFrame(false);
+    return;
+  }
   bigWord(ctx, b.a, local, 520, hi);
   const mode = str(env.fields, 'captions') || 'one';
   if (mode === 'one') oneWord(ctx, env, b, local, hi);

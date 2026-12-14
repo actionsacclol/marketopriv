@@ -235,6 +235,9 @@ function paceOf(al: { chars: string[]; starts: number[]; ends: number[] } | unde
   return span > 0.3 ? idx.length / span : 0;
 }
 
+/** The reel being voiced now (renders run one at a time): its lines share one model. */
+let elFor: { reel?: string; full?: boolean } = {};
+
 /** A line runs this much faster than the reel's usual pace before it is re-voiced (ElevenLabs often rushes the opening line). */
 const PACE_RUSHED = 1.12;
 /** Most lines re-voiced per reel for pace, so a bad day costs little. */
@@ -256,7 +259,7 @@ function wordStarts(al: { chars: string[]; starts: number[]; ends: number[] } | 
 async function speakEleven(key: string, say: string, tune: VoiceTune, speed: number, prev: string, next: string): Promise<{ file: string; dur: number; pace: number; words?: number[]; note?: string }> {
   // A lifted voice (voice_rise): read slower, then played back faster by the same factor.
   const factor = riseFactor(tune);
-  const r = await window.marketo.eleven.tts({ voice: tune.voice.slice(3), text: spokenText(say), speed: readSpeed(speed, factor), prev, next });
+  const r = await window.marketo.eleven.tts({ voice: tune.voice.slice(3), text: spokenText(say), speed: readSpeed(speed, factor), prev, next, ...elFor });
   if (!r.ok || !r.data) throw new Error(r.message ?? 'ElevenLabs failed.');
   const pace = paceOf(r.data.alignment) * factor;
   const buf = await new OfflineAudioContext(1, SAMPLE_RATE, SAMPLE_RATE).decodeAudioData(r.data.audio.slice().buffer);
@@ -364,7 +367,7 @@ async function buyTakes(want: StoryBeat[], old: VoiceCache, tune: VoiceTune, got
       const next = want.slice(lastI + 1, lastI + 5).map((b) => b.say).join(' ');
       let r: Awaited<ReturnType<typeof window.marketo.eleven.tts>>;
       try {
-        r = await window.marketo.eleven.tts({ voice: tune.voice.slice(3), text, speed: readSpeed(tune.speed, factor), prev, next });
+        r = await window.marketo.eleven.tts({ voice: tune.voice.slice(3), text, speed: readSpeed(tune.speed, factor), prev, next, ...elFor });
       } catch {
         continue;
       }
@@ -637,6 +640,8 @@ async function buyEleven(reel: Reel, old: VoiceCache, onStatus?: (s: string) => 
 const mixing = new Map<string, Promise<string>>();
 
 async function build(reel: Reel, onStatus?: (s: string) => void, final = false): Promise<Reel> {
+  // Every line of this reel by one ElevenLabs model; the town style always on the full one.
+  elFor = { reel: `${reel.id}:${Date.now()}`, full: reel.preset === 'town' };
   const old = readVoiceCache(reel.fields.vo_cache);
   if (final && reel.fields.voiceover === true) {
     const el = await buyEleven(reel, old, onStatus);

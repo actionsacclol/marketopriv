@@ -60,7 +60,7 @@ export function followUpDue(reels: Reel[], a: Pick<IgAccount, 'handle'>, sites: 
 export function followUpLine(w: Winner, siteLabel: string, secs: number | null): string {
   const hook = HOOK_STYLES.find((h) => h.id === w.reel.hookStyle);
   const bits = [w.reel.style ? `style "${w.reel.style}"` : '', hook ? `hook style "${hook.id}"` : '', secs ? `about ${Math.round(secs)} s` : ''].filter(Boolean).join(', ');
-  return `DOUBLE DOWN: "${w.reel.title}" [${w.reel.id}] did ${w.lift.toFixed(1)}x this account's usual on ${siteLabel} (${w.views} views). Make this run's first new reel a follow-up of it${bits ? ` (${bits})` : ''}: a part 2 when its story leaves room, else the same angle and opening on a fresh topic. create_reel with follow_up_of "${w.reel.id}" so the hub knows it is done.`;
+  return `DOUBLE DOWN: "${w.reel.title}" [${w.reel.id}] did ${w.lift.toFixed(1)}x this account's usual on ${siteLabel} (${w.views} views). Make this run's first new reel a follow-up of it${bits ? ` (${bits})` : ''}: ${w.reel.preset === 'town' ? 'its Part 2 (a town story: the hub copies the narrator, the people, the town and the creature; a new trouble that its ending set up)' : 'a part 2 when its story leaves room, else the same angle and opening on a fresh topic'}. create_reel with follow_up_of "${w.reel.id}" so the hub knows it is done.`;
 }
 
 export interface Laggard {

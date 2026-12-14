@@ -296,7 +296,7 @@ export default function Setup() {
         </div>
 
         <div>
-        <Section title="Krypt Boost Mode" description="Marketo users growing each other on #kryptcc. On for everyone from the start.">
+        <Section title="Krypt Boost Mode" description="Marketo users growing each other on the Krypt Network tags. On for everyone from the start.">
           <Card>
             <BoostButton />
           </Card>

@@ -43,6 +43,7 @@ const api: MarketoApi = {
     exportLogs: () => ipcRenderer.invoke('app:exportLogs'),
     llmsTxt: (action) => ipcRenderer.invoke('app:llmsTxt', action),
     pickFile: (kind) => ipcRenderer.invoke('app:pickFile', kind),
+    pickFiles: (kind) => ipcRenderer.invoke('app:pickFiles', kind),
     pickDirectory: () => ipcRenderer.invoke('app:pickDirectory'),
     copyText: (t) => ipcRenderer.invoke('app:copyText', t),
     mediaUrl: (p) => `marketo://media/${encodeURIComponent(p)}`,
@@ -120,6 +121,12 @@ const api: MarketoApi = {
     add: (input) => ipcRenderer.invoke('refs:add', input),
     update: (id, patch) => ipcRenderer.invoke('refs:update', id, patch),
     delete: (id) => ipcRenderer.invoke('refs:delete', id),
+  },
+  docs: {
+    read: (p) => ipcRenderer.invoke('docs:read', p),
+    add: (input) => ipcRenderer.invoke('docs:add', input),
+    update: (id, patch) => ipcRenderer.invoke('docs:update', id, patch),
+    delete: (id) => ipcRenderer.invoke('docs:delete', id),
   },
   perf: {
     get: () => ipcRenderer.invoke('perf:get'),

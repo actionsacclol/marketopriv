@@ -71,8 +71,8 @@ export function BoostButton(): JSX.Element {
       </button>
       <p className="max-w-xl text-xs leading-relaxed text-krypt-muted">
         {on
-          ? 'Your accounts visit #kryptcc on YouTube, TikTok, Instagram, Facebook and Pinterest a few days a week and watch, like, save and comment on other Marketo users’ posts, and they do the same on yours, so it grows your accounts too. Your new posts carry #kryptcc so they find them. It stays light and counts in your daily limits.'
-          : 'Off: your accounts skip #kryptcc and your new posts go out without it, so other Marketo users don’t find them. Turn it on and everyone watches, likes and comments on each other’s posts, yours included, which grows your accounts too.'}
+          ? 'Your accounts visit the Krypt Network tags (#kryptcc, #krypt, #marketo, #kryptmarketo, #marketokrypt, #yuhgo) on YouTube, TikTok, Instagram, Facebook and Pinterest a few days a week and watch, like, save and comment on other Marketo users’ posts, and they do the same on yours, so it grows your accounts too. Each new post carries one of the tags, picked at random, so they find it. It stays light, counts in your daily limits, and a tag a platform restricts is paused there by itself.'
+          : 'Off: your accounts skip the Krypt Network tags and your new posts go out without them, so other Marketo users don’t find them. Turn it on and everyone watches, likes and comments on each other’s posts, yours included, which grows your accounts too.'}
       </p>
     </div>
   );

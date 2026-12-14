@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Clapperboard, Copy, Images, Trash2, Upload } from 'lucide-react';
+import { Clapperboard, Copy, FileText, Images, Trash2, Upload } from 'lucide-react';
+import { addDocument } from '../render/fileImport';
 import type { RefVideo } from '@shared/types';
 import { aspectOf, nearestAccent } from '@shared/refStyle';
 import { Card, Empty, GhostButton, PrimaryButton, Section } from '../components/ui';
@@ -102,6 +103,12 @@ function RefCard({ r }: { r: RefVideo }) {
           <Trash2 className="h-3.5 w-3.5" /> {confirm ? 'Click again to remove' : 'Remove'}
         </GhostButton>
       </div>
+      {r.transcript && (
+        <details className="rounded-lg border border-white/10 bg-black/20 px-3 py-2 text-xs text-white/75">
+          <summary className="cursor-pointer text-krypt-muted hover:text-white">What is said in it</summary>
+          <pre className="mt-2 max-h-[220px] overflow-auto whitespace-pre-wrap font-sans leading-relaxed">{r.transcript}</pre>
+        </details>
+      )}
       {frames && (
         <div className="space-y-2">
           <div className="text-[11px] text-krypt-muted">The opening, frame by frame:</div>
@@ -109,6 +116,60 @@ function RefCard({ r }: { r: RefVideo }) {
           <div className="text-[11px] text-krypt-muted">One frame per section:</div>
           <img src={url(r.sheets.shots)} className="w-full rounded-lg border border-white/10" />
         </div>
+      )}
+    </Card>
+  );
+}
+
+/** Documents and pictures the user gave the hub (Kip's chat, the style maker): any AI reads them with get_document. */
+function DocsCard() {
+  const list = useApp((s) => s.db!.docs) ?? [];
+  const toast = useApp((s) => s.toast);
+  const [sure, setSure] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const add = async (): Promise<void> => {
+    const paths = await window.marketo.app.pickFiles('doc');
+    if (!paths.length) return;
+    setAdding(true);
+    for (const p of paths) {
+      try {
+        const x = await addDocument(p);
+        toast('ok', `Kept "${x.name}". Your AI can read it now.`);
+      } catch (e) {
+        toast('error', (e as Error).message);
+      }
+    }
+    setAdding(false);
+  };
+  const remove = async (id: string): Promise<void> => {
+    const r = await window.marketo.docs.delete(id);
+    setSure(null);
+    if (!r.ok) toast('error', r.message ?? 'Could not remove it.');
+  };
+  return (
+    <Card className="space-y-3">
+      <div className="flex items-center gap-2">
+        <div className="text-sm font-semibold text-white">Documents · {list.length}</div>
+        <GhostButton small className="ml-auto" disabled={adding} onClick={() => void add()}>
+          <Upload className="h-3.5 w-3.5" /> {adding ? 'Reading…' : 'Add'}
+        </GhostButton>
+      </div>
+      <p className="text-xs leading-relaxed text-krypt-muted">Hook lists, scripts, brand guides and pictures you gave Kip or a style. Your AI reads them when a style or you name them. Your original files are never changed.</p>
+      {list.length === 0 ? (
+        <p className="text-xs text-white/50">None yet. Drop files in Kip's chat or in Styles &gt; Create new style.</p>
+      ) : (
+        <ul className="max-h-[360px] space-y-1.5 overflow-auto">
+          {list.map((d) => (
+            <li key={d.id} className="group flex items-center gap-2 rounded-lg border border-white/10 bg-black/20 px-3 py-2 text-xs" title={d.preview}>
+              <FileText className="h-3.5 w-3.5 shrink-0 text-krypt-muted" />
+              <span className="min-w-0 flex-1 truncate text-white/85">{d.name}</span>
+              <span className="shrink-0 text-[11px] text-krypt-muted">{d.kind === 'image' ? 'picture' : `${d.words.toLocaleString('en-US')} words`}</span>
+              <button aria-label={`Remove ${d.name}`} onClick={() => (sure === d.id ? void remove(d.id) : setSure(d.id))} className={cls('shrink-0 rounded px-1 py-0.5', sure === d.id ? 'bg-rose-500/20 text-rose-200' : 'text-white/40 hover:bg-white/10 hover:text-white')}>
+                {sure === d.id ? 'Remove?' : <Trash2 className="h-3 w-3" />}
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
     </Card>
   );
@@ -182,7 +243,8 @@ export function RefVideosView() {
           </div>
         )}
       </Section>
-      <div>
+      <div className="space-y-4">
+        <DocsCard />
         <Card className="space-y-2 text-sm text-white/80">
           <div className="text-sm font-semibold text-white">How "edit like this" works</div>
           <p>

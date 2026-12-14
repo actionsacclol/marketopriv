@@ -19,7 +19,7 @@ import { setWaterFrame } from './kit/water';
 import { airFor, makeAir, type Air, type AirKind } from './kit/air';
 import { makeGrass, makeTree, setWind, type TreeKind } from './kit/foliage';
 import type { BloxMove } from '@shared/blox';
-import { TOWN_CROWD_MAX, TOWN_INDOORS, type TownForm, type TownTurn, townAutoLook, townLook, type TownFace, type TownHeld, type TownLook, type TownMood, type TownMove, type TownObject, type TownPlace, type TownThing, type TownThingMove } from '@shared/town';
+import { DOOR_KNOCKS, THROW_RELEASE, TOWN_CROWD_MAX, TOWN_INDOORS, type TownForm, type TownTurn, townAutoLook, townLook, type TownFace, type TownHeld, type TownLook, type TownMood, type TownMove, type TownObject, type TownAnimal, isTownAnimal, type TownPlace, type TownThing, type TownThingMove } from '@shared/town';
 import { perfNow } from '../lib/perf';
 import { makeRenderer } from './char3d';
 import { WORLDS, WORLD_ENV, worldMood, type World, type WorldKit } from './townWorlds';
@@ -29,6 +29,7 @@ import { MADE_SLOTS, type MadeSlot, type MadeWorld } from '@shared/townWorld';
 
 const isMadeSlot = (p: string): p is MadeSlot => (MADE_SLOTS as readonly string[]).includes(p);
 import { cardFor, dropCard, flatLight, flatTint, paintFlat, type FlatCard, type FlatFace } from './flatPeople';
+import { animalCard, animalCollar, animalSize, animalSpec, herdSpots, paintAnimal, type AnimalCard } from './flatAnimals';
 import { KEYS, act, buildAvatar, canvasTex, faceTexture, full, hash, snap, type Act, type Avatar, type Eyes, type FaceExtra, type Kit, type Mouth } from './blox3d';
 
 // The town: one small map with named places (a street of houses, the main character's front yard, a shop row, the
@@ -92,9 +93,54 @@ export const TOWN_SPOT: Record<TownPlace, { x: number; z: number }> = {
   trench: { x: 13400, z: 0 },
   airfield: { x: 13800, z: 0 },
   lab: { x: 320, z: 300 },
+  cinema: { x: 360, z: 300 },
+  store: { x: 400, z: 300 },
+  diner: { x: 440, z: 300 },
+  living: { x: 480, z: 300 },
+  drive: { x: 520, z: 300 },
 };
+
+/** A real seat in a place: where (from its spot), which way the one in it faces, and how high its top is (0 = the
+ *  body's own little seat, at a table). */
+export interface TownSeat {
+  x: number;
+  z: number;
+  yaw: number;
+  top: number;
+}
+/** The seats of the places that have them, best first (2026-12-13): whoever sits takes the next free one. */
+export const TOWN_SEATS: Partial<Record<TownPlace, TownSeat[]>> = {
+  cinema: [
+    ...[-0.62, 0.62, -1.87, 1.87].map((x) => ({ x, z: 1.0, yaw: 0, top: 0.5 })),
+    ...[-0.62, 0.62, -1.87, 1.87].map((x) => ({ x, z: -0.9, yaw: 0, top: 0.85 })),
+    ...[-3.12, 3.12].map((x) => ({ x, z: 1.0, yaw: 0, top: 0.5 })),
+    ...[-0.62, 0.62, -1.87, 1.87].map((x) => ({ x, z: -2.75, yaw: 0, top: 1.2 })),
+  ],
+  diner: [
+    { x: -1.05, z: -0.3, yaw: 55, top: 0.5 },
+    { x: 1.05, z: -0.3, yaw: -55, top: 0.5 },
+    { x: -0.5, z: -1.45, yaw: 10, top: 0.52 },
+    { x: 0.5, z: -1.45, yaw: -10, top: 0.52 },
+  ],
+  living: [
+    { x: -0.65, z: -1.6, yaw: 8, top: 0.62 },
+    { x: 0.65, z: -1.6, yaw: -8, top: 0.62 },
+    { x: 2.95, z: -0.3, yaw: -55, top: 0.6 },
+    { x: -1.85, z: -1.6, yaw: 12, top: 0.62 },
+    { x: 1.85, z: -1.6, yaw: -12, top: 0.62 },
+  ],
+  // Through the windshield: the driver is on the right of the picture (the left of the car), the passenger beside them.
+  drive: [
+    { x: 0.72, z: 0, yaw: 0, top: 0.62 },
+    { x: -0.72, z: 0, yaw: 0, top: 0.62 },
+    { x: 0.7, z: -1.5, yaw: 0, top: 0.7 },
+    { x: -0.7, z: -1.5, yaw: 0, top: 0.7 },
+  ],
+};
+/** The road under the car (the drive place): it runs by a little every frame. */
+let driveRoad: THREE.CanvasTexture | null = null;
 /** What a room adds to the usual indoor light: how dim it is, and a light that is on at any hour. */
-const ROOM_LIGHT: Partial<Record<TownPlace, { dim: number; lamp: number }>> = { cell: { dim: 0.72, lamp: 10 }, basement: { dim: 0.42, lamp: 30 }, throne: { dim: 0.8, lamp: 18 } };
+const ROOM_LIGHT: Partial<Record<TownPlace, { dim: number; lamp: number }>> = { cinema: { dim: 0.5, lamp: 16 }, cell: { dim: 0.72, lamp: 10 }, basement: { dim: 0.42, lamp: 30 }, throne: { dim: 0.8, lamp: 18 } };
 /** Where the street lamp of a place stands, from its spot (null = none: the hill and the woods are dark at night). */
 const LAMP: Record<TownPlace, [number, number] | null> = {
   hall: null,
@@ -132,6 +178,11 @@ const LAMP: Record<TownPlace, [number, number] | null> = {
   trench: [-4, 1.5],
   airfield: [-8, -4],
   lab: null,
+  cinema: null,
+  store: null,
+  diner: null,
+  living: null,
+  drive: null,
   street: [-4.2, -1.3],
   home: [2.6, -2.4],
   shops: [-4.2, -1.5],
@@ -160,8 +211,10 @@ export interface TownActor {
   talk: number;
   x: number;
   z: number;
-  /** Lifted off the ground (in bed). */
+  /** Lifted off the ground (in bed, in a seat). */
   y?: number;
+  /** In a real seat (a room's own): the body's own little seat is not shown. */
+  seated?: boolean;
   /** Degrees: 0 = facing the camera side, 180 = back to it. */
   yaw: number;
   face: TownFace | '';
@@ -170,6 +223,10 @@ export interface TownActor {
   rope?: [number, number, number];
   /** The head turned (degrees, on top of the body) towards whoever is talking. */
   headTo?: number;
+  /** The baby in their arms is crying (flag babycry). */
+  cry?: boolean;
+  /** On a phone call (call=): the phone at the ear, whatever else they do. */
+  onPhone?: boolean;
 }
 
 /** Somebody who belongs to the place (a walker, a shopper, a guard): one of the townsfolk the crowd is made of. */
@@ -206,7 +263,11 @@ export interface TownFrame {
   actors: TownActor[];
   crowd: { n: number; form?: TownForm; turn?: TownTurn | ''; move: TownMove; face: TownFace | ''; held: TownHeld | ''; x: number; z: number; seed: number; /** Seconds since the crowd began this move (climbers go up with it). */ local?: number; /** The wall they climb: its face and its height. */ climb?: { z: number; top: number; x: number } } | null;
   thing: { kind: Exclude<TownThing, 'none'>; move: TownThingMove; local: number; dur: number; x: number; z: number; yaw: number; /** Below the ground (standing in the sea, in a chasm). */ y?: number } | null;
-  objects: Array<{ kind: TownObject; text: string; x: number; z: number; /** How far a pile or crack has grown (rows, 0 up). */ grow?: number }>;
+  objects: Array<{ kind: TownObject | TownAnimal; text: string; x: number; z: number; /** How far a pile or crack has grown (rows, 0 up). */ grow?: number; /** A door: how far open (0 shut, 1 wide) and how hard it shakes. */ open?: number; jolt?: number; /** An animal on a leash: whose hand (index in actors) and which way it faces along x (+1 / -1). */ lead?: number; face?: number }>;
+  /** Things in the air: thrown, flying across (where, and how far round they have spun). */
+  flying?: Array<{ held: TownHeld; x: number; y: number; z: number; spin: number }>;
+  /** What thrown things left on the floor: a splash and pieces, food, money, the thing itself. */
+  mess?: Array<{ held: TownHeld; x: number; z: number; seed: number }>;
   /** The people who belong to the place (not shown with a crowd). */
   locals?: TownLocal[];
   /** The story's own world, when the place is one of its (w1 ... w6). */
@@ -519,7 +580,7 @@ export interface Mood {
 const MOODS: Record<TownMood, Mood> = {
   day: { top: '#1F63CF', mid: '#5FA9EE', low: '#C9E6FF', fog: '#CBE5FB', fogNear: 55, fogFar: 230, sun: '#FFF3DA', sunPower: 2.7, sunAt: [-7, 11, 7], hemiSky: '#DCEBFF', hemiGround: '#7F8F6C', hemi: 0.95, fill: 0.12, fillColor: '#FFFFFF', cloud: '#FFFFFF', glow: 0, env: 0.35 },
   sunset: { top: '#2B2C78', mid: '#E9875C', low: '#FFD39B', fog: '#F3B98E', fogNear: 40, fogFar: 190, sun: '#FFA45E', sunPower: 2.5, sunAt: [-10, 4.2, 5], hemiSky: '#FFC29A', hemiGround: '#55465E', hemi: 0.62, fill: 0.22, fillColor: '#FFD9B0', cloud: '#FFB89A', glow: 0.7, env: 0.25 },
-  night: { top: '#050A24', mid: '#12235E', low: '#2C4C92', fog: '#16275A', fogNear: 30, fogFar: 150, sun: '#97B0FF', sunPower: 1.3, sunAt: [6, 10, 5], hemiSky: '#6C88F2', hemiGround: '#182050', hemi: 0.85, fill: 0.5, fillColor: '#9FB4FF', cloud: '#2A3A70', glow: 1, env: 0.12 },
+  night: { top: '#050A24', mid: '#12235E', low: '#2C4C92', fog: '#16275A', fogNear: 30, fogFar: 150, sun: '#97B0FF', sunPower: 1.55, sunAt: [6, 10, 5], hemiSky: '#6C88F2', hemiGround: '#182050', hemi: 1.0, fill: 0.62, fillColor: '#9FB4FF', cloud: '#2A3A70', glow: 1, env: 0.12 },
   snow: { top: '#8E9BAD', mid: '#B9C4D2', low: '#E2E8F0', fog: '#DCE4EE', fogNear: 14, fogFar: 70, sun: '#EAF1FA', sunPower: 0.95, sunAt: [-4, 12, 6], hemiSky: '#DDE6F2', hemiGround: '#B9C2CE', hemi: 1.2, fill: 0.22, fillColor: '#EEF4FC', cloud: '#A7B2C0', glow: 0.5, env: 0.34 },
   rain: { top: '#55606F', mid: '#8591A0', low: '#B5BEC8', fog: '#A9B3BE', fogNear: 16, fogFar: 85, sun: '#DCE6F2', sunPower: 0.85, sunAt: [-4, 12, 6], hemiSky: '#C3CDD8', hemiGround: '#5C6258', hemi: 1.05, fill: 0.18, fillColor: '#E6EEF8', cloud: '#77828F', glow: 0.55, env: 0.3 },
 };
@@ -540,6 +601,22 @@ function hangRope(st: Stage, i: number, top: THREE.Vector3, hand: THREE.Vector3)
   m.position.copy(top).addScaledVector(d, 0.5);
   m.scale.set(1, Math.max(0.01, len), 1);
   m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
+}
+
+/** A dog's leash: a thin red line from its collar to the hand that holds it, sagging a little. */
+function leashLine(st: Stage, i: number, a: THREE.Vector3, b: THREE.Vector3): void {
+  let m = st.leashes[i];
+  if (!m) {
+    m = new THREE.Mesh(new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(), new THREE.Vector3(0, 1, 0)), 1, 0.016, 6), new THREE.MeshStandardMaterial({ color: '#C8453A', roughness: 0.6 }));
+    m.castShadow = true;
+    st.scene.add(m);
+    st.leashes[i] = m;
+  }
+  const mid = a.clone().lerp(b, 0.5);
+  mid.y -= Math.min(0.25, a.distanceTo(b) * 0.12);
+  m.geometry.dispose();
+  m.geometry = new THREE.TubeGeometry(new THREE.QuadraticBezierCurve3(a, mid, b), 12, 0.016, 6);
+  m.visible = true;
 }
 
 const OWN: Partial<Record<TownMove, (u: number) => Act>> = {
@@ -596,6 +673,22 @@ const OWN: Partial<Record<TownMove, (u: number) => Act>> = {
   // Hanging off an edge by the hands (or a rope): both arms straight up, legs dangling and kicking.
   hang: (u) => ({ p: { la: 172 + 4 * s(u * 1.7), ra: 172 - 4 * s(u * 1.7), lo: 4, ro: 4, ll: 10 + 14 * s(u * 2.6), rl: -4 - 14 * s(u * 2.6 + 1.3), lean: 3 * s(u * 0.8), hp: -10, tilt: 3 * s(u * 0.6) }, eyes: 'scared', mouth: 'o' }),
   ring: (u) => ({ p: { ra: 152 + 16 * s(u * 13), ro: 10 + 6 * s(u * 13 + 1), la: -6, lo: 5, lean: -3, hp: -6 }, eyes: 'open', mouth: 'open' }),
+  // Overarm: the arm goes up and back, then whips forward; it lets go at THROW_RELEASE and follows through.
+  throw: (u) => {
+    const wind = Math.min(1, u / (THROW_RELEASE * 0.75));
+    const fling = Math.min(1, Math.max(0, (u - THROW_RELEASE * 0.75) / (THROW_RELEASE * 0.5)));
+    const rest = Math.min(1, Math.max(0, (u - THROW_RELEASE - 0.7) / 0.5));
+    return { p: { ra: (30 + 170 * wind - 165 * fling) * (1 - rest) + 10 * rest, ro: 6, la: 20 + 30 * fling - 40 * rest, lo: 10, lean: -10 * wind + 24 * fling * (1 - rest), twist: -22 * wind + 30 * fling * (1 - rest), ll: 22 * fling * (1 - rest), rl: -14 * fling * (1 - rest), hp: -4 }, eyes: 'angry', mouth: fling > 0 && rest < 1 ? 'open' : 'flat' };
+  },
+  // Knocking on a door: the fist raps at the same moments the door shakes, then they wait.
+  knock: (u) => {
+    let rap = 0;
+    for (const k of DOOR_KNOCKS) rap = Math.max(rap, Math.exp(-(((u - k + 0.03) / 0.05) ** 2)));
+    const done = Math.min(1, Math.max(0, (u - 1.05) / 0.4));
+    return { p: { ra: (108 - 18 * rap) * (1 - done) + 8 * done, ro: -14 * (1 - done) + 5 * done, lean: 4 + 5 * rap * (1 - done), hp: -4, la: -4, lo: 5 }, eyes: 'open', mouth: 'flat' };
+  },
+  // A phone held to the ear, the head leaning into it, the other hand moving a little as they talk.
+  call: (u) => ({ p: { ra: 156, ro: -7, hr: 9 + 2 * s(u * 0.8), hp: 3, la: -2 + 12 * Math.max(0, s(u * 0.9)), lo: 10, lean: 2 }, eyes: 'open', mouth: 'flat', phone: true }),
 };
 const townAct = (move: TownMove, u: number, talk: number): Act => OWN[move]?.(u) ?? act(move as BloxMove, u, talk, false);
 
@@ -685,9 +778,14 @@ interface Stage {
   bodies: Map<string, Body>;
   /** Ropes people hang on, reused frame to frame. */
   hangRopes: THREE.Mesh[];
+  leashes: THREE.Mesh[];
+  flyers: Map<string, THREE.Object3D>;
+  messes: Map<string, THREE.Group>;
   crowd: Body[];
   things: Partial<Record<Exclude<TownThing, 'none'>, Thing>>;
-  objects: Map<TownObject, { g: THREE.Group; text: THREE.MeshStandardMaterial | null; key: string; flame?: THREE.Object3D; grow?: (n: number) => void }>;
+  /** The animals, painted on cards (one list per kind, as many as the biggest herd so far). */
+  animals: Map<TownAnimal, AnimalCard[]>;
+  objects: Map<TownObject, TownObj>;
   blobGeo: THREE.CircleGeometry;
   blobMat: THREE.MeshBasicMaterial;
   /** This frame draws the people flat (the 2.5D style). */
@@ -1552,6 +1650,242 @@ function build(fast: boolean): Stage {
     b.box(3, 0.04, 0.4, WARM, x - 2.2, 4.53, z - 3.2);
   });
 
+  // A movie theater seen from the screen (2026-12-13, for Reddit stories; turned round the same day so the faces show):
+  // rows of red seats facing the camera, stepping up to the back wall, the projector's beam over them, the film's
+  // cold light on the faces.
+  const beam = new THREE.Mesh(
+    new THREE.ConeGeometry(3.4, 10, 24, 1, true),
+    new THREE.MeshBasicMaterial({ color: '#FFF1C9', transparent: true, opacity: 0.06, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+  );
+  beam.rotation.x = -Math.PI / 2 - 0.1;
+  beam.position.set(TOWN_SPOT.cinema.x, 4.0, TOWN_SPOT.cinema.z + 0.4);
+  const filmLight = new THREE.PointLight('#A9C8FF', 9, 16, 1.4);
+  filmLight.position.set(TOWN_SPOT.cinema.x, 2.6, TOWN_SPOT.cinema.z + 5.5);
+  room(
+    'cinema',
+    '#3A2433',
+    mat('#4A1824', 0.98),
+    PER.planks,
+    0,
+    '',
+    (b, x, z) => {
+      const SEAT = mat('#B3261E', 0.8);
+      const DARK = mat('#5C1714', 0.85);
+      const STEP = mat('#3E1520', 0.95);
+      for (const [zr, rise] of [[1.0, 0], [-0.9, 0.35], [-2.75, 0.7]] as const) {
+        if (rise) b.box(11.8, rise, 1.85, STEP, x, rise / 2, z + zr - 0.1);
+        for (const sx of [-4.37, -3.12, -1.87, -0.62, 0.62, 1.87, 3.12, 4.37]) {
+          const cx = x + sx;
+          b.box(1.0, 0.14, 0.72, SEAT, cx, rise + 0.43, z + zr);
+          b.box(1.0, 1.0, 0.16, SEAT, cx, rise + 0.95, z + zr - 0.42);
+          b.box(0.86, 0.36, 0.5, DARK, cx, rise + 0.18, z + zr - 0.05);
+          b.box(0.12, 0.3, 0.72, DARK, cx + 0.57, rise + 0.62, z + zr);
+        }
+      }
+      // The projector's window up on the back wall, little lights on the side walls, the exit sign.
+      b.box(1.1, 0.62, 0.05, new THREE.MeshBasicMaterial({ color: '#FFF3C4' }), x, 4.5, z - 4.47);
+      for (const sx of [-1, 1]) for (let i = 0; i < 3; i++) b.box(0.08, 0.34, 0.22, WARM, x + sx * 5.98, 3.3, z - 3 + i * 3);
+      b.box(1, 0.36, 0.08, new THREE.MeshBasicMaterial({ color: '#3FB950' }), x - 5.2, 4.9, z - 4.45);
+    },
+    beam,
+    filmLight,
+  );
+
+  // A supermarket (2026-12-13): aisles running away from the camera, shelves full of goods, freezers glowing at the
+  // back, a checkout lane by the camera, carts.
+  room('store', '#E9E6DE', tmat('tile', '#E4E1D8'), PER.tile, 0, '', (b, x, z) => {
+    const SHELF = mat('#D4D8DE', 0.55, 0.2);
+    const GOODS = ['#E5484D', '#F5C518', '#3FB950', '#4C8FD1', '#F08A24', '#8E5BD0', '#F4F1EA', '#2BB3A3'].map((c) => mat(c, 0.7));
+    for (const sx of [-1, 1]) {
+      for (const ax of [2.1, 4.75]) {
+        const cx = x + sx * ax;
+        b.box(0.5, 2.4, 4.0, SHELF, cx, 1.2, z - 2.6);
+        for (let lv = 0; lv < 4; lv++) {
+          const y = 0.18 + lv * 0.55;
+          b.box(0.98, 0.05, 4.0, SHELF, cx, y, z - 2.6);
+          for (let n = 0; n < 11; n++) {
+            const h = 0.2 + hash(n * 3.3 + lv * 1.7 + ax) * 0.22;
+            for (const face of [-1, 1]) b.box(0.2, h, 0.3, GOODS[Math.floor(hash(sx * 31 + ax * 7 + lv * 13 + n + face) * 8)], cx + face * 0.37, y + 0.025 + h / 2, z - 4.45 + n * 0.36);
+          }
+        }
+        b.box(1.4, 0.42, 0.06, mat('#1F5FBF', 0.6), cx - sx * 1.3, 4.25, z - 1.6);
+        b.box(0.9, 0.1, 0.07, WHITE, cx - sx * 1.3, 4.27, z - 1.6);
+      }
+    }
+    // Freezers along the back wall, their glass doors lit.
+    b.box(3.4, 2.5, 0.5, mat('#C9D2DC', 0.5, 0.2), x, 1.25, z - 4.35);
+    for (let i = 0; i < 3; i++) b.box(1.0, 2.0, 0.04, new THREE.MeshBasicMaterial({ color: '#DDF2FF' }), x - 1.1 + i * 1.1, 1.3, z - 4.08);
+    // Long lights on the ceiling.
+    for (const sx of [-3.4, 0, 3.4]) b.box(0.3, 0.06, 9, new THREE.MeshBasicMaterial({ color: '#FFFFFF' }), x + sx, 5.58, z + 0.5);
+    // A checkout lane by the camera on the left, a line of carts on the right.
+    counterParts((w, h, d, m, px, py, pz) => b.box(w, h, d, m, x - 5.0 + px, py, z + 1.2 + pz), mat);
+    for (let i = 0; i < 3; i++) cartParts((w, h, d, m, px, py, pz) => b.box(w, h, d, m, x + 4.9 + px, py, z + 0.4 + i * 0.5 + pz), mat);
+  });
+
+  // A restaurant (2026-12-13): the table in the middle that people sit at (chairs each side, a booth bench behind),
+  // booths and their lamps along the walls, a counter at the back, a menu board over it.
+  room('diner', '#EAD9BF', tmat('tile', '#E9E2D2'), PER.tile, 3.6, '#C23B30', (b, x, z) => {
+    const BOOTH = mat('#B3261E', 0.55);
+    const TOP = mat('#EDE8DC', 0.45);
+    const CHROME = mat('#B8BEC6', 0.3, 0.6);
+    const table = (tx: number, tz: number): void => {
+      b.box(1.3, 0.08, 1.0, TOP, tx, 1.0, tz);
+      b.box(1.34, 0.05, 1.04, CHROME, tx, 0.95, tz);
+      b.cyl(0.06, 0.06, 0.95, 8, CHROME, tx, 0.48, tz);
+      b.cyl(0.32, 0.32, 0.04, 16, CHROME, tx, 0.02, tz);
+    };
+    // The middle table, two plates and two glasses, two chairs and the bench behind.
+    table(x, z - 0.35);
+    for (const sx of [-1, 1]) {
+      b.cyl(0.2, 0.2, 0.025, 18, WHITE, x + sx * 0.36, 1.055, z - 0.3);
+      b.box(0.18, 0.06, 0.12, mat(sx < 0 ? '#E9A23B' : '#7FB04A', 0.8), x + sx * 0.36, 1.09, z - 0.3);
+      b.cyl(0.055, 0.045, 0.2, 10, mat('#DCE8F2', 0.15), x + sx * 0.4, 1.14, z - 0.66);
+      b.box(0.62, 0.1, 0.6, BOOTH, x + sx * 1.05, 0.45, z - 0.3);
+      b.cyl(0.04, 0.04, 0.4, 6, CHROME, x + sx * 1.05, 0.2, z - 0.3);
+      b.box(0.1, 0.75, 0.6, BOOTH, x + sx * 1.38, 0.85, z - 0.3);
+    }
+    b.box(2.0, 0.46, 0.62, BOOTH, x, 0.24, z - 1.5);
+    b.box(2.0, 1.15, 0.22, BOOTH, x, 0.88, z - 1.9);
+    // Booths and their tables along both walls, a lamp over each.
+    for (const sx of [-1, 1]) {
+      for (const bz of [-3.2, 0.6]) {
+        table(x + sx * 4.6, z + bz);
+        for (const dz of [-0.85, 0.85]) {
+          b.box(1.5, 0.46, 0.55, BOOTH, x + sx * 4.6, 0.24, z + bz + dz);
+          b.box(1.5, 1.1, 0.2, BOOTH, x + sx * 4.6, 0.85, z + bz + dz * 1.28);
+        }
+      }
+    }
+    for (const [lx, lz] of [[0, -0.35], [-4.6, -3.2], [4.6, -3.2], [-4.6, 0.6], [4.6, 0.6]]) {
+      b.box(0.02, 2.2, 0.02, METAL, x + lx, 4.6, z + lz);
+      b.cyl(0.12, 0.42, 0.34, 14, mat('#C2873A', 0.5, 0.3), x + lx, 3.4, z + lz);
+      b.box(0.2, 0.08, 0.2, WARM, x + lx, 3.24, z + lz);
+    }
+    // The counter at the back with its stools, the menu board over it.
+    b.box(5.2, 1.1, 0.7, mat('#7A3B2E', 0.7), x, 0.55, z - 3.9);
+    b.box(5.4, 0.08, 0.85, TOP, x, 1.12, z - 3.85);
+    b.box(3.6, 1.1, 0.06, mat('#22252B', 0.8), x, 3.6, z - 4.48);
+    for (let i = 0; i < 5; i++) b.box(2.4 - (i % 2) * 0.7, 0.07, 0.02, mat('#F4F1EA', 0.8), x - 0.3, 3.95 - i * 0.18, z - 4.44);
+  });
+
+  // A living room (2026-12-13): the couch facing the camera (the seats people sit in), an armchair, the TV on its
+  // stand, a rug, lamps, family photos over the couch.
+  room('living', '#D9CDB8', tmat('planks', '#9C7650'), PER.planks, -3.6, '#6E8FB8', (b, x, z) => {
+    const SOFA = mat('#5B6E8C', 0.9);
+    const SOFA2 = mat('#4C5D78', 0.9);
+    b.box(4.6, 0.42, 1.0, SOFA2, x, 0.21, z - 1.75);
+    for (const cx of [-1.5, 0, 1.5]) b.box(1.46, 0.2, 0.92, SOFA, x + cx, 0.52, z - 1.68);
+    b.box(4.6, 0.85, 0.32, SOFA2, x, 0.85, z - 2.28);
+    for (const cx of [-1.5, 0, 1.5]) b.box(1.4, 0.55, 0.2, SOFA, x + cx, 1.0, z - 2.08);
+    for (const sx of [-1, 1]) b.box(0.32, 0.72, 1.0, SOFA2, x + sx * 2.45, 0.36, z - 1.75);
+    // The armchair, turned in.
+    b.box(1.1, 0.42, 1.0, SOFA2, x + 2.95, 0.21, z - 0.3, 0, -0.96);
+    b.box(1.0, 0.2, 0.9, SOFA, x + 2.95, 0.5, z - 0.3, 0, -0.96);
+    b.box(1.1, 0.8, 0.26, SOFA2, x + 3.33, 0.85, z - 0.55, 0, -0.96);
+    // The rug, a low table to the side, the TV on its stand on the left.
+    b.box(5, 0.02, 3, mat('#B9854F', 0.95), x, 0.012, z - 0.5);
+    b.box(4.4, 0.022, 2.4, mat('#D9B07A', 0.95), x, 0.014, z - 0.5);
+    b.box(1.6, 0.6, 0.6, DARKWOOD, x - 4.6, 0.3, z - 0.9, 0, 0.9);
+    b.box(1.9, 1.1, 0.08, mat('#15171C', 0.3), x - 4.55, 1.2, z - 0.95, 0, 0.9);
+    b.box(1.75, 0.96, 0.02, new THREE.MeshBasicMaterial({ color: '#3B5C8F' }), x - 4.5, 1.2, z - 0.9, 0, 0.9);
+    for (const sx of [-1, 1]) {
+      b.box(0.6, 0.6, 0.6, WOOD, x + sx * 3.1, 0.3, z - 2.0);
+      b.cyl(0.04, 0.04, 0.6, 6, METAL, x + sx * 3.1, 0.9, z - 2.0);
+      b.cyl(0.18, 0.3, 0.36, 12, mat('#F1E4C8', 0.9), x + sx * 3.1, 1.36, z - 2.0);
+    }
+    // Family photos over the couch, a plant in the corner.
+    for (const [px, py, w, h] of [[-1.3, 3.1, 0.8, 1.0], [0, 3.3, 1.1, 0.8], [1.3, 3.0, 0.7, 0.9]]) {
+      b.box(w, h, 0.06, DARKWOOD, x + px, py, z - 4.45);
+      b.box(w - 0.14, h - 0.14, 0.02, mat(['#9DB9D6', '#E3C48F', '#B7D3A8'][Math.round(px + 1.3) % 3], 0.8), x + px, py, z - 4.41);
+    }
+    b.cyl(0.3, 0.24, 0.6, 12, mat('#C26B3A', 0.8), x + 5.2, 0.3, z - 3.8);
+    for (let i = 0; i < 7; i++) b.box(0.12, 0.9, 0.3, mat('#3F8A44', 0.8), x + 5.2 + Math.cos(i) * 0.15, 1.05, z - 3.8 + Math.sin(i) * 0.15, Math.sin(i) * 0.5, i, Math.cos(i) * 0.4);
+  });
+
+  // Inside a car (2026-12-13), seen through the windshield: the driver and a passenger in front, a back seat, the road
+  // running away behind them through the back window (it moves: renderTown), fields each side, the hood at the bottom.
+  {
+    const { x, z } = TOWN_SPOT.drive;
+    const b = new Batch();
+    const BODY = mat('#4A78B8', 0.35, 0.3);
+    const SEATM = mat('#3A3D45', 0.9);
+    const DASH = mat('#26282D', 0.7);
+    const GLASS = new THREE.MeshStandardMaterial({ color: '#2A3A4C', roughness: 0.15, metalness: 0.3, transparent: true, opacity: 0.28 });
+    b.box(2.7, 0.2, 4.8, DASH, x, 0.32, z - 0.1);
+    for (const sx of [-1, 1]) {
+      b.box(0.12, 1.0, 4.0, BODY, x + sx * 1.36, 0.82, z - 0.3);
+      b.box(0.14, 1.4, 0.14, BODY, x + sx * 1.3, 1.82, z + 1.42, -0.36);
+      b.box(0.14, 1.2, 0.14, BODY, x + sx * 1.33, 1.85, z - 0.75);
+      b.box(0.16, 1.3, 0.16, BODY, x + sx * 1.3, 1.85, z - 2.25, 0.3);
+      b.box(0.04, 0.95, 3.6, GLASS, x + sx * 1.34, 1.78, z - 0.4);
+      // The front seats: cushion, back, headrest.
+      b.box(0.9, 0.16, 0.8, SEATM, x + sx * 0.72, 0.54, z - 0.02);
+      b.box(0.9, 1.0, 0.18, SEATM, x + sx * 0.72, 1.12, z - 0.5, 0.12);
+      b.box(0.5, 0.3, 0.14, SEATM, x + sx * 0.72, 1.78, z - 0.62);
+    }
+    b.box(2.8, 0.12, 3.5, BODY, x, 2.52, z - 0.55);
+    b.box(2.7, 0.32, 0.14, BODY, x, 1.22, z - 2.45);
+    // The back seat.
+    b.box(2.4, 0.18, 0.8, SEATM, x, 0.61, z - 1.5);
+    b.box(2.4, 0.95, 0.2, SEATM, x, 1.12, z - 1.98);
+    // The dashboard, the console, the wheel in front of the driver, the mirror.
+    b.box(2.62, 0.34, 0.6, DASH, x, 1.06, z + 1.05);
+    b.box(2.62, 0.62, 0.4, DASH, x, 0.6, z + 1.2);
+    b.box(0.36, 0.5, 1.0, DASH, x, 0.62, z + 0.45);
+    b.add(new THREE.TorusGeometry(0.26, 0.035, 8, 24), DASH, x + 0.72, 1.36, z + 0.74, -0.55);
+    b.cyl(0.04, 0.04, 0.4, 6, DASH, x + 0.72, 1.28, z + 0.92, -0.55);
+    b.box(0.42, 0.12, 0.05, DASH, x, 2.3, z + 1.18);
+    // The hood, the wheels under it all.
+    b.box(2.7, 0.14, 1.4, BODY, x, 1.06, z + 2.0, 0.07);
+    for (const sx of [-1, 1]) for (const wz of [1.75, -1.65]) b.add(new THREE.CylinderGeometry(0.38, 0.38, 0.3, 16), mat('#1E1F24', 0.9), x + sx * 1.32, 0.38, z + wz, 0, 0, Math.PI / 2);
+    // The road (moving), the fields each side of it, the sky and hills far behind.
+    driveRoad = canvasTex(256, 1024, (g) => {
+      g.fillStyle = '#5E8C3E';
+      g.fillRect(0, 0, 256, 1024);
+      for (let i = 0; i < 260; i++) {
+        g.fillStyle = i % 2 ? 'rgba(40,80,30,0.35)' : 'rgba(150,190,90,0.3)';
+        const px = hash(i * 1.7) * 256;
+        if (px > 80 && px < 176) continue;
+        g.fillRect(px, hash(i * 2.9) * 1024, 6 + hash(i) * 10, 14 + hash(i * 3.1) * 30);
+      }
+      g.fillStyle = '#4A4D52';
+      g.fillRect(84, 0, 88, 1024);
+      g.fillStyle = '#F4F1EA';
+      g.fillRect(88, 0, 4, 1024);
+      g.fillRect(164, 0, 4, 1024);
+      g.fillStyle = '#F2C230';
+      for (let y = 0; y < 1024; y += 128) g.fillRect(126, y, 4, 64);
+    });
+    driveRoad.wrapS = driveRoad.wrapT = THREE.RepeatWrapping;
+    driveRoad.repeat.set(1, 10);
+    const road = new THREE.Mesh(new THREE.PlaneGeometry(36, 140), new THREE.MeshStandardMaterial({ map: driveRoad, roughness: 0.95 }));
+    road.rotation.x = -Math.PI / 2;
+    road.position.set(x, 0.0, z - 50);
+    const far = canvasTex(1024, 256, (g) => {
+      const sky = g.createLinearGradient(0, 0, 0, 256);
+      sky.addColorStop(0, '#5E9BE0');
+      sky.addColorStop(0.7, '#CFE6F7');
+      g.fillStyle = sky;
+      g.fillRect(0, 0, 1024, 256);
+      g.fillStyle = '#7FA36A';
+      g.beginPath();
+      g.moveTo(0, 256);
+      for (let i = 0; i <= 32; i++) g.lineTo(i * 32, 200 - Math.sin(i * 0.7) * 22 - (i % 4) * 6);
+      g.lineTo(1024, 256);
+      g.fill();
+    });
+    const horizon = new THREE.Mesh(new THREE.PlaneGeometry(260, 64), new THREE.MeshBasicMaterial({ map: far }));
+    horizon.position.set(x, 18, z - 118);
+    // Daylight through the windshield, on their faces.
+    const day = new THREE.PointLight('#FFF3DE', 14, 12, 1.2);
+    day.position.set(x, 2.3, z + 3.2);
+    const g = new THREE.Group();
+    g.add(b.done(true), road, horizon, day);
+    g.visible = false;
+    rooms.drive = g;
+    scene.add(g);
+  }
+
   // ── Lights ──
   const sun = new THREE.DirectionalLight(0xffffff, 2.6);
   sun.castShadow = true;
@@ -1600,7 +1934,7 @@ function build(fast: boolean): Stage {
   const grade = new ShaderPass(GRADE_SHADER);
   composer.addPass(grade);
 
-  return { renderer, composer, ao, bokeh, bloom, grade, scene, camera, fast, kit, sky, skyKit, air: new Map(), dome, fog, sun, hemi, fill: fillLight, lamp, hand, clouds, cloudMat, stars, moon, rain, planes, events, mats, ground, snowBase: new Map(), snowKey: -1, outdoor, worlds: new Map(), wkit, rooms, glassLit, glassDark, bulbs, pane, bodies: new Map(), hangRopes: [], crowd: [], things: {}, objects: new Map(), blobGeo, blobMat, flat: false };
+  return { renderer, composer, ao, bokeh, bloom, grade, scene, camera, fast, kit, sky, skyKit, air: new Map(), dome, fog, sun, hemi, fill: fillLight, lamp, hand, clouds, cloudMat, stars, moon, rain, planes, events, mats, ground, snowBase: new Map(), snowKey: -1, outdoor, worlds: new Map(), wkit, rooms, glassLit, glassDark, bulbs, pane, bodies: new Map(), hangRopes: [], leashes: [], flyers: new Map(), messes: new Map(), crowd: [], things: {}, objects: new Map(), animals: new Map(), blobGeo, blobMat, flat: false };
 }
 
 // ── A body: the avatar, what it wears, what it can hold ─────────────────────
@@ -1620,6 +1954,14 @@ function makeBody(st: Stage, look: TownLook): Body {
   if (has('glasses')) {
     const dark = mat('#17141D', 0.4);
     for (const sx of [-1, 1]) av.head.add(box(0.21, 0.03, 0.03, dark, sx * 0.115, 0.38, 0.275), box(0.21, 0.03, 0.03, dark, sx * 0.115, 0.23, 0.275), box(0.03, 0.18, 0.03, dark, sx * 0.02, 0.305, 0.275), box(0.03, 0.18, 0.03, dark, sx * 0.21, 0.305, 0.275));
+  }
+  // Work clothes (2026-12-13): the colours come with the look (townLook); here the name tag, badge, stripe, bow tie.
+  if (has('cashier') || has('scrubs') || has('nametag')) av.torso.add(box(0.2, 0.1, 0.02, mat('#FBFAF5', 0.7), 0.2, 0.62, 0.21));
+  if (has('police') || has('security')) av.torso.add(box(0.12, 0.14, 0.03, has('police') ? gold : mat('#C9CED6', 0.3, 0.6), 0.2, 0.62, 0.21));
+  if (has('paramedic')) av.torso.add(box(0.82, 0.08, 0.42, mat('#E8E36A', 0.5), 0, 0.48, 0));
+  if (has('waiter')) {
+    av.torso.add(box(0.3, 0.7, 0.02, mat('#F7F7F8', 0.7), 0, 0.42, 0.205));
+    for (const sx of [-1, 1]) av.torso.add(box(0.1, 0.08, 0.03, mat('#141416', 0.6), sx * 0.06, 0.74, 0.22));
   }
   if (has('bow')) for (const sx of [-1, 0, 1]) av.head.add(box(sx ? 0.2 : 0.1, sx ? 0.18 : 0.12, 0.1, mat('#F472B6', 0.7), 0.16 + sx * 0.13, 0.6, 0.12, 0.03));
   if (has('scarf')) av.torso.add(box(0.86, 0.16, 0.48, mat(look.look.hatColor, 0.9), 0, 0.76, 0, 0.05), box(0.18, 0.5, 0.07, mat(look.look.hatColor, 0.9), 0.2, 0.46, 0.23, 0.02));
@@ -1720,6 +2062,83 @@ function heldThing(st: Stage, kind: TownHeld, hi: string): THREE.Object3D {
     ball.scale.y = 1.15;
     ball.castShadow = true;
     add(ball, box(0.012, 1.2, 0.012, mat('#F4F1EA', 0.8), 0, 0.6, 0));
+  } else if (kind === 'baby') {
+    // A baby in a blanket, held in front: a small round bundle with its face turned to the camera.
+    const blanket = new THREE.Mesh(new THREE.SphereGeometry(0.15, 14, 10), mat('#9CC7EA', 0.9));
+    blanket.scale.set(1.3, 0.95, 0.8);
+    blanket.position.set(0, -0.04, 0.14);
+    const skin = new THREE.MeshStandardMaterial({ color: '#F2C9A4', roughness: 0.7 });
+    const face = new THREE.Mesh(new THREE.SphereGeometry(0.075, 14, 10), skin);
+    face.scale.set(1, 1, 0.6);
+    face.position.set(-0.07, 0.02, 0.24);
+    const eyeL = box(0.022, 0.01, 0.01, mat('#2A1E1A', 0.6), -0.095, 0.04, 0.285);
+    const eyeR = box(0.022, 0.01, 0.01, mat('#2A1E1A', 0.6), -0.045, 0.04, 0.285);
+    const lips = box(0.03, 0.02, 0.01, mat('#B5484A', 0.6), -0.07, -0.01, 0.285);
+    const wail = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 8), new THREE.MeshBasicMaterial({ color: '#5A1A1E' }));
+    wail.position.set(-0.07, -0.012, 0.283);
+    wail.scale.set(1, 1, 0.35);
+    wail.visible = false;
+    const arms = [-1, 1].map((sx) => {
+      const arm = new THREE.Mesh(new THREE.SphereGeometry(0.028, 10, 8), skin);
+      arm.position.set(-0.07 + sx * 0.13, 0.04, 0.2);
+      arm.visible = false;
+      return arm;
+    });
+    add(blanket, face, eyeL, eyeR, lips, wail, ...arms);
+    const calm = new THREE.Color('#F2C9A4');
+    const red = new THREE.Color('#EE9A84');
+    g.userData.cry = (on: boolean, t: number): void => {
+      const k = on ? 1 : 0;
+      g.rotation.z = on ? 0.16 * Math.sin(t * 9) + 0.06 * Math.sin(t * 23) : 0;
+      g.position.y = on ? 0.025 * Math.abs(Math.sin(t * 7)) : 0;
+      skin.color.copy(calm).lerp(red, 0.8 * k);
+      eyeL.rotation.z = on ? -0.45 : 0;
+      eyeR.rotation.z = on ? 0.45 : 0;
+      lips.visible = !on;
+      wail.visible = on;
+      wail.scale.set(1, 0.8 + 0.5 * Math.abs(Math.sin(t * 3.1)), 0.35);
+      arms.forEach((arm, n) => {
+        arm.visible = on;
+        arm.position.y = 0.04 + 0.05 * Math.sin(t * 11 + n * 2.1);
+      });
+    };
+  } else if (kind === 'plate') {
+    // A dinner plate held out flat, something on it.
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.16, 0.035, 20), mat('#FBFAF5', 0.4));
+    disc.position.set(0, -0.02, 0.2);
+    add(disc, box(0.2, 0.07, 0.14, mat('#E9A23B', 0.8), -0.03, 0.03, 0.2, 0.03), box(0.08, 0.06, 0.08, mat('#5FA845', 0.8), 0.08, 0.03, 0.24, 0.02));
+  } else if (kind === 'glass') {
+    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.05, 0.16, 12), mat('#E3EEF6', 0.1, 0.1));
+    bowl.position.set(0, 0.16, 0.08);
+    const wine = new THREE.Mesh(new THREE.CylinderGeometry(0.066, 0.05, 0.08, 12), mat('#8E1B2E', 0.3));
+    wine.position.set(0, 0.125, 0.08);
+    add(bowl, wine, box(0.02, 0.14, 0.02, mat('#E3EEF6', 0.1, 0.1), 0, 0.02, 0.08), box(0.1, 0.015, 0.1, mat('#E3EEF6', 0.1, 0.1), 0, -0.05, 0.08));
+  } else if (kind === 'bottle') {
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.3, 12), mat('#2E5E3A', 0.2, 0.1));
+    body.position.set(0, 0.02, 0.08);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.06, 0.16, 10), mat('#2E5E3A', 0.2, 0.1));
+    neck.position.set(0, 0.25, 0.08);
+    add(body, neck, box(0.12, 0.1, 0.02, mat('#F1E4C8', 0.8), 0, 0.02, 0.155));
+  } else if (kind === 'groceries') {
+    add(box(0.42, 0.5, 0.3, mat('#C9A46A', 0.95), 0, -0.2, 0.12, 0.02), box(0.08, 0.4, 0.08, mat('#D9A45A', 0.9), 0.1, 0.12, 0.12, 0.03), box(0.16, 0.2, 0.12, mat('#3FB950', 0.8), -0.08, 0.1, 0.1, 0.05), box(0.12, 0.16, 0.1, mat('#E5484D', 0.7), -0.02, 0.06, 0.18, 0.04));
+  } else if (kind === 'sandwich') {
+    add(box(0.32, 0.07, 0.2, mat('#E6C48A', 0.9), 0, -0.04, 0.12, 0.03), box(0.34, 0.03, 0.22, mat('#6DB04A', 0.8), 0, 0.01, 0.12), box(0.3, 0.03, 0.18, mat('#D7453A', 0.7), 0, 0.04, 0.12), box(0.32, 0.07, 0.2, mat('#E6C48A', 0.9), 0, 0.09, 0.12, 0.03));
+  } else if (kind === 'donut') {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.05, 10, 20), mat('#D9A15A', 0.8));
+    ring.position.set(0, 0.08, 0.12);
+    const icing = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.035, 8, 20), mat('#F28AB8', 0.6));
+    icing.position.set(0, 0.08, 0.145);
+    add(ring, icing);
+  } else if (kind === 'cash') {
+    for (let i = 0; i < 4; i++) {
+      const bill = box(0.34, 0.16, 0.006, mat(i % 2 ? '#7FB077' : '#8CC184', 0.85), 0, 0.06, 0.1 + i * 0.008);
+      bill.rotation.z = -0.35 + i * 0.22;
+      add(bill);
+    }
+  } else if (kind === 'card') add(box(0.2, 0.13, 0.01, mat('#2F6FD0', 0.4, 0.2), 0, 0.08, 0.1), box(0.05, 0.035, 0.012, mat('#E7C24A', 0.35, 0.3), -0.05, 0.09, 0.106));
+  else if (kind === 'receipt') {
+    add(box(0.13, 0.5, 0.006, mat('#FBFAF5', 0.9), 0, -0.1, 0.1));
+    for (let i = 0; i < 6; i++) add(box(0.08 - (i % 3) * 0.015, 0.012, 0.007, mat('#9AA1AB', 0.9), -0.01, 0.08 - i * 0.06, 0.101));
   } else if (kind === 'shovel') add(box(0.05, 1.5, 0.05, mat('#8A5A33', 0.8), 0, 0.2, 0.06), box(0.24, 0.32, 0.03, mat('#9AA1AB', 0.4, 0.3), 0, -0.68, 0.06), box(0.16, 0.05, 0.05, mat('#8A5A33', 0.8), 0, 0.96, 0.06));
   else if (kind === 'bread') {
     add(box(0.5, 0.22, 0.24, mat('#C98A3C', 0.9), 0, 0.02, 0.14, 0.1));
@@ -1803,9 +2222,23 @@ function poseBody(st: Stage, b: Body, a: TownActor, t: number, hi: string): void
   }
   // Walkers are turned the way they go by whoever places them.
   if (a.move === 'walk' || a.move === 'run') p.yaw = 0;
+  // On a call: the phone stays at the ear whatever else they do.
+  if (a.onPhone && a.move !== 'call') {
+    p.ra = 156;
+    p.ro = -7;
+    p.hr += 8;
+    phone = true;
+  }
   if (a.held && a.move !== 'carry') {
     p.ra = Math.max(p.ra, HELD_HIGH.includes(a.held) ? 76 : 50);
     p.ro = Math.min(p.ro, 8);
+    // A baby is held in both arms against the chest, not by one hand like a bag.
+    if (a.held === 'baby' && !a.onPhone) {
+      p.ra = Math.max(p.ra, 64);
+      p.ro = -34;
+      p.la = Math.max(p.la, 58);
+      p.lo = -40;
+    }
   }
   const av = b.av;
   const k = b.scale;
@@ -1832,7 +2265,8 @@ function poseBody(st: Stage, b: Body, a: TownActor, t: number, hi: string): void
   const blinkAt = slot * 3.4 + 0.5 + hash(slot + seed) * 2.4;
   if (eyes === 'open' && Math.abs(t + seed - blinkAt) < 0.06) eyes = 'shut';
   if (a.talk > 0.12) mouth = a.talk > 0.55 ? 'wide' : 'open';
-  b.face = { eyes, mouth, extra };
+  const onCall = phone && (a.move === 'call' || !!a.onPhone);
+  b.face = { eyes, mouth, extra, call: onCall };
   // Flat people: shoulders and hips closer in (a cartoon body), the blocks hidden; the card is painted after the camera is set.
   const flatNow = st.flat;
   av.lArm.position.x = flatNow ? 0.3 : 0.6;
@@ -1845,9 +2279,9 @@ function poseBody(st: Stage, b: Body, a: TownActor, t: number, hi: string): void
     av.face.map = tex;
     av.face.needsUpdate = true;
   }
-  av.seat.visible = seat;
+  av.seat.visible = seat && !a.seated;
   av.desk.visible = desk;
-  av.phone.visible = phone && !a.held;
+  av.phone.visible = phone && !a.held && !(onCall && flatNow);
   av.sign.visible = false;
 
   // The thing in the hand hangs upright whatever the arm does.
@@ -1858,6 +2292,8 @@ function poseBody(st: Stage, b: Body, a: TownActor, t: number, hi: string): void
     b.hand.add(o);
   }
   for (const [kind, o] of b.held) o.visible = kind === a.held;
+  const baby = b.held.get('baby');
+  if (baby?.userData.cry) (baby.userData.cry as (on: boolean, t: number) => void)(a.held === 'baby' && !!a.cry, t + seed);
 
   b.blob.visible = !a.y;
   b.blob.position.set(av.stand.position.x, 0.03, av.stand.position.z);
@@ -1865,7 +2301,114 @@ function poseBody(st: Stage, b: Body, a: TownActor, t: number, hi: string): void
 }
 
 // ── Things that stand in the place ──────────────────────────────────────────
-function objectOf(st: Stage, kind: TownObject): { g: THREE.Group; text: THREE.MeshStandardMaterial | null; key: string; flame?: THREE.Object3D; grow?: (n: number) => void } {
+type Put = (w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number) => void;
+type MatFn = (color: string, rough?: number, metal?: number) => THREE.MeshStandardMaterial;
+
+/** A shop counter seen end on (2026-12-13): long away from the camera, the one serving on its right, the customer on its
+ *  left; a register with its lit screen, a card reader, a few things on the belt. */
+function counterParts(put: Put, mat: MatFn): void {
+  put(0.78, 1.0, 1.5, mat('#2F6FD0', 0.6), 0, 0.5, 0);
+  put(0.9, 0.07, 1.6, mat('#2A2C31', 0.5), 0, 1.035, 0);
+  put(0.8, 0.12, 1.52, mat('#E9EBEF', 0.6), 0, 0.86, 0);
+  put(0.5, 0.02, 0.7, mat('#18191C', 0.8), -0.05, 1.075, 0.35);
+  put(0.34, 0.22, 0.42, mat('#3A3D45', 0.5), 0.14, 1.18, -0.45);
+  put(0.05, 0.28, 0.38, new THREE.MeshBasicMaterial({ color: '#8FE3C0' }) as unknown as THREE.MeshStandardMaterial, 0.33, 1.42, -0.45);
+  put(0.06, 0.32, 0.06, mat('#3A3D45', 0.5), 0.26, 1.28, -0.45);
+  put(0.12, 0.16, 0.1, mat('#22252B', 0.5), -0.25, 1.14, -0.1);
+  put(0.16, 0.14, 0.12, mat('#E5484D', 0.7), -0.1, 1.15, 0.3);
+  put(0.12, 0.2, 0.1, mat('#F5C518', 0.7), 0.08, 1.17, 0.5);
+  put(0.18, 0.1, 0.14, mat('#3FB950', 0.7), -0.12, 1.13, 0.62);
+}
+
+/** A shopping cart, its handle towards the camera. */
+function cartParts(put: Put, mat: MatFn): void {
+  const wire = mat('#B8BEC6', 0.35, 0.6);
+  put(0.7, 0.03, 1.0, wire, 0, 0.55, 0);
+  for (const sx of [-1, 1]) put(0.03, 0.5, 1.0, wire, sx * 0.35, 0.8, 0);
+  for (const sz of [-1, 1]) put(0.7, 0.5, 0.03, wire, 0, 0.8, sz * 0.5);
+  for (let i = -3; i <= 3; i++) for (const sx of [-1, 1]) put(0.035, 0.5, 0.02, wire, sx * 0.36, 0.8, i * 0.14);
+  put(0.76, 0.03, 0.03, wire, 0, 0.92, 0.5);
+  put(0.78, 0.07, 0.07, mat('#D8452E', 0.6), 0, 1.15, 0.64);
+  for (const sx of [-1, 1]) put(0.04, 0.6, 0.04, wire, sx * 0.34, 0.86, 0.58);
+  put(0.6, 0.04, 0.9, wire, 0, 0.2, 0);
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    put(0.04, 0.4, 0.04, wire, sx * 0.3, 0.38, sz * 0.4);
+    put(0.06, 0.14, 0.14, mat('#1E1F24', 0.9), sx * 0.3, 0.08, sz * 0.4);
+  }
+}
+
+/** What a thrown thing leaves on the floor (2026-12-13): a glass, cup or bottle a dark splash and pieces, a plate its
+ *  food and pieces, food on its own in a heap, groceries all over, cash everywhere, anything else lying where it fell. */
+function messOf(st: Stage, held: TownHeld, n: number, hi: string): THREE.Group {
+  const { mat, box } = st.kit;
+  const g = new THREE.Group();
+  const r = (k: number): number => hash(n * 31 + k * 7.7 + held.length * 3.1);
+  const around = (k: number, reach: number): [number, number] => {
+    const a = r(k) * Math.PI * 2;
+    const d = reach * (0.3 + 0.7 * r(k + 50));
+    return [Math.cos(a) * d, Math.sin(a) * d];
+  };
+  const splash: Partial<Record<TownHeld, string>> = { glass: '#9B1B34', cup: '#5A341C', bottle: '#7A4E22', bucket: '#8FB8D8' };
+  const shards: Partial<Record<TownHeld, string>> = { glass: '#DDE9F2', cup: '#F4F1EA', bottle: '#2E5E3A', plate: '#FBFAF5' };
+  const wet = splash[held];
+  if (wet) {
+    const m = new THREE.MeshStandardMaterial({ color: wet, roughness: 0.1, metalness: 0.05 });
+    for (let k = 0; k < 6; k++) {
+      const d = new THREE.Mesh(new THREE.CircleGeometry(k ? 0.1 + r(k) * 0.16 : 0.62, 24), m);
+      d.rotation.x = -Math.PI / 2;
+      const [x, z] = k ? around(k + 10, 0.95) : [0, 0];
+      d.position.set(x, 0.034 + k * 0.0006, z);
+      if (!k) d.scale.set(1.2, 0.75, 1);
+      g.add(d);
+    }
+  }
+  const bits = shards[held];
+  if (bits) {
+    const m = mat(bits, 0.15, 0.1);
+    for (let k = 0; k < 10; k++) {
+      const [x, z] = around(k + 20, 0.7);
+      const b = box(0.04 + r(k + 30) * 0.1, 0.016, 0.03 + r(k + 40) * 0.07, m, x, 0.045, z);
+      b.rotation.y = r(k + 60) * 6;
+      g.add(b);
+    }
+  }
+  const chunk = (cols: string[], count: number, reach: number, size: number): void => {
+    for (let k = 0; k < count; k++) {
+      const [x, z] = around(k + 70, reach);
+      const b = box(size * (0.6 + r(k + 80) * 0.8), size * 0.5, size * (0.6 + r(k + 90) * 0.8), mat(cols[k % cols.length], 0.85), x, size * 0.25, z, 0.02);
+      b.rotation.y = r(k + 100) * 6;
+      g.add(b);
+    }
+  };
+  if (held === 'plate') chunk(['#E9A23B', '#5FA845', '#C8453A'], 6, 0.5, 0.1);
+  else if (held === 'sandwich') chunk(['#E2B878', '#E2B878', '#5FA845', '#C8453A', '#F2D27A'], 5, 0.45, 0.13);
+  else if (held === 'groceries') {
+    chunk(['#C8453A', '#F5C518', '#3FB950', '#E9EBEF', '#D9A45A'], 9, 1.0, 0.14);
+    const bag = box(0.42, 0.3, 0.5, mat('#C9A46A', 0.95), 0, 0.15, 0, 0.02);
+    bag.rotation.y = 0.7;
+    g.add(bag);
+  } else if (held === 'cash' || held === 'coin') {
+    const m = held === 'cash' ? mat('#7FAF6A', 0.85) : mat('#E7C24A', 0.35, 0.4);
+    for (let k = 0; k < 14; k++) {
+      const [x, z] = around(k + 120, 1.1);
+      const b = held === 'cash' ? box(0.2, 0.004, 0.09, m, x, 0.036 + k * 0.002, z) : box(0.07, 0.015, 0.07, m, x, 0.04, z, 0.03);
+      b.rotation.y = r(k + 140) * 6;
+      g.add(b);
+    }
+  } else if (!wet && !bits) {
+    // Anything else lies on its side where it landed.
+    const o = heldThing(st, held, hi);
+    o.rotation.set(0, 0, Math.PI / 2);
+    o.position.y = 0.1;
+    g.add(o);
+  }
+  g.visible = false;
+  return g;
+}
+
+type TownObj = { g: THREE.Group; text: THREE.MeshStandardMaterial | null; key: string; flame?: THREE.Object3D; grow?: (n: number) => void; swing?: (open: number, jolt: number) => void };
+
+function objectOf(st: Stage, kind: TownObject): TownObj {
   const hit = st.objects.get(kind);
   if (hit) return hit;
   const { mat, box } = st.kit;
@@ -1875,6 +2418,7 @@ function objectOf(st: Stage, kind: TownObject): { g: THREE.Group; text: THREE.Me
   let text: THREE.MeshStandardMaterial | null = null;
   let flame: THREE.Object3D | undefined;
   let grow: ((n: number) => void) | undefined;
+  let swing: ((open: number, jolt: number) => void) | undefined;
   const face = (w: number, h: number, x: number, y: number, z: number): void => {
     text = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.85 });
     const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), text);
@@ -1918,10 +2462,63 @@ function objectOf(st: Stage, kind: TownObject): { g: THREE.Group; text: THREE.Me
     g.add(arm);
   } else if (kind === 'door') {
     g.add(box(0.18, 3.1, 0.3, mat('#F4F1EA', 0.8), -0.72, 1.55, 0), box(0.18, 3.1, 0.3, mat('#F4F1EA', 0.8), 0.72, 1.55, 0), box(1.62, 0.18, 0.3, mat('#F4F1EA', 0.8), 0, 3.1, 0));
-    g.add(box(1.26, 2.95, 0.1, mat('#D8452E', 0.6), 0, 1.5, 0), box(0.1, 0.1, 0.1, mat('#E7C24A', 0.35, 0.3), 0.44, 1.45, 0.09));
+    const inside = new THREE.Mesh(new THREE.PlaneGeometry(1.28, 2.97), new THREE.MeshStandardMaterial({ color: '#1C1612', roughness: 1 }));
+    inside.position.set(0, 1.5, -0.13);
+    g.add(inside);
+    // The door swings on its hinge on the left, into the house (away from the camera).
+    const hinge = new THREE.Group();
+    hinge.position.set(-0.63, 0, 0);
+    const knob = mat('#E7C24A', 0.35, 0.3);
+    hinge.add(box(1.26, 2.95, 0.1, mat('#D8452E', 0.6), 0.63, 1.5, 0), box(0.1, 0.1, 0.1, knob, 1.07, 1.45, 0.09), box(0.1, 0.1, 0.1, knob, 1.07, 1.45, -0.09));
+    for (const y of [0.85, 2.15]) hinge.add(box(0.9, 0.04, 0.03, mat('#B83A26', 0.6), 0.63, y, 0.06));
+    g.add(hinge);
+    swing = (open, jolt) => {
+      hinge.rotation.y = open * 1.75 + jolt * 0.05;
+      hinge.position.z = jolt * 0.03;
+      g.rotation.z = jolt * 0.012;
+    };
   } else if (kind === 'table') {
     g.add(box(2.2, 0.08, 1.2, mat('#F4F1EA', 0.9), 0, 1.02, 0), box(2.24, 0.5, 1.24, mat('#D8452E', 0.9), 0, 0.76, 0));
     for (const [x, z] of [[-0.95, -0.45], [0.95, -0.45], [-0.95, 0.45], [0.95, 0.45]]) g.add(box(0.1, 1, 0.1, wood, x, 0.5, z));
+  } else if (kind === 'counter') {
+    counterParts((w, h, d, m, x, y, z) => g.add(box(w, h, d, m, x, y, z, 0.01)), mat);
+  } else if (kind === 'cart') {
+    cartParts((w, h, d, m, x, y, z) => g.add(box(w, h, d, m, x, y, z)), mat);
+  } else if (kind === 'car') {
+    // A parked car, side on: body, cabin, windows, wheels, lights.
+    const paint = mat('#C8453A', 0.3, 0.3);
+    const glass = mat('#22303F', 0.15, 0.4);
+    g.add(box(4.2, 0.72, 1.8, paint, 0, 0.66, 0, 0.12), box(2.3, 0.72, 1.62, paint, -0.25, 1.36, 0, 0.12), box(2.16, 0.5, 1.66, glass, -0.25, 1.38, 0, 0.04));
+    for (const px of [-1.32, -0.25, 0.82]) g.add(box(0.14, 0.52, 1.7, paint, px, 1.38, 0));
+    g.add(box(0.02, 0.5, 1.83, mat('#3A2220', 0.8), 0.3, 0.72, 0), box(0.16, 0.16, 1.84, mat('#C9CED6', 0.25, 0.7), 2.12, 0.42, 0), box(0.16, 0.16, 1.84, mat('#C9CED6', 0.25, 0.7), -2.12, 0.42, 0));
+    for (const sz of [-0.6, 0.6]) g.add(box(0.06, 0.16, 0.32, new THREE.MeshBasicMaterial({ color: '#FFF6D0' }), 2.1, 0.82, sz), box(0.06, 0.14, 0.32, mat('#C0392B', 0.5), -2.1, 0.82, sz));
+    for (const wx of [-1.35, 1.35])
+      for (const wz of [-0.86, 0.86]) {
+        const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.3, 18), mat('#1E1F24', 0.9));
+        tire.rotation.x = Math.PI / 2;
+        tire.position.set(wx, 0.38, wz);
+        tire.castShadow = true;
+        const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.32, 14), mat('#C9CED6', 0.25, 0.7));
+        hub.rotation.x = Math.PI / 2;
+        hub.position.set(wx, 0.38, wz);
+        g.add(tire, hub);
+      }
+  } else if (kind === 'meal') {
+    // A small table laid for two: a white cloth, two plates with food, two glasses of wine, a candle.
+    g.add(box(1.3, 0.06, 1.0, mat('#F4F1EA', 0.9), 0, 1.0, 0), box(1.34, 0.32, 1.04, mat('#ECE6D8', 0.9), 0, 0.84, 0));
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.7, 8), mat('#30343C', 0.5));
+    leg.position.y = 0.35;
+    g.add(leg);
+    for (const sx of [-1, 1]) {
+      const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.16, 0.025, 18), mat('#FBFAF5', 0.4));
+      plate.position.set(sx * 0.36, 1.045, 0.05);
+      const wine = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.045, 0.16, 10), mat('#8E1B2E', 0.3));
+      wine.position.set(sx * 0.4, 1.12, -0.3);
+      g.add(plate, wine, box(0.18, 0.06, 0.12, mat(sx < 0 ? '#E9A23B' : '#7FB04A', 0.8), sx * 0.36, 1.08, 0.05, 0.03));
+    }
+    const candle = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.08, 8), new THREE.MeshBasicMaterial({ color: '#FFD27A' }));
+    candle.position.set(0, 1.25, -0.1);
+    g.add(box(0.06, 0.18, 0.06, mat('#FBFAF5', 0.8), 0, 1.12, -0.1), candle);
   } else if (kind === 'crate') {
     g.add(box(1, 1, 1, mat('#B98548', 0.85), 0, 0.5, 0, 0.03));
     for (const z of [0.505, -0.505]) g.add(box(1.04, 0.12, 0.02, mat('#8F6233', 0.85), 0, 0.86, z), box(1.04, 0.12, 0.02, mat('#8F6233', 0.85), 0, 0.14, z), box(0.12, 0.9, 0.02, mat('#8F6233', 0.85), -0.42, 0.5, z), box(0.12, 0.9, 0.02, mat('#8F6233', 0.85), 0.42, 0.5, z));
@@ -2046,7 +2643,7 @@ function objectOf(st: Stage, kind: TownObject): { g: THREE.Group; text: THREE.Me
   }
   g.visible = false;
   st.scene.add(g);
-  const o = { g, text, key: '', flame, grow };
+  const o = { g, text, key: '', flame, grow, swing };
   st.objects.set(kind, o);
   return o;
 }
@@ -2131,7 +2728,8 @@ const SKY_TMP = new THREE.Color();
 const FINISH: Record<TownMood, { lift: V3; gain: V3; sat: number; contrast: number; vignette: number; bloom: number }> = {
   day: { lift: [0.01, 0.012, 0.025], gain: [1.03, 1.01, 0.98], sat: 1.12, contrast: 1.07, vignette: 0.26, bloom: 0.12 },
   sunset: { lift: [0.03, 0.012, 0.0], gain: [1.08, 0.98, 0.86], sat: 1.16, contrast: 1.07, vignette: 0.34, bloom: 0.12 },
-  night: { lift: [0.0, 0.012, 0.04], gain: [0.95, 1.0, 1.08], sat: 1.0, contrast: 1.1, vignette: 0.45, bloom: 0.4 },
+  // A little brighter since 2026-12-13 (a night creature story went murky on a phone): still night, readable.
+  night: { lift: [0.012, 0.024, 0.055], gain: [0.97, 1.02, 1.1], sat: 1.0, contrast: 1.08, vignette: 0.38, bloom: 0.4 },
   rain: { lift: [0.01, 0.02, 0.035], gain: [0.95, 1.0, 1.04], sat: 0.86, contrast: 1.08, vignette: 0.4, bloom: 0.25 },
   snow: { lift: [0.02, 0.025, 0.04], gain: [0.98, 1.0, 1.04], sat: 0.95, contrast: 1.05, vignette: 0.3, bloom: 0.15 },
 };
@@ -2292,6 +2890,7 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
   st.ground.visible = env.ground !== 'own';
   st.ground.position.set(maker ? spot.x : 210, 0, maker ? 0 : 100);
   for (const id of Object.keys(st.rooms) as TownPlace[]) st.rooms[id]!.visible = id === f.place;
+  if (driveRoad && f.place === 'drive') driveRoad.offset.y = (f.t * 1.6) % 1;
 
   // Rain falls round the camera.
   const snowing = f.mood === 'snow';
@@ -2503,15 +3102,20 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
   if (f.thing) {
     thingRig = st.things[f.thing.kind] ??= buildThing(st.scene, f.thing.kind);
     poseThing(thingRig, f.thing, f.t);
+    // The edge light: strong at night and in the dark places, a hint by day.
+    thingRig.rim.value = f.mood === 'night' ? 0.55 : f.mood === 'rain' || indoor ? 0.3 : 0.1;
   }
 
   // Things standing in the place.
   for (const o of st.objects.values()) o.g.visible = false;
+  for (const cards of st.animals.values()) for (const c of cards) c.mesh.visible = false;
   for (const ob of f.objects) {
+    if (isTownAnimal(ob.kind)) continue;
     const o = objectOf(st, ob.kind);
     o.g.visible = true;
     o.g.position.set(ob.x, 0, ob.z);
     if (o.grow) o.grow(ob.grow ?? 0);
+    if (o.swing) o.swing(ob.open ?? 0, ob.jolt ?? 0);
     const spec = OBJECT_TEXT[ob.kind];
     if (o.text && spec && o.key !== ob.text) {
       o.text.map?.dispose();
@@ -2524,6 +3128,32 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
       if (!lit.at) lit.at = new THREE.Vector3(ob.x, 0.9, ob.z);
     }
   }
+  for (const o of st.flyers.values()) o.visible = false;
+  (f.flying ?? []).forEach((fl, n) => {
+    const key = `${fl.held}#${n}`;
+    let o = st.flyers.get(key);
+    if (!o) {
+      o = heldThing(st, fl.held, hi);
+      st.scene.add(o);
+      st.flyers.set(key, o);
+    }
+    o.visible = true;
+    o.position.set(fl.x, fl.y, fl.z);
+    o.rotation.set(fl.spin, fl.spin * 0.6, fl.spin * 0.3);
+  });
+  for (const g of st.messes.values()) g.visible = false;
+  (f.mess ?? []).forEach((m, n) => {
+    const key = `${m.held}#${n}`;
+    let g = st.messes.get(key);
+    if (!g) {
+      g = messOf(st, m.held, n, hi);
+      st.scene.add(g);
+      st.messes.set(key, g);
+    }
+    g.visible = true;
+    g.position.set(m.x, 0, m.z);
+    g.rotation.y = m.seed;
+  });
   st.hand.intensity = lit.at ? (night ? 16 : M.glow > 0.4 ? 8 : 2.5) * (1 + 0.06 * s(f.t * 19)) : 0;
   if (lit.at) st.hand.position.copy(lit.at);
 
@@ -2539,6 +3169,57 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
   cam.updateMatrixWorld(true);
   // Flat people: each painted on its card, facing this camera, at a resolution that fits its size on screen.
   const tint = flatTint(f.mood, indoor);
+  // Animals: each painted on its card, facing this camera (a herd spread round the spot).
+  {
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion);
+    right.y = 0;
+    if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
+    right.normalize();
+    const up = new THREE.Vector3(0, 1, 0);
+    const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, new THREE.Vector3().crossVectors(right, up)));
+    let leashes = 0;
+    for (const ob of f.objects) {
+      if (!isTownAnimal(ob.kind)) continue;
+      const kind = ob.kind;
+      const { n, pose } = animalSpec(ob.text);
+      const { w, h } = animalSize(kind);
+      let cards = st.animals.get(kind);
+      if (!cards) st.animals.set(kind, (cards = []));
+      while (cards.length < n) {
+        const c = animalCard(kind);
+        st.scene.add(c.mesh);
+        cards.push(c);
+      }
+      const seed0 = Math.round(ob.x * 7 + ob.z * 13);
+      const spots = herdSpots(n, seed0, w);
+      // Facing the middle of the shot by default.
+      const toMid = ob.face ? Math.sign(ob.face * right.x) || 1 : Math.sign((f.cam.at[0] - ob.x) * right.x + (f.cam.at[2] - ob.z) * right.z) || 1;
+      for (let i = 0; i < n; i++) {
+        const c = cards[i];
+        const sp = spots[i];
+        c.mesh.visible = true;
+        c.mesh.quaternion.copy(q);
+        const led = ob.lead !== undefined && i === 0;
+        const dx = led ? 0 : sp.dx;
+        c.mesh.position.set(ob.x + right.x * dx, h / 2 - 0.06, ob.z + right.z * dx + (led ? 0 : sp.dz));
+        c.mesh.scale.set(toMid * (led || (ob.face && i === 0) ? 1 : sp.face), 1, 1);
+        if (led && cast[ob.lead!]) {
+          const [cx, cy] = animalCollar(kind, seed0 * 3 + 1);
+          const collar = c.mesh.position.clone().addScaledVector(right, cx * c.mesh.scale.x);
+          collar.y = cy;
+          leashLine(st, leashes++, collar, cast[ob.lead!].hand.getWorldPosition(new THREE.Vector3()));
+        }
+        c.mat.color.copy(tint);
+        const key = `${pose}:${Math.floor(f.t * 15)}`;
+        if (c.key !== key) {
+          paintAnimal(c.canvas, kind, pose, f.t, seed0 * 3 + i * 17 + 1, i === 0);
+          c.tex.needsUpdate = true;
+          c.key = key;
+        }
+      }
+    }
+  }
+  for (let i = f.objects.filter((o) => o.lead !== undefined).length; i < st.leashes.length; i++) st.leashes[i].visible = false;
   const cardLight = flatLight(f.mood, indoor, new THREE.Vector3().subVectors(st.sun.position, st.sun.target.position));
   const half = Math.tan((cam.fov * D) / 2);
   for (const b of [...st.bodies.values(), ...st.crowd]) {

@@ -1,15 +1,18 @@
 import { useMemo, useState } from 'react';
 import { Heart, ArrowDownLeft, ArrowUpRight, MessageCircle, Network as NetworkIcon, Radar, Table2, UserPlus, Bookmark, Eye, BarChart3 } from 'lucide-react';
 import type { Site } from '@shared/types';
-import { BOOST_SITES, BOOST_TAG, boostWait } from '@shared/boost';
+import { BOOST_SITES, BOOST_TAGS, boostWait } from '@shared/boost';
+import { useTagHealth } from '@shared/kryptTag';
+
+const TAGS = BOOST_TAGS.map((t) => `#${t}`).join(' ');
 import { postsOnTag, receivedOn, summary, type NetSummary, type Received } from '@shared/network';
 import { SITE_LABEL, boostHeldOn, siteOn } from '@shared/warmup';
 import { Card, GhostButton, Page, Section } from '../components/ui';
 import { useApp } from '../state/store';
 import { cls, fmtNum } from '../lib/format';
 
-// Krypt Network (More > Krypt Network): what Krypt Boost Mode did from this install on #kryptcc. The constellation is
-// the creators the accounts met there; the bars are what they gave each day; the tag cards are how big #kryptcc read
+// Krypt Network (More > Krypt Network): what Krypt Boost Mode did from this install on the network tags. The constellation is
+// the creators the accounts met there; the bars are what they gave each day; the tag cards are how big the tags read
 // each time an account opened it. Data: Db.network, kept by the hub (shared/network.ts).
 
 /** Platform colours: the dataviz reference palette's dark steps in fixed order (validated on the hub's surface). */
@@ -25,12 +28,14 @@ function hashOf(s: string): number {
 
 export default function NetworkPage() {
   const db = useApp((s) => s.db)!;
+  // boostWait below reads which tags are paused.
+  useTagHealth(() => db.network?.tags);
   const [days, setDays] = useState<(typeof RANGES)[number]>(30);
   const s = useMemo(() => summary(db.network, db.reels, days), [db.network, db.reels, days]);
   const boostOff = db.settings.kryptBoost === false;
   const given = s.total.likes + s.total.comments + s.total.follows + s.total.saves;
   return (
-    <Page title="Krypt Network" subtitle={`Every Marketo install growing each other on #${BOOST_TAG}. This is what your accounts gave and found there.`}>
+    <Page title="Krypt Network" subtitle={`Every Marketo install growing each other on ${TAGS}. This is what your accounts gave and found there.`}>
       <div className="space-y-6">
         <div className="flex flex-wrap items-center gap-2">
           {RANGES.map((r) => (
@@ -49,7 +54,7 @@ export default function NetworkPage() {
           <ArrowUpRight className="h-3.5 w-3.5 text-krypt-purple" /> Given by your accounts
         </div>
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
-          <Tile icon={NetworkIcon} label="Creators met" value={s.met} sub={s.metNew ? `+${s.metNew} new this week` : 'on #kryptcc'} />
+          <Tile icon={NetworkIcon} label="Creators met" value={s.met} sub={s.metNew ? `+${s.metNew} new this week` : 'on the network tags'} />
           <Tile icon={Radar} label="Boost sessions" value={s.total.sessions} sub={`${fmtNum(s.total.watched)} posts watched`} />
           <Tile icon={Heart} label="Likes given" value={s.total.likes} />
           <Tile icon={MessageCircle} label="Comments" value={s.total.comments} />
@@ -62,10 +67,10 @@ export default function NetworkPage() {
         </Section>
 
         <div className="grid gap-6 xl:grid-cols-[1fr_380px]">
-          <Section title={`#${BOOST_TAG} on each platform`} description="How big the tag read each time one of your accounts opened it, and the change over about a week.">
+          <Section title="The network tags on each platform" description={`How big the six tags (${TAGS}) read together, from the latest reading of each one your accounts opened, and the change over about a week. A tag a platform restricts is paused there by itself.`}>
             <TagCards s={s} />
           </Section>
-          <Section title="Your posts on the network" description={`Your posts on the platforms that carry #${BOOST_TAG}, with their latest numbers.`}>
+          <Section title="Your posts on the network" description="Your posts on the platforms that carry the network tags, with their latest numbers.">
             <Card className="grid grid-cols-2 gap-4">
               <Mini label="Posts" value={s.mine.posts} />
               <Mini label="Views" value={s.mine.views} />
@@ -75,7 +80,7 @@ export default function NetworkPage() {
           </Section>
         </div>
 
-        <Section title="Boost today" description="Each account boosts on about 5 days in 7 per platform, for 6 to 12 minutes, during a run: right away for an account that was already running, partway through its warm-up for a new one.">
+        <Section title="Boost today" description="Each account boosts on about 4 days in 7 per platform, for 5 to 10 minutes, on one of the six tags, during a run: right away for an account that was already running, partway through its warm-up for a new one.">
           <BoostToday />
         </Section>
 
@@ -126,8 +131,8 @@ function ReceivedRow({ s }: { s: NetSummary }) {
         {rows.length
           ? mirror
             ? 'Estimated: about 70% of Marketo accounts are taken to be boosting, each at your accounts\' rate, and your posts get their share of what the creators you met give. Where #kryptcc has no growth reading yet it shows the mirror (when everyone boosts alike, you get back about 70% of what you give). Your posts\' own numbers have the real totals.'
-            : 'Estimated: about 70% of Marketo accounts are taken to be boosting, each at your accounts\' rate, spread over the tag\'s new posts (from how fast #kryptcc grew), and your posts get their share. Your posts\' own numbers have the real totals.'
-          : 'Shows once your accounts have posted with #kryptcc and boosted on that platform in this window.'}
+            : 'Estimated: about 70% of Marketo accounts are taken to be boosting, each at your accounts\' rate, spread over the tag\'s new posts (from how fast the tags grew), and your posts get their share. Your posts\' own numbers have the real totals.'
+          : 'Shows once your accounts have posted with a network tag and boosted on that platform in this window.'}
       </p>
     </div>
   );
@@ -197,7 +202,7 @@ function Constellation({ s, handles }: { s: NetSummary; handles: string[] }) {
         .kn-ring { transform-origin: ${cx}px ${cy}px; animation: kn-spin 60s linear infinite; }
         @media (prefers-reduced-motion: reduce) { .kn-link, .kn-node, .kn-ring { animation: none; } }
       `}</style>
-      <svg viewBox={`0 0 ${W} ${H}`} className="block h-[340px] w-full" role="img" aria-label={`${s.met} creators met on #${BOOST_TAG}`}>
+      <svg viewBox={`0 0 ${W} ${H}`} className="block h-[340px] w-full" role="img" aria-label={`${s.met} creators met on the network tags`}>
         <defs>
           <radialGradient id="kn-core" cx="50%" cy="50%" r="50%">
             <stop offset="0%" stopColor="#a855f7" stopOpacity="0.55" />
@@ -236,7 +241,7 @@ function Constellation({ s, handles }: { s: NetSummary; handles: string[] }) {
         ))}
         {!nodes.length && (
           <text x={cx} y={cy + 70} textAnchor="middle" fontSize="13" fill="#a1a1aa">
-            {`The creators your accounts meet on #${BOOST_TAG} show up here after their first Boost session.`}
+            {'The creators your accounts meet on the network tags show up here after their first Boost session.'}
           </text>
         )}
       </svg>
@@ -386,13 +391,15 @@ function TagCards({ s }: { s: NetSummary }) {
             <div className="flex items-center gap-2 text-sm text-white">
               <span className="h-2.5 w-2.5 rounded-sm" style={{ background: COLOR[site] }} />
               {SITE_LABEL[site]}
-              {t && <span className="ml-auto text-[11px] text-krypt-muted">{new Date(t.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>}
+              {t?.at && <span className="ml-auto text-[11px] text-krypt-muted">{new Date(t.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>}
             </div>
+            {!!t?.paused.length && <div className="rounded-md border border-amber-400/30 bg-amber-400/10 px-2 py-1 text-[11px] text-amber-200">{`Paused, read as restricted: ${t.paused.join(' ')}. Looked at again a week later.`}</div>}
             {v !== undefined ? (
               <>
                 <div className="font-mono text-2xl text-white">
                   {fmtNum(v)} <span className="text-xs text-krypt-muted">{unit}</span>
                 </div>
+                <div className="text-[11px] text-krypt-muted">{`${t?.tags ?? 0} of ${BOOST_TAGS.length} tags read so far`}</div>
                 <div className="text-[11px] text-krypt-muted">{delta === null ? 'week change shows after a week of readings' : <span className={delta > 0 ? 'text-emerald-300' : 'text-krypt-muted'}>{`${delta > 0 ? '+' : ''}${fmtNum(delta)} in about a week`}</span>}</div>
                 {pts.length > 1 && (
                   <svg viewBox="0 0 160 36" preserveAspectRatio="none" className="h-9 w-full" aria-hidden>
@@ -401,7 +408,7 @@ function TagCards({ s }: { s: NetSummary }) {
                 )}
               </>
             ) : (
-              <div className="text-xs text-krypt-muted">{site === 'pinterest' ? `Not read yet: it is read when an account opens #${BOOST_TAG} there (Pinterest shows no count).` : `Not read yet: it is read when an account opens #${BOOST_TAG} there.`}</div>
+              <div className="text-xs text-krypt-muted">{site === 'pinterest' ? 'Not read yet: a tag is read when an account opens it there (Pinterest shows no count).' : 'Not read yet: a tag is read when an account opens it there.'}</div>
             )}
           </Card>
         );
@@ -414,7 +421,7 @@ function TagCards({ s }: { s: NetSummary }) {
 function BoostToday() {
   const db = useApp((s) => s.db)!;
   const rows = db.igAccounts.flatMap((a) => SITES_SHOWN.filter((site) => siteOn(a, site)).map((site) => ({ a, site, wait: db.settings.kryptBoost === false ? 'Krypt Boost Mode is off' : boostWait(a, site) })));
-  if (!rows.length) return <Card className="text-xs text-krypt-muted">{`No account runs on a platform with #${BOOST_TAG} yet.`}</Card>;
+  if (!rows.length) return <Card className="text-xs text-krypt-muted">{'No account runs on a platform with the network tags yet.'}</Card>;
   return (
     <Card padded={false} className="divide-y divide-white/5">
       {rows.map(({ a, site, wait }) => {

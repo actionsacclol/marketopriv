@@ -1,10 +1,11 @@
 import { useBoostSetting } from '../shared/boost';
+import { useTagHealth } from '../shared/kryptTag';
 import type { UsageTier } from '../shared/aiUsage';
 import { languageOf } from '../shared/languages';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, shell, webContents } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AccountInput, AgentConfig, Brand, DcSourceInput, WebhookInput, LibrarySort, ProxyInput, Reel, RefVideoInput, Settings, Site, StyleInput, SubmissionStatus, UiFocus } from '../shared/types';
+import type { AccountInput, AgentConfig, Brand, DcSourceInput, DocInput, WebhookInput, LibrarySort, ProxyInput, Reel, RefVideoInput, Settings, Site, StyleInput, SubmissionStatus, UiFocus } from '../shared/types';
 import * as media from './media';
 import * as store from './store';
 import { useKryptOff, useKryptSessions } from '../shared/kryptFollow';
@@ -13,6 +14,7 @@ import { useKryptOff, useKryptSessions } from '../shared/kryptFollow';
 useKryptOff(() => store.get().settings.kryptOff);
 useKryptSessions(() => store.get().sessions);
   useBoostSetting(() => store.get().settings.kryptBoost);
+  useTagHealth(() => store.get().network?.tags);
 import * as browser from './browser';
 import { startDiscordPresence, stopDiscordPresence } from './discord';
 import * as chromeBridge from './chromeBridge';
@@ -25,6 +27,7 @@ import * as agent from './agent';
 import * as kip from './kip';
 import * as research from './research';
 import * as refs from './refs';
+import * as docs from './docs';
 import * as voice from './voice';
 import * as myVoice from './myVoice';
 import * as whisper from './whisper';
@@ -608,6 +611,14 @@ function registerIpc(): void {
     return r.canceled ? null : r.filePaths[0];
   });
 
+  // Kip's chat and the style maker: videos, documents and pictures, several at once.
+  ipcMain.handle('app:pickFiles', async (_e, kind: 'any' | 'doc') => {
+    const video = ['mp4', 'mov', 'webm', 'mkv', 'm4v'];
+    const filters = kind === 'doc' ? [{ name: 'Documents and pictures', extensions: docs.DOC_EXTENSIONS }] : [{ name: 'Videos, documents and pictures', extensions: [...video, ...docs.DOC_EXTENSIONS] }];
+    const r = await dialog.showOpenDialog({ properties: ['openFile', 'multiSelections'], filters });
+    return r.canceled ? [] : r.filePaths.slice(0, 20);
+  });
+
   ipcMain.handle('db:get', () => store.get());
   ipcMain.handle('db:createReel', wrap((preset: string, title?: string, format?: string) => store.createReel(preset, title, {}, format).reel));
   ipcMain.handle('db:deleteLearning', wrap((id: string) => void store.deleteLearning(id)));
@@ -912,6 +923,10 @@ function registerIpc(): void {
   ipcMain.handle('refs:add', wrapAsync((input: RefVideoInput) => refs.add(profiles.dir(), input)));
   ipcMain.handle('refs:update', wrap((id: string, patch: { name?: string; notes?: string }) => store.updateRefVideo(String(id), patch ?? {})));
   ipcMain.handle('refs:delete', wrapAsync((id: string) => refs.remove(profiles.dir(), String(id))));
+  ipcMain.handle('docs:read', wrap((p: string) => docs.readPdf(String(p ?? ''))));
+  ipcMain.handle('docs:add', wrapAsync((input: DocInput) => docs.add(profiles.dir(), input)));
+  ipcMain.handle('docs:update', wrap((id: string, patch: { name?: string; notes?: string }) => store.updateDoc(String(id), patch ?? {})));
+  ipcMain.handle('docs:delete', wrapAsync((id: string) => docs.remove(profiles.dir(), String(id))));
 
   ipcMain.handle('approvals:list', () => approvals.all());
   ipcMain.handle('approvals:answer', (_e, id: string, approve: boolean) => approvals.answer(String(id), !!approve));

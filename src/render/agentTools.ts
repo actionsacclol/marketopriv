@@ -7,6 +7,7 @@ import { reelById, renderReel, useApp } from '../state/store';
 import { renderStills, stillNote } from './export';
 import { ensureVoiceover, takeVoiceNotes } from './voice';
 import { addReferenceVideo } from './refAnalyze';
+import { addDocument } from './fileImport';
 import { profileLine } from '@shared/refStyle';
 import { CLIP_ORIGIN_LABEL } from '@shared/clipping';
 import { saveClip } from './clipSave';
@@ -24,8 +25,14 @@ export async function runAgentTool(call: McpToolCall, progress: (fraction: numbe
   if (call.tool === 'add_reference_video') {
     const a = (call.args ?? {}) as { path: string; name?: string; notes?: string };
     if (call.client !== 'Kip') useApp.getState().go('research');
-    const r = await addReferenceVideo(a.path, { name: a.name, notes: a.notes }, (ratio, phase) => progress(ratio, `Reading the video (${phase})`));
-    return { ok: true, text: `Added reference video "${r.name}" (${r.id}): ${profileLine(r.profile)}.\nget_reference_video shows it in full, with pictures to look at. Then create_reel with like: "${r.id}".` };
+    const r = await addReferenceVideo(a.path, { name: a.name, notes: a.notes, transcribe: true }, (ratio, phase) => progress(ratio, `Reading the video (${phase})`));
+    return { ok: true, text: `Added reference video "${r.name}" (${r.id}): ${profileLine(r.profile)}${r.transcript ? ', with what is said in it' : ''}.\nget_reference_video shows it in full, with pictures to look at. Then create_reel with like: "${r.id}".` };
+  }
+
+  if (call.tool === 'add_document') {
+    const a = (call.args ?? {}) as { path: string; name?: string };
+    const x = await addDocument(String(a.path ?? ''), { name: a.name }, (ratio, phase) => progress(ratio, `Reading the file (${phase})`));
+    return { ok: true, text: `Kept ${x.kind === 'image' ? 'the picture' : 'the document'} "${x.name}" (${x.id}${x.kind === 'image' ? '' : `, ${x.words.toLocaleString('en-US')} words`}). get_document with doc "${x.id}" reads it; save_style docs can carry it.` };
   }
 
   if (call.tool === 'save_clip') {

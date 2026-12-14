@@ -356,3 +356,45 @@ export async function use(key: string): Promise<ProfileInfo> {
   }
   return find(p.id);
 }
+
+// ── Every Marketo account on this computer ──────────────────────────────────
+// Krypt Boost never likes, comments on or follows an account of any profile here (the network research, 2026-12-13:
+// accounts run from one computer engaging each other are the plainest sign of a ring). Read from every profile's
+// saved data, at most every ten minutes.
+let handlesAt = 0;
+let handles = new Set<string>();
+const handleKey = (h: string): string => h.replace(/^@/, '').trim().toLowerCase();
+
+/** The handles and channel names of every account in every profile on this computer (lower case, no @). */
+export function allHandles(): Set<string> {
+  if (!root || Date.now() - handlesAt < 10 * 60_000) return handles;
+  handlesAt = Date.now();
+  const out = new Set<string>();
+  const files = [path.join(root, 'marketo-db.json')];
+  try {
+    for (const id of fs.readdirSync(path.join(root, 'profiles'))) if (/^p_[a-z0-9]+$/.test(id)) files.push(path.join(root, 'profiles', id, 'marketo-db.json'));
+  } catch {
+    /* no other profiles */
+  }
+  for (const f of files) {
+    try {
+      const db = JSON.parse(stripBom(fs.readFileSync(f, 'utf8'))) as { igAccounts?: Array<Record<string, unknown>> };
+      for (const a of db.igAccounts ?? []) {
+        for (const v of Object.values(a)) {
+          if (typeof v === 'object' && v && !Array.isArray(v)) {
+            const o = v as Record<string, unknown>;
+            for (const k of ['handle', 'channelHandle', 'channelName']) if (typeof o[k] === 'string' && o[k]) out.add(handleKey(o[k] as string));
+          }
+        }
+        if (typeof a.handle === 'string' && a.handle) out.add(handleKey(a.handle));
+      }
+    } catch {
+      /* unreadable or missing: skipped this time */
+    }
+  }
+  handles = out;
+  return handles;
+}
+
+/** One of this computer's Marketo accounts, by any of its names. */
+export const isLocalAccount = (who: string | undefined): boolean => !!who && allHandles().has(handleKey(who));

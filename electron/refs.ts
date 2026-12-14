@@ -43,7 +43,8 @@ export async function add(userData: string, input: RefVideoInput): Promise<RefVi
     await fs.promises.writeFile(sheets.hook, input.hook);
     await fs.promises.writeFile(sheets.shots, input.shots);
     const name = (input.name?.trim() || path.basename(input.path, path.extname(input.path)).replace(/[_-]+/g, ' ').trim() || 'Reference').slice(0, 80);
-    return store.addRefVideo({ id, name, file, source: input.path, notes: input.notes?.trim() || undefined, profile: input.profile, sheets, addedAt: new Date().toISOString() });
+    const transcript = input.transcript?.trim().slice(0, 20000) || undefined;
+    return store.addRefVideo({ id, name, file, source: input.path, notes: input.notes?.trim() || undefined, transcript, profile: input.profile, sheets, addedAt: new Date().toISOString() });
   } catch (e) {
     await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
     throw e;

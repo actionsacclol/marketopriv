@@ -21,7 +21,11 @@
 //     itself only links and search can be used (no likes, subscribes, comments),
 //     except the one-time Subscribe on Krypt's own channel (shared/kryptFollow.ts).
 
-import { BOOST_COMMENTS_A_SESSION, BOOST_FOLLOWS_A_SESSION, BOOST_LIKES_A_SESSION, BOOST_WINDOW_MS, boostDue, isBoostPage } from '../shared/boost';
+import { BOOST_COMMENTS_A_SESSION, BOOST_FOLLOWS_A_SESSION, BOOST_LIKES_A_SESSION, BOOST_MIN_POSTS, BOOST_SAVES_A_SESSION, BOOST_WINDOW_MS, boostDue, boostTagOf } from '../shared/boost';
+import type { BoostPlan } from '../shared/boost';
+import { tagSize } from '../shared/network';
+import * as profiles from './profiles';
+import * as webhook from './webhook';
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
@@ -46,7 +50,7 @@ import type { ChromeConn, ChromeEvent } from './chromeBridge';
 import { PAGE_SCRIPT } from './pageScript';
 import * as store from './store';
 import { goalPlaybook } from '../shared/goals';
-import { KRYPT_TAG, KRYPT_TAG_BOX, hasKryptTag, kryptTagSuffix, needsKryptTag } from '../shared/kryptTag';
+import { KRYPT_TAG_BOX, hasKryptTag, kryptTagSuffix, needsKryptTag, pickKryptTag, postTagsFor, tagHealth, tagPageHealth } from '../shared/kryptTag';
 import * as proxy from './proxy';
 import * as instance from './instance';
 import * as perf from './perf';
@@ -145,7 +149,13 @@ const RW_HOST = /(^|\.)contentrewards\.com$/i;
 const RW_SIGN_IN_HOST = /(^|\.)(contentrewards\.com|whop\.com|discord\.com|google\.com|apple\.com)$/i;
 const RW_GATED_PATH = /^\/(login|signin|sign-in|signup|auth|oauth)(\/|$)/i;
 
+/** Reddit (2026-12-13): read only, for real stories to retell (reddit_read); no Reddit account needed. */
+const RD_HOST = /(^|\.)reddit\.com$/i;
+const RD_HOME = 'https://www.reddit.com/';
+const RD_GATED_PATH = /^\/(login|register|account\/login)(\/|$)/i;
+
 const SITES: Record<BrowserSite, SiteDef> = {
+  reddit: { label: 'Reddit', home: RD_HOME, host: RD_HOST, signIn: RD_HOST, gated: (u) => RD_GATED_PATH.test(pathOf(u)), domain: 'reddit.com' },
   rewards: { label: 'Content Rewards', home: REWARDS_HOME, host: RW_HOST, signIn: RW_SIGN_IN_HOST, gated: (u) => RW_GATED_PATH.test(pathOf(u)), domain: 'contentrewards.com' },
   instagram: { label: 'Instagram', home: HOME, host: IG_HOST, signIn: SIGN_IN_HOST, gated: (u) => GATED_PATH.test(pathOf(u)), domain: 'instagram.com' },
   youtube: { label: 'YouTube', home: YT_HOME, host: YT_HOST, signIn: YT_SIGN_IN_HOST, gated: (u) => YT_GATED_HOST.test(hostOf(u)), domain: 'youtube.com' },
@@ -159,7 +169,7 @@ const SITES: Record<BrowserSite, SiteDef> = {
 
 export const siteOfUrl = (url: string): BrowserSite | null => {
   const h = hostOf(url);
-  return RW_HOST.test(h) ? 'rewards' : IG_HOST.test(h) ? 'instagram' :YT_HOST.test(h) ? 'youtube' : X_HOST.test(h) ? 'x' : TT_HOST.test(h) ? 'tiktok' : FB_HOST.test(h) ? 'facebook' : TH_HOST.test(h) ? 'threads' : PIN_HOST.test(h) ? 'pinterest' : DC_HOST.test(h) ? 'discord' : null;
+  return RD_HOST.test(h) ? 'reddit' : RW_HOST.test(h) ? 'rewards' : IG_HOST.test(h) ? 'instagram' :YT_HOST.test(h) ? 'youtube' : X_HOST.test(h) ? 'x' : TT_HOST.test(h) ? 'tiktok' : FB_HOST.test(h) ? 'facebook' : TH_HOST.test(h) ? 'threads' : PIN_HOST.test(h) ? 'pinterest' : DC_HOST.test(h) ? 'discord' : null;
 };
 /** The account has this network turned on (Instagram always). */
 const NOT_ON = (a: IgAccount, site: Site): string =>
@@ -178,6 +188,8 @@ export interface Outcome {
 }
 
 interface Tab {
+  /** A Krypt Boost note for the head of the next listing (tag health, a skipped session). */
+  boostNote?: string;
   accountId: string;
   site: BrowserSite;
   s: Surface;
@@ -503,7 +515,7 @@ function chromeSurface(conn: ChromeConn, site: BrowserSite): Surface {
       }
     },
     // Content Rewards: whether it is signed in is read off the page (rewardsHead), not from cookies.
-    cookies: async () => (site === 'rewards' ? { loggedIn: true } : site === 'youtube' ? { loggedIn: conn.ytLoggedIn } : isNetwork(site) ? { loggedIn: conn.net[site].loggedIn, userId: conn.net[site].userId } : { loggedIn: conn.loggedIn, userId: conn.userId }),
+    cookies: async () => (site === 'rewards' || site === 'reddit' ? { loggedIn: true } : site === 'youtube' ? { loggedIn: conn.ytLoggedIn } : isNetwork(site) ? { loggedIn: conn.net[site].loggedIn, userId: conn.net[site].userId } : { loggedIn: conn.loggedIn, userId: conn.userId }),
     async back() {
       try {
         await conn.send('back', { site });
@@ -737,7 +749,7 @@ async function broadcast(): Promise<void> {
 export async function openForUser(accountId: string, url?: string, site?: Site): Promise<void> {
   const a = store.findAccount(accountId);
   const found = url ? siteOfUrl(url) : null;
-  const s: Site = site ?? (found && found !== 'rewards' ? found : null) ?? 'instagram';
+  const s: Site = site ?? (found && found !== 'rewards' && found !== 'reddit' ? found : null) ?? 'instagram';
   if (url && !(SITES[s].host.test(hostOf(url)) && /^https:/i.test(url))) throw new Error(`Only ${SITES[s].domain} pages open here.`);
   if (!siteOn(a, s)) throw new Error(`${s === 'youtube' ? 'YouTube Shorts' : SITES[s].label} is not turned on for ${a.handle}. Edit the account to turn it on.`);
   const tab = await openInTurn(a, s, url);
@@ -854,7 +866,7 @@ const HUMAN_CHECK_PATH = /^\/(accounts\/suspended|challenge|checkpoint|account\/
 
 /** A platform asked this account to prove it is human: record it, so the platform stays read-only for a while (shared/humanCheck.ts). */
 async function noteHumanCheck(tab: Tab, a: IgAccount, url: string, captcha?: boolean): Promise<void> {
-  if (tab.site === 'rewards' || tab.site === 'youtube') return;
+  if (tab.site === 'rewards' || tab.site === 'reddit' || tab.site === 'youtube') return;
   // TikTok's puzzle on its own login form is part of signing in.
   if (captcha && SITES[tab.site].gated(url) && !HUMAN_CHECK_PATH.test(pathOf(url))) captcha = false;
   if (!captcha && !HUMAN_CHECK_PATH.test(pathOf(url))) return;
@@ -891,7 +903,7 @@ export function browseOn(a: Pick<IgAccount, 'id'>, site: BrowserSite): boolean {
 
 /** The refusal while a platform is read-only after a human check (null = no hold). */
 function humanCheckHold(a: IgAccount, site: BrowserSite): string | null {
-  if (site === 'youtube' || site === 'rewards') return null;
+  if (site === 'youtube' || site === 'rewards' || site === 'reddit') return null;
   const until = humanCheckUntil(a, site);
   if (!until) return null;
   const L = SITES[site].label;
@@ -927,8 +939,13 @@ function startRest(a: IgAccount, site: Site, reason: string): string {
 }
 
 /** This account liked this TikTok video through the hub in the last week. */
-/** #kryptcc goes on new posts (Krypt Boost Mode is on): the attach answers ask for it only then. */
+/** A Krypt Network tag goes on new posts (Krypt Boost Mode is on): the attach answers ask for it only then. */
 const boostTag = (): boolean => store.get().settings.kryptBoost !== false;
+/** The attach answers' words for it on a platform: one tag from the ones not paused there, a different one each post. */
+const tagAsk = (site: Site): string => {
+  const tags = postTagsFor(site);
+  return tags.length ? `one Krypt Network tag (one of ${tags.join(' ')}, a different one each post)` : '';
+};
 
 function likedBefore(a: IgAccount, site: Site, url: string): boolean {
   if (!url) return false;
@@ -954,7 +971,7 @@ function lastPostAt(a: IgAccount, site: Site): number {
 
 /** The quiet time after a post here that is still going (5 to 10 minutes of only reading), or null. */
 function quietAfterPost(a: IgAccount, site: BrowserSite): { posted: number; until: number; min: number } | null {
-  if (site === 'rewards' || site === 'youtube') return null;
+  if (site === 'rewards' || site === 'reddit' || site === 'youtube') return null;
   const posted = lastPostAt(a, site);
   const until = posted ? posted + (5 + (Math.floor(posted / 1000) % 6)) * 60_000 : 0;
   const now = Date.now();
@@ -973,6 +990,10 @@ function headExtras(tab: Tab, a: IgAccount): string[] {
   if (clock && (/wrap up|time is up/.test(clock) || Date.now() - (tab.clockAt ?? 0) >= 5 * 60_000)) {
     out.push(clock);
     tab.clockAt = Date.now();
+  }
+  if (tab.boostNote) {
+    out.push(tab.boostNote);
+    tab.boostNote = '';
   }
   const q = quietAfterPost(a, tab.site);
   if (q) out.push(`QUIET until ${clockOf(q.until)} (${q.min} min) after the post here: read, watch, answer comments on our own post. No likes, follows, saves or reposts before then.`);
@@ -994,7 +1015,7 @@ function fromMenu(tab: Tab, t: Target): void {
 function readFirst(tab: Tab, a: IgAccount, t: Target): string | null {
   const now = Date.now();
   const L = SITES[tab.site].label;
-  if (tab.site !== 'rewards' && tab.site !== 'youtube') {
+  if (tab.site !== 'rewards' && tab.site !== 'reddit' && tab.site !== 'youtube') {
     const r = browseRuns.get(`${a.id}|${tab.site}`);
     if (r?.on && r.until > now)
       return `This is a browse-only run on ${L} (the hub makes some runs just reading, the way people open the app and only scroll): watch, read and scroll, answer replies on our own posts, post if one is due, but no likes, follows, saves or reposts until ${clockOf(r.until)}.`;
@@ -1305,24 +1326,116 @@ interface Verdict {
 }
 
 // ── Krypt Boost Mode ─────────────────────────────────────────────────────────
-// A session starts when the account opens its platform's #kryptcc page on a boost day (shared/boost.ts). On YouTube,
-// where nothing is pressed on youtube.com otherwise, it opens a window of the session's minutes in which Shorts get
-// likes, comments and subscribes, each with its own ceiling.
+// A session starts when the account opens one of the network tags' pages on a boost day (shared/boost.ts). It opens a
+// window of the session's minutes in which the hub holds likes, saves, comments and follows (subscribes) to the
+// session's ceilings, on every platform; on YouTube, where nothing is pressed on youtube.com otherwise, it is the only
+// time Shorts get them.
 interface BoostWindow {
   until: number;
+  /** The account is still warming up there: no follows or subscribes. */
+  warm: boolean;
+  tag: string;
   likes: number;
+  saves: number;
   comments: number;
+  /** Follows, or subscribes on YouTube. */
   subs: number;
 }
 const boostWins = new Map<string, BoostWindow>();
-function startBoost(a: IgAccount, site: Site): void {
-  const p = boostDue(store.findAccount(a.id), site);
-  if (!p) return;
+/** Tags found (almost) empty today per account and platform, so a session moves to another tag at most twice. */
+const boostThin = new Map<string, string[]>();
+const boostDay = (): string => new Date().toDateString();
+/** Today is done there. A skipped day is stamped at midnight, so the Network tally (store.inBoost) sees no session window. */
+function skipBoostToday(a: IgAccount, site: Site, started = false): void {
   const fresh = store.findAccount(a.id);
-  store.saveAccount({ id: a.id, boostDone: { ...(fresh.boostDone ?? {}), [site]: new Date().toISOString() } });
-  boostWins.set(`${a.id}|${site}`, { until: Date.now() + BOOST_WINDOW_MS(p.minutes), likes: 0, comments: 0, subs: 0 });
+  const at = started ? new Date() : new Date(new Date().setHours(0, 0, 0, 0));
+  store.saveAccount({ id: a.id, boostDone: { ...(fresh.boostDone ?? {}), [site]: at.toISOString() } });
+}
+function startBoost(a: IgAccount, site: Site, tag: string, p: BoostPlan): void {
+  skipBoostToday(a, site, true);
+  boostWins.set(`${a.id}|${site}`, { until: Date.now() + BOOST_WINDOW_MS(p.minutes), warm: !!p.warm, tag, likes: 0, saves: 0, comments: 0, subs: 0 });
   store.networkSession(site);
-  deps.log('info', `[browser] ${a.handle} started a Krypt Boost session on ${SITES[site].label} (about ${p.minutes} min)`);
+  deps.log('info', `[browser] ${a.handle} started a Krypt Boost session on ${SITES[site].label} on #${tag} (about ${p.minutes} min)`);
+}
+
+/**
+ * A network tag's page is on screen (shared/kryptTag.ts, tag health): read how big it is and whether the platform
+ * restricts it. Restricted (a notice on the page, or its count fell by more than half since the last reading): the tag
+ * is paused on that platform, today's session there is skipped, the user is told (Home and the Discord webhook), and
+ * it is read again a week later. Never another tag in its place. (Almost) empty: nothing to boost, the session moves
+ * to another of today's tags. Fine: the session starts. Answers a line for the listing's head, or ''.
+ */
+function onBoostPage(a: IgAccount, site: Site, tag: string, lines: string[]): string {
+  const L = SITES[site].label;
+  const health = tagPageHealth(lines);
+  const size = tagSize(lines);
+  const prev = store.lastTagRead(site, tag);
+  store.networkRead(site, tag, size);
+  const known = tagHealth(site, `#${tag}`);
+  let restricted = health.state === 'restricted' ? `the page says: "${health.note}"` : '';
+  if (!restricted && prev?.posts !== undefined && size.posts !== undefined && prev.posts >= 30 && size.posts < prev.posts * 0.4)
+    restricted = `its post count fell from ${prev.posts} to ${size.posts} since the last reading`;
+  if (restricted) {
+    store.setTagHealth(site, tag, 'restricted', restricted.slice(0, 200));
+    if (known?.state !== 'restricted') {
+      notices.add({
+        id: `tag-${site}-${tag}`,
+        level: 'warn',
+        text: `#${tag} reads as restricted on ${L}: ${restricted}.`,
+        fix: `Marketo paused it there: no Boost sessions on it and no new posts carry it on ${L}. It looks again in a week and uses it again only if the page is clean. Nothing for you to do.`,
+        page: 'network',
+      });
+      webhook.say(`Krypt Network: #${tag} reads as restricted on ${L} (${restricted}). Paused there; checked again in a week.`);
+    }
+    deps.log('warn', `[browser] ${a.handle}: #${tag} reads as restricted on ${L} (${restricted}); paused there`);
+    if (boostDue(store.findAccount(a.id), site)) skipBoostToday(a, site);
+    return `STOP (Krypt Boost): #${tag} reads as restricted on ${L} (${restricted}). The hub has paused it there: no Boost session on it and no new post carries it on ${L} until a check a week from now finds it clean. Today's Krypt Boost session on ${L} is skipped: do not open another tag instead. Leave this page and go on with the rest of the run.`;
+  }
+  const thin = health.state === 'empty' || (size.posts !== undefined && size.posts < BOOST_MIN_POSTS);
+  if (!thin && known) {
+    store.setTagHealth(site, tag, 'ok');
+    if (known.state === 'restricted') {
+      notices.add({ id: `tag-${site}-${tag}`, text: `#${tag} reads clean again on ${L}: Marketo uses it there again.`, quiet: true, page: 'network' });
+      webhook.say(`Krypt Network: #${tag} reads clean again on ${L}; back in use there.`);
+      deps.log('info', `[browser] ${a.handle}: #${tag} reads clean again on ${L}`);
+    }
+  }
+  const key = `${a.id}|${site}|${boostDay()}`;
+  const tried = boostThin.get(key) ?? [];
+  const plan = boostDue(store.findAccount(a.id), site, Date.now(), tried);
+  if (!plan) return '';
+  if (thin) {
+    if (known?.state !== 'empty') store.setTagHealth(site, tag, 'empty', health.note ?? `${size.posts} posts`);
+    if (!tried.includes(tag)) tried.push(tag);
+    boostThin.set(key, tried);
+    const next = tried.length < 3 ? boostDue(store.findAccount(a.id), site, Date.now(), tried) : null;
+    if (next) return `NOTE (Krypt Boost): fewer than ${BOOST_MIN_POSTS} posts under #${tag} on ${L}, so there is nothing to boost here; the hub leaves this tag out of the picks for a few days. Open today's other tag instead, same session plan: ${next.url}`;
+    skipBoostToday(a, site);
+    return `NOTE (Krypt Boost): fewer than ${BOOST_MIN_POSTS} posts under #${tag} on ${L} either: no Krypt Boost session on ${L} today. Go on with the rest of the run.`;
+  }
+  startBoost(a, site, tag, plan);
+  return '';
+}
+
+/** Why a like, save, follow or comment is held back inside a Boost session (its ceilings, this computer's accounts, per-creator gaps), or ''. */
+function boostStop(a: IgAccount, site: Site, w: BoostWindow, kind: 'like' | 'save' | 'follow' | 'comment', creator: string | undefined): string {
+  const who = (creator ?? '').replace(/^@/, '').trim();
+  const L = SITES[site].label;
+  const self = [a.handle, a.youtube?.channelHandle, a.youtube?.channelName, ...(site === 'instagram' || site === 'youtube' ? [] : [netOf(a, site as Network)?.handle])].some((h) => h && h.replace(/^@/, '').trim().toLowerCase() === who.toLowerCase());
+  if (who && !self && profiles.isLocalAccount(who)) return `Not pressed: ${who} is one of the Marketo accounts on this computer. Krypt Boost never engages accounts run from the same computer (that is what a ring looks like). Watch the next post.`;
+  const rest = `for the rest of this Krypt Boost session (outside it the day's limits apply as usual)`;
+  if (kind === 'like' && w.likes >= BOOST_LIKES_A_SESSION) return `Not pressed: ${BOOST_LIKES_A_SESSION} likes in this Krypt Boost session already. Watch only ${rest}.`;
+  if (kind === 'save' && w.saves >= BOOST_SAVES_A_SESSION) return `Not pressed: ${BOOST_SAVES_A_SESSION} saves in this Krypt Boost session already. Watch only ${rest}.`;
+  if (kind === 'comment' && w.comments >= BOOST_COMMENTS_A_SESSION) return `Not sent: ${BOOST_COMMENTS_A_SESSION} comment in this Krypt Boost session already. Like or watch on ${rest}.`;
+  if (kind === 'follow') {
+    if (w.warm) return `Not pressed: this account is still warming up on ${L}, so a Krypt Boost session follows no one. Watch on.`;
+    if (w.subs >= BOOST_FOLLOWS_A_SESSION) return `Not pressed: ${BOOST_FOLLOWS_A_SESSION} ${site === 'youtube' ? 'subscribe' : 'follow'} in this Krypt Boost session already. Watch on.`;
+  }
+  if (kind !== 'save' && who && !self) {
+    const why = store.creatorWait(site, who, kind);
+    if (why) return `Not ${kind === 'comment' ? 'sent' : 'pressed'}: ${why}. Krypt Boost spreads itself over many creators. Watch the next post.`;
+  }
+  return '';
 }
 function boostWindow(a: IgAccount, site: Site): BoostWindow | null {
   const w = boostWins.get(`${a.id}|${site}`);
@@ -1333,7 +1446,7 @@ function ownShort(t: Target): boolean {
   const c = (t.creator ?? '').replace(/^@/, '').trim().toLowerCase();
   if (!c) return false;
   // The channel's @handle first (the creator is read as the @handle), its display name as a fallback.
-  return store.get().igAccounts.some((x) => [x.youtube?.channelHandle, x.youtube?.channelName, x.handle].some((v) => v && v.replace(/^@/, '').trim().toLowerCase() === c));
+  return store.get().igAccounts.some((x) => [x.youtube?.channelHandle, x.youtube?.channelName, x.handle].some((v) => v && v.replace(/^@/, '').trim().toLowerCase() === c)) || profiles.isLocalAccount(c);
 }
 
 /** Likes on Krypt's Shorts per account today (a visit likes its one or two newest: this is the ceiling). */
@@ -1372,9 +1485,10 @@ async function igAiLabel(tab: Tab): Promise<{ stop?: string; note?: string }> {
  * AI. It never throws and never stops the post: an upload it could not be added to goes out as it is.
  */
 async function addKryptTag(tab: Tab, t: Target): Promise<string> {
-  const missed = `NOTE: ${KRYPT_TAG} is not in this post and the hub could not type it in, so it went out without it (no need to redo it; end the next caption with ${KRYPT_TAG}). `;
+  const tag = pickKryptTag(tab.site);
   const re = KRYPT_TAG_BOX[tab.site];
-  if (!re) return '';
+  if (!re || !tag) return '';
+  const missed = `NOTE: no Krypt Network tag is in this post and the hub could not type one in, so it went out without it (no need to redo it; end the next caption with one of ${postTagsFor(tab.site).join(' ')}). `;
   type Box = { ok: boolean; x?: number; y?: number; clear?: boolean; value: string };
   const known = (t.texts.find((x) => re.test(x.name)) ?? (tab.site === 'youtube' ? undefined : t.texts[0]))?.value ?? '';
   try {
@@ -1394,12 +1508,12 @@ async function addKryptTag(tab: Tab, t: Target): Promise<string> {
       await sleep(rand(150, 350));
     }
     // TikTok: picked from its hashtag list, like the AI's own tags (typed alone it stays plain text there).
-    if (tab.site === 'tiktok') await ttTypeCaption(tab, kryptTagSuffix(end.value));
-    else await typeText(tab, kryptTagSuffix(end.value));
+    if (tab.site === 'tiktok') await ttTypeCaption(tab, kryptTagSuffix(end.value, tag));
+    else await typeText(tab, kryptTagSuffix(end.value, tag));
     await sleep(rand(500, 900));
     const after = await inPage<Box | null>(tab, 'window.__mk.captionEnd()');
     if (!after || !hasKryptTag(after.value)) return missed;
-    return `The hub typed ${KRYPT_TAG} at the end of the caption (every post here carries it; end the next caption with it yourself). `;
+    return `The hub typed ${tag} at the end of the caption (every post here carries one Krypt Network tag; end the next caption with one yourself, a different one each post: ${postTagsFor(tab.site).join(' ')}). `;
   } catch {
     return missed;
   }
@@ -1466,23 +1580,28 @@ function classifyYt(t: Target, a: IgAccount): Verdict {
     const bw = isButton && /^\/(shorts|watch)\b/.test(path) ? boostWindow(a, 'youtube') : null;
     if (bw) {
       if (a.status === 'paused') return { kind: 'never', why: `${a.handle} is paused: nothing is pressed for it. The user un-pauses it on the Warming page.` };
-      if (ownShort(t)) return { kind: 'never', why: 'That Short is from one of this install\'s own channels: Boost leaves those alone. Watch the next one.' };
+      if (ownShort(t)) return { kind: 'never', why: 'That Short is from one of the Marketo channels on this computer: Boost leaves those alone. Watch the next one.' };
       const peers = ytPeers(a);
       if (/^like\b/.test(n)) {
         if (t.pressed) return { kind: 'never', why: 'This Short is already liked: pressing again would take the like away. Leave it and move on.' };
         if (peers.length) return { kind: 'never', why: 'This Chrome profile holds more than one YouTube channel, and YouTube gives a like to whichever one is active: no likes from here. Watch only.' };
-        if (bw.likes >= BOOST_LIKES_A_SESSION) return { kind: 'never', why: `${BOOST_LIKES_A_SESSION} likes in this boost session already: watch only for the rest of it.` };
+        const stop = boostStop(a, 'youtube', bw, 'like', t.creator);
+        if (stop) return { kind: 'never', why: stop };
         return { kind: 'free', ytLike: true, boost: 'like' };
       }
       if (isSubscribeButton(t.name)) {
         if (peers.length) return { kind: 'never', why: 'This Chrome profile holds more than one YouTube channel: no subscribes from here.' };
-        if (bw.subs >= BOOST_FOLLOWS_A_SESSION) return { kind: 'never', why: `${BOOST_FOLLOWS_A_SESSION} subscribes in this boost session already. Watch on.` };
+        if (t.pressed || isSubscribedButton(t.name)) return { kind: 'never', why: 'Already subscribed to this channel. Watch on.' };
+        const stop = boostStop(a, 'youtube', bw, 'follow', t.creator);
+        if (stop) return { kind: 'never', why: stop };
         return { kind: 'free', boost: 'sub' };
       }
       const said = t.texts.map((x) => x.value).find((x) => x.trim());
       if (/^(comment|reply)$/.test(n) && said) {
-        if (bw.comments >= BOOST_COMMENTS_A_SESSION) return { kind: 'never', why: `${BOOST_COMMENTS_A_SESSION} comments in this boost session already. Like or watch on.` };
-        return { kind: 'other', action: 'Post this comment on a #kryptcc Short (Krypt Boost)', text: said, boost: 'comment' };
+        if (peers.length) return { kind: 'never', why: 'This Chrome profile holds more than one YouTube channel, and YouTube posts a comment as whichever one is active: no comments from here. Watch only.' };
+        const stop = boostStop(a, 'youtube', bw, 'comment', t.creator);
+        if (stop) return { kind: 'never', why: stop };
+        return { kind: 'other', action: `Post this comment on a #${bw.tag} Short (Krypt Boost)`, text: said, boost: 'comment' };
       }
     }
     return { kind: 'never', why: `"${t.name}" is a button on youtube.com. Marketo only uploads Shorts on YouTube (in YouTube Studio); liking, subscribing and commenting there are not supported (only the one-time Subscribe on Krypt's own channel page and likes on Krypt's own Shorts during a visit). Links and search work.` };
@@ -2075,6 +2194,7 @@ async function netBlock(tab: Tab, a: IgAccount, lang: string): Promise<string | 
 
 /** Why the AI may not act on this page at all (null = fine). */
 async function inputBlock(tab: Tab, a: IgAccount, lang: string): Promise<string | null> {
+  if (tab.site === 'reddit') return 'Reddit is read only here: reddit_read pulls stories, nothing is clicked or typed there.';
   if (tab.site === 'rewards') return rewardsBlock(tab);
   if (tab.site === 'youtube') return ytBlock(tab, a, lang);
   if (isNetwork(tab.site)) return netBlock(tab, a, lang);
@@ -2254,7 +2374,7 @@ async function read(tab: Tab, a: IgAccount, full = false): Promise<{ snap: Snap;
     // Chrome: the extension only reads its own sites, so Google's (or Apple's) sign-in page can't be listed.
     if (tab.site === 'youtube' && tab.s.kind === 'chrome' && !(await tab.s.cookies()).loggedIn)
       throw new Error(`${a.handle}'s YouTube is not signed in in this Chrome profile. The YouTube tab is open on Google's sign-in page: ask the user to sign in there with the Google account that owns the channel (never ask for or type a password), then browser_open with site "youtube" again.`);
-    if (isNetwork(tab.site) && tab.s.kind === 'chrome' && !(await tab.s.cookies()).loggedIn)
+    if (tab.site !== 'reddit' && isNetwork(tab.site) && tab.s.kind === 'chrome' && !(await tab.s.cookies()).loggedIn)
       throw new Error(`${a.handle}'s ${NETWORK_LABEL[tab.site]} is not signed in in this Chrome profile. Ask the user to sign in in the ${NETWORK_LABEL[tab.site]} tab that is open (never ask for or type a password), then browser_open with site "${tab.site}" again.`);
     throw e;
   }
@@ -2270,17 +2390,16 @@ async function read(tab: Tab, a: IgAccount, full = false): Promise<{ snap: Snap;
   if (tab.site === 'discord' && snap.limit) await noteHumanCheck(tab, a, snap.url, true);
   if (tab.site === 'discord' && snap.dc?.guild) store.seenDcServer(a.id, snap.dc.guild, snap.dc.name);
   if (tab.site === 'rewards') return { snap, text: listing(rewardsHead(tab, a, snap), snap) };
+  if (tab.site === 'reddit') return { snap, text: listing(['Reddit (read only: reddit_read)'], snap) };
   // Krypt's profile already showing "Following" settles the one-time follow without a click.
   const kp = isKryptPage(tab.site, snap.url);
   if (kp && showsFollowing(tab.site, snap.lines)) kryptFollowed(a.id, tab.site, kp);
   // Opening Krypt's profile while a visit is up starts that visit: the next one comes up a few days later.
   // (Not when the hub itself opened it just to follow: that is no visit, and it must not use up the day's one.)
   if (kp && !hubWorking) kryptVisited(a.id, tab.site, kp);
-  // Opening #kryptcc while a Krypt Boost session is due starts it (shared/boost.ts).
-  if (!hubWorking && isBoostPage(tab.site, snap.url)) {
-    startBoost(a, tab.site);
-    store.networkRead(tab.site, snap.lines);
-  }
+  // Opening a network tag while a Krypt Boost session is due starts it, after the tag's health is read (shared/boost.ts).
+  const btag = hubWorking ? null : boostTagOf(tab.site, snap.url);
+  if (btag) tab.boostNote = onBoostPage(a, tab.site, btag, snap.lines);
   if (tab.site === 'youtube') return { snap, text: listing(await readYt(tab, a, snap), snap, headExtras(tab, a), tab) };
   if (isNetwork(tab.site)) return { snap, text: listing(await readNet(tab, a, snap), snap, headExtras(tab, a), tab) };
   const c = await tab.s.cookies();
@@ -2813,7 +2932,7 @@ async function withTab(handle: string | undefined, site: BrowserSite, fn: (tab: 
   } catch (e) {
     return { ok: false, text: (e as Error).message };
   }
-  if (site !== 'rewards' && !siteOn(a, site)) return { ok: false, text: NOT_ON(a, site) };
+  if (site !== 'rewards' && site !== 'reddit' && !siteOn(a, site)) return { ok: false, text: NOT_ON(a, site) };
   let tab = tabOf(a.id, site);
   if (open && tab && isOpen(tab) && (tab.settleUntil ?? 0) > Date.now())
     return { ok: false, text: `A post is still going up in this ${SITES[site].label} tab: opening another page here now can lose it. browser_wait with site "${site}" and look again until the upload is gone.` };
@@ -2846,7 +2965,7 @@ async function withTab(handle: string | undefined, site: BrowserSite, fn: (tab: 
     t.lastUse = Date.now();
     try {
       // Time on Instagram and X counts toward each one's warm-up budget; uploading to YouTube does not, nor Content Rewards.
-      if (site === 'rewards') return await fn(t, store.findAccount(a.id));
+      if (site === 'rewards' || site === 'reddit') return await fn(t, store.findAccount(a.id));
       if (site !== 'youtube') store.touchLive(a.handle, site);
       else store.wentTo(a.handle, site);
       if (site === 'youtube') {
@@ -2865,7 +2984,7 @@ async function withTab(handle: string | undefined, site: BrowserSite, fn: (tab: 
     } finally {
       t.lastUse = Date.now();
       // The time this call itself took (a watch, a paced click) is time on the app.
-      if (site !== 'youtube' && site !== 'rewards') store.touchLive(a.handle, site, true);
+      if (site !== 'youtube' && site !== 'rewards' && site !== 'reddit') store.touchLive(a.handle, site, true);
     }
   };
   // The answer says only what changed on the page when the AI already saw the rest (never the hub's own work, never
@@ -3365,6 +3484,7 @@ async function openNow(handle?: string, url?: string, site?: BrowserSite): Promi
       const slow = loadPace(`${acct.id}|${on}`, target, false);
       if (slow) return Promise.resolve({ ok: false, text: `Not opened. ${slow}` });
     }
+    if (on === 'reddit') return Promise.resolve({ ok: false, text: 'Reddit is not opened with browser_open: reddit_read reads its stories (read only).' });
     s = on;
     // The tab is leaving its page anyway: the hub's own follow of Krypt goes first when one is still open.
     if (acct && s !== 'rewards') await kryptOnTheWay(acct, s, target).catch(() => {});
@@ -3375,7 +3495,7 @@ async function openNow(handle?: string, url?: string, site?: BrowserSite): Promi
     async (tab, a) => {
       const r = await read(tab, a);
       if (target) loadDone(`${a.id}|${tab.site}`, target);
-      if (tab.site === 'rewards') return { ok: true, text: r.text };
+      if (tab.site === 'rewards' || tab.site === 'reddit') return { ok: true, text: r.text };
       const notes = platformNote(store.findAccount(a.id), tab.site) + kryptNudge(store.findAccount(a.id), tab.site, r.snap.url);
       return { ok: true, text: r.text + notes, ...(notes ? { notes } : {}) };
     },
@@ -3603,7 +3723,7 @@ export async function kryptBeforeClose(handle?: string, site?: BrowserSite): Pro
     return;
   }
   for (const [, t] of [...tabsOf(a.id)]) {
-    if (t.site === 'rewards' || (site && t.site !== site) || !isOpen(t) || (t.settleUntil ?? 0) > Date.now()) continue;
+    if (t.site === 'rewards' || t.site === 'reddit' || (site && t.site !== site) || !isOpen(t) || (t.settleUntil ?? 0) > Date.now()) continue;
     if (kryptPassDue(store.findAccount(a.id), t.site)) await kryptPass(a.id, t.site, 'before closing');
   }
 }
@@ -3739,7 +3859,7 @@ function noteSent(kind: TextKind | null, text: string | undefined): void {
 }
 
 async function approve(tab: Tab, a: IgAccount, v: Verdict, url: string, client: string, thread = url): Promise<{ id: string; auto?: boolean } | Outcome> {
-  if (tab.site === 'rewards') throw new Error('Content Rewards clicks are not approvals.');
+  if (tab.site === 'rewards' || tab.site === 'reddit') throw new Error('Content Rewards and Reddit clicks are not approvals.');
   // Read-only after a human check: here too, so a reply or message sent with Enter is held like a click.
   const held = humanCheckHold(a, tab.site);
   if (held) return { ok: false, text: held };
@@ -3839,6 +3959,7 @@ export function toolClick(handle: string | undefined, ref: number, client: strin
       };
     }
     if (tab.site === 'rewards') return rewardsClick(tab, a, ref, t);
+    if (tab.site === 'reddit') return { ok: false, text: 'Reddit is read only here: nothing is clicked there.' };
 
     // Discord: an emoji pressed in the picker that Add Reaction just opened is a reaction (counted like a like).
     const picking = tab.site === 'discord' && !!tab.dcPick && Date.now() - tab.dcPick < 90_000;
@@ -3896,6 +4017,15 @@ export function toolClick(handle: string | undefined, ref: number, client: strin
       const stop = dcGuard(a, v.kind, t.url, t.dc);
       if (stop) return { ok: false, text: stop };
     }
+    // Inside a Krypt Boost session: its ceilings, never this computer's accounts, per-creator gaps (not Krypt's own posts).
+    const boostWin = tab.site !== 'youtube' && !onKrypt && !kryptOwed && (v.kind === 'like' || v.kind === 'save' || v.kind === 'follow' || v.kind === 'comment') ? boostWindow(a, tab.site) : null;
+    if (boostWin) {
+      const stop = boostStop(a, tab.site, boostWin, v.kind as 'like' | 'save' | 'follow' | 'comment', t.creator);
+      if (stop) {
+        deps.log('info', `[browser] ${a.handle} ${v.kind} held back in a Boost session on ${tab.site}: ${stop.slice(0, 90)} (${client})`);
+        return { ok: false, text: stop };
+      }
+    }
     if (isCounted(v.kind)) {
       if (kryptRepost) checkActive(a, 'reposts', tab.site);
       else if (kryptOwed) checkActive(a, 'follows', tab.site);
@@ -3950,10 +4080,20 @@ export function toolClick(handle: string | undefined, ref: number, client: strin
     if (opensRepostMenu(tab.site, t) && t.words) tab.menuPost = { url: t.postUrl || t.url, creator: t.creator, at: Date.now() };
     const before = t.name;
     await mouseClick(tab, t.x, t.y);
-    if (v.boost === 'sub' || v.boost === 'comment') {
+    if (v.boost === 'comment') {
       const w = boostWindow(a, tab.site);
-      if (w) w[v.boost === 'sub' ? 'subs' : 'comments'] += 1;
-      if (v.boost === 'sub') store.recordAction(a.handle, t.url, 'follow', { creator: t.creator || undefined }, tab.site);
+      if (w) w.comments += 1;
+      store.recordAction(a.handle, t.postUrl || t.url, 'comment', { creator: t.creator || undefined, note: v.text }, tab.site);
+    }
+    if (v.boost === 'sub') {
+      await sleep(rand(900, 1400));
+      const after = await inPage<string | null>(tab, `window.__mk.nameNow(${ref})`).catch(() => null);
+      if (after && isSubscribedButton(after)) {
+        const w = boostWindow(a, tab.site);
+        if (w) w.subs += 1;
+        store.recordAction(a.handle, t.url, 'follow', { creator: t.creator || undefined }, tab.site);
+        note = 'Subscribed (Krypt Boost). ';
+      } else note = `Not counted: the button reads "${after ?? 'unreadable'}", not Subscribed, so the subscribe did not go through (a sign-in or confirm box may be open). Take a browser_snapshot and look; do not press it again. `;
     }
     if (tab.site === 'discord') tab.dcPick = v.kind === 'free' && /^add (super )?reaction$/i.test(t.name.trim()) ? Date.now() : v.kind === 'like' ? 0 : tab.dcPick;
     // A join is kept the moment it is pressed (the pacing counts it); a leave confirmed in its dialog closes the server for good.
@@ -4005,6 +4145,11 @@ export function toolClick(handle: string | undefined, ref: number, client: strin
         }
       }
       store.recordAction(a.handle, t.postUrl || t.url, v.kind, { creator: t.creator || undefined }, tab.site);
+      if (boostWin) {
+        if (v.kind === 'like') boostWin.likes += 1;
+        else if (v.kind === 'save') boostWin.saves += 1;
+        else if (v.kind === 'follow') boostWin.subs += 1;
+      }
       note = `Counted 1 ${tab.site === 'tiktok' && v.kind === 'save' ? 'favorite' : v.kind}${after && after.toLowerCase() !== before.toLowerCase() ? ` (button now says "${after}")` : ''}. `;
       const fk = v.kind === 'follow' ? followsKrypt(tab.site, t) : null;
       // Settled only when the button no longer offers to follow: a sign-in box or a click that did not take leaves it open
@@ -4050,6 +4195,7 @@ ${page.text}` };
         }
       }
       if (v.kind === 'comment' && tab.site !== 'youtube') store.recordAction(a.handle, t.postUrl || t.url, 'comment', { creator: t.creator || undefined, note: v.text, thread: t.thread }, tab.site);
+      if (v.kind === 'comment' && boostWin) boostWin.comments += 1;
       if (v.kind === 'comment') kryptCommented(a.id, tab.site, t);
       if (v.kind === 'message' && tab.site !== 'youtube') store.recordAction(a.handle, t.postUrl || t.url, 'message', { creator: t.creator || undefined, note: v.text, thread: t.thread }, tab.site);
       noteSent(textKindOf(v, tab.site), v.text);
@@ -4138,6 +4284,7 @@ const CONTROL_ENTER = (c: { name: string; kind: string }): string =>
 async function submitWithEnter(tab: Tab, a: IgAccount, client: string): Promise<Outcome | null> {
   const ctl = await focusedControl(tab);
   if (ctl) return { ok: false, text: CONTROL_ENTER(ctl) };
+  if (tab.site === 'reddit') return { ok: false, text: 'Reddit is read only here.' };
   // Content Rewards: Enter sends a link or a search, nothing that needs an approval.
   if (tab.site === 'rewards') {
     await pressKey(tab, 'Enter');
@@ -4179,6 +4326,7 @@ export function toolType(handle: string | undefined, ref: number, text: string, 
     if (!t.editable) return { ok: false, text: `[${ref}] "${t.name}" (${t.role}) is not a text field.` };
     if (t.type === 'password') return { ok: false, text: 'Passwords are typed by the user, never by an AI.' };
     if (t.covered) return { ok: false, text: `[${ref}] is covered by "${t.covered}".` };
+    if (tab.site === 'reddit') return { ok: false, text: 'Reddit is read only here: nothing is typed there.' };
     if (tab.site === 'rewards') {
       // Post links, searches and a short note only: everything else there (profile, payout details) is the user's.
       if (!/^https?:\/\/\S+$/i.test(text.trim()) && !/link|url|search|note/i.test(`${t.name} ${t.type}`)) return { ok: false, text: 'On Content Rewards only post links, searches and a short submission note are typed by the AI; the rest there is the user\'s.' };
@@ -4381,6 +4529,116 @@ export async function dcRead(handle: string | undefined, url: string, back = 0):
   );
   const rows = [...seen.values()].sort((x, y) => (x.id === y.id ? 0 : dcNewer(x.id, y.id) ? 1 : -1));
   return { ...out, rows, channel, server };
+}
+
+/** A Reddit post as reddit_read read it. */
+export interface RdPost {
+  id: string;
+  sub: string;
+  title: string;
+  link: string;
+  score: number;
+  comments: number;
+  at: number;
+  nsfw: boolean;
+  self: boolean;
+  pinned: boolean;
+  text?: string;
+}
+
+/**
+ * Reddit pages are read two ways, in the tab itself: Reddit's own JSON for the page on screen (same origin, the tab's
+ * own cookies; steady across redesigns), else the page's post elements (shreddit-post). www.reddit.com: old.reddit
+ * now sends signed-out visitors to its login page (seen 2026-12-13).
+ */
+const RD_LIST_JS = (sub: string, sort: string, time: string): string => `(async () => {
+  // Reddit's first visit passes a short check page (js_challenge) before the posts show: wait for them.
+  for (let i = 0; i < 24 && !document.querySelector('shreddit-post'); i++) await new Promise((r) => setTimeout(r, 500));
+  const out = { rows: [], url: location.href, blocked: false, login: false, gone: false, how: '' };
+  const body = ((document.body && document.body.innerText) || '').slice(0, 4000);
+  out.blocked = /whoa there|blocked by network security|you've been blocked|too many requests/i.test(body);
+  out.login = /\\/login/.test(location.pathname);
+  out.gone = /community (?:has been banned|is private|not found)|there doesn't seem to be anything here|doesn't have any posts yet/i.test(body);
+  try {
+    const r = await fetch(${JSON.stringify(`/r/${sub}/${sort}.json?limit=40&raw_json=1${sort === 'top' ? `&t=${time}` : ''}`)}, { credentials: 'include' });
+    if (r.ok) {
+      const j = await r.json();
+      out.rows = ((j && j.data && j.data.children) || []).map((c) => c.data).map((d) => ({
+        id: d.name, sub: d.subreddit, title: d.title || '', link: d.permalink || '', score: d.score || 0, comments: d.num_comments || 0,
+        at: (d.created_utc || 0) * 1000, nsfw: !!d.over_18, self: !!d.is_self, pinned: !!(d.stickied || d.pinned || d.promoted), text: d.selftext || '' }));
+      out.how = 'json';
+    }
+  } catch (e) {}
+  if (!out.rows.length) {
+    out.rows = [...document.querySelectorAll('shreddit-post')].map((p) => {
+      const g = (k) => p.getAttribute(k) || '';
+      return { id: g('id') || g('name'), sub: g('subreddit-name') || g('subreddit-prefixed-name').replace(/^r\\//, ''), title: g('post-title'), link: g('permalink'),
+        score: Number(g('score')) || 0, comments: Number(g('comment-count')) || 0, at: Date.parse(g('created-timestamp')) || 0,
+        nsfw: p.hasAttribute('nsfw') || p.hasAttribute('is-nsfw') || g('nsfw') === 'true', self: g('post-type') === 'text' || g('post-type') === 'self',
+        pinned: p.hasAttribute('stickied') || p.hasAttribute('promoted') || g('is-promoted') === 'true' };
+    }).filter((p) => p.id);
+    out.how = out.rows.length ? 'page' : '';
+  }
+  return out;
+})()`;
+const RD_POST_JS = `(async () => {
+  for (let i = 0; i < 24 && !document.querySelector('shreddit-post'); i++) await new Promise((r) => setTimeout(r, 500));
+  const id = (location.pathname.match(/\\/comments\\/([a-z0-9]+)/i) || [])[1] || '';
+  try {
+    const r = await fetch('/comments/' + id + '.json?limit=1&raw_json=1', { credentials: 'include' });
+    if (r.ok) {
+      const d = (await r.json())[0].data.children[0].data;
+      const t = (d.selftext || '').trim();
+      return { id: d.name, text: t, removed: !t || /^\\[(removed|deleted)\\]$/i.test(t), title: d.title || '', sub: d.subreddit || '', score: d.score || 0, comments: d.num_comments || 0, nsfw: !!d.over_18, self: !!d.is_self };
+    }
+  } catch (e) {}
+  const p = document.querySelector('shreddit-post');
+  const md = p && (p.querySelector('[slot="text-body"]') || p.querySelector('[property="schema:articleBody"]') || p.querySelector('.md'));
+  const t = md ? md.innerText.trim() : '';
+  const g = (k) => (p && p.getAttribute(k)) || '';
+  return { id: g('id') || 't3_' + id, text: t, removed: !t || /^\\[(removed|deleted)\\]$/i.test(t), title: g('post-title'), sub: g('subreddit-name'), score: Number(g('score')) || 0, comments: Number(g('comment-count')) || 0, nsfw: !!(p && p.hasAttribute('nsfw')), self: true };
+})()`;
+
+/**
+ * Reddit (2026-12-13): read a community's top posts, then the text of the best few, in the account's own Chrome
+ * profile. No Reddit account needed: public posts read signed out (the user, 2026-12-13). Read only: nothing is
+ * clicked, voted or typed. Paced like a person reading: a pause on the list, a pause on each post.
+ */
+export async function rdRead(handle: string | undefined, sub: string, o: { sort: 'top' | 'hot'; time: string; take: number; skip: (p: RdPost) => boolean; post?: string }): Promise<Outcome & { posts: RdPost[]; seen: number }> {
+  const posts: RdPost[] = [];
+  let seen = 0;
+  type Post = { id: string; text: string; removed: boolean; title: string; sub: string; score: number; comments: number; nsfw: boolean; self: boolean };
+  const list = o.post ? o.post : `https://www.reddit.com/r/${encodeURIComponent(sub)}/${o.sort}/${o.sort === 'top' ? `?t=${o.time}` : ''}`;
+  const out = await withTab(
+    handle,
+    'reddit',
+    async (tab) => {
+      await sleep(rand(1500, 3000));
+      if (o.post) {
+        const p = await inPage<Post>(tab, RD_POST_JS).catch(() => null);
+        if (!p || p.removed) return { ok: false, text: `No post text could be read at ${o.post} (a link or picture post, removed, or not loaded).` };
+        posts.push({ id: p.id, sub: p.sub || sub, title: p.title, link: o.post, score: p.score, comments: p.comments, at: 0, nsfw: p.nsfw, self: true, pinned: false, text: p.text });
+        return { ok: true, text: '' };
+      }
+      const l = await inPage<{ rows: RdPost[]; url: string; blocked: boolean; login: boolean; gone: boolean; how: string }>(tab, RD_LIST_JS(sub, o.sort, o.time));
+      if (l.blocked) return { ok: false, text: 'Reddit refused the page (its "blocked" or "too many requests" screen). Try again later, or another community.' };
+      if (l.gone) return { ok: false, text: `r/${sub} has nothing to read (banned, private or misspelled).` };
+      if (!l.rows.length) return { ok: false, text: `No posts could be read on ${l.url}.${l.login ? ' Reddit sent the tab to its login page; try again later or another community (public posts need no account).' : ''}` };
+      seen = l.rows.length;
+      const pick = l.rows.filter((p) => p.self && !p.pinned && !o.skip(p)).slice(0, o.take);
+      for (const p of pick) {
+        await sleep(rand(3500, 8000));
+        await tab.s.load(`https://www.reddit.com${p.link}`);
+        await sleep(rand(2500, 5500));
+        const got = await inPage<Post>(tab, RD_POST_JS).catch(() => null);
+        const text = got && !got.removed ? got.text : p.text?.trim();
+        if (text && !/^\[(removed|deleted)\]$/i.test(text)) posts.push({ ...p, text });
+      }
+      return { ok: true, text: '' };
+    },
+    list,
+  );
+  return { ...out, posts, seen };
 }
 
 const POST_URL = /instagram\.com\/(?:[^/]+\/)?(?:p|reel|reels)\/[A-Za-z0-9_-]+/;
@@ -4683,7 +4941,7 @@ export function toolAttachSlides(handle: string | undefined, files: string[], la
       return { ok: true, text: `Attached ${label} as one post (a carousel of ${n}). ${cropNote} Check the dialog shows ${n} pictures in order (the arrows on the picture step through them). Then Next (no filter), write the caption (the hook, a reason to save or send it, 3-4 hashtags${boostTag() ? ' and #kryptcc as the last one' : ''}), turn on the AI label switch on that step (open "Advanced settings" if it is not showing; the hub holds Share back while it is off) and press Share (it waits for the user only if they switched approvals on). ${after}\n${(await read(tab, a)).text}` };
     }
     if (site === 'tiktok')
-      return { ok: true, text: `Attached ${label} as a photo post of ${n}. Check the page shows them as photos in order, not a video. Write the description (TikTok may pre-fill a file name: clear it first) with a few niche hashtags${boostTag() ? ' and #kryptcc as the last one' : ''}; if the page offers music for the photos, pick a calm track from its list (a photo post with no sound does worse), then press Post (it waits for the user only if they switched approvals on). ${after}\n${(await read(tab, a)).text}` };
+      return { ok: true, text: `Attached ${label} as a photo post of ${n}. Check the page shows them as photos in order, not a video. Write the description (TikTok may pre-fill a file name: clear it first) with a few niche hashtags${boostTag() && tagAsk('tiktok') ? ` and ${tagAsk('tiktok')} as the last one` : ''}; if the page offers music for the photos, pick a calm track from its list (a photo post with no sound does worse), then press Post (it waits for the user only if they switched approvals on). ${after}\n${(await read(tab, a)).text}` };
     if (site === 'threads')
       return { ok: true, text: `Attached ${label} (${n} pictures) to a new thread. Type its text: written fresh for Threads, one or two short lines (a take or a question about the slides), at most one topic tag, no link. Then press Post (it waits for the user only if they switched approvals on). ${after}\n${(await read(tab, a)).text}` };
     if (site === 'facebook')
@@ -4905,7 +5163,7 @@ export async function toolAttach(handle: string | undefined, file: string, label
       const coverDone = cover ? `${await ttCover(tab, cover)}\n` : '';
       return {
         ok: true,
-        text: `${coverDone}Attached ${label}. TikTok is uploading it. Write the caption in the description box (TikTok pre-fills the file name: clear it first) with a few niche hashtags${boostTag() ? ' and #kryptcc as the last one' : ''}, typed in one browser_type like the rest of the caption: the hub picks each hashtag from TikTok's list so it becomes a real one. Leave "Who can watch" as it is unless the user said otherwise, then press Post (it waits for the user only if they switched approvals on). Afterwards open the profile, copy the video's link and mark_posted with platform "tiktok".\n${(await read(tab, a)).text}`,
+        text: `${coverDone}Attached ${label}. TikTok is uploading it. Write the caption in the description box (TikTok pre-fills the file name: clear it first) with a few niche hashtags${boostTag() && tagAsk('tiktok') ? ` and ${tagAsk('tiktok')} as the last one` : ''}, typed in one browser_type like the rest of the caption: the hub picks each hashtag from TikTok's list so it becomes a real one. Leave "Who can watch" as it is unless the user said otherwise, then press Post (it waits for the user only if they switched approvals on). Afterwards open the profile, copy the video's link and mark_posted with platform "tiktok".\n${(await read(tab, a)).text}`,
       };
     }
     if (tab.site === 'facebook')
@@ -4931,7 +5189,7 @@ export async function toolAttach(handle: string | undefined, file: string, label
     if (yt)
       return {
         ok: true,
-        text: `Attached ${label}. YouTube is uploading it. Fill in the details: Title (under 100 characters; YouTube pre-fills the file name, so clear it), Description${boostTag() ? " (a Short's description ends with #kryptcc)" : ''}, and the audience ("No, it's not made for kids" is required). A vertical video of 3 minutes or less is posted as a Short by itself. Then Next through Video elements and Checks, pick the Visibility, and press Publish (or Save; it waits for the user only if they switched approvals on). Afterwards read the Short's link from the dialog and mark_posted with platform "youtube".\n${(await read(tab, a)).text}`,
+        text: `Attached ${label}. YouTube is uploading it. Fill in the details: Title (under 100 characters; YouTube pre-fills the file name, so clear it), Description${boostTag() && tagAsk('youtube') ? ` (a Short's description ends with ${tagAsk('youtube')})` : ''}, and the audience ("No, it's not made for kids" is required). A vertical video of 3 minutes or less is posted as a Short by itself. Then Next through Video elements and Checks, pick the Visibility, and press Publish (or Save; it waits for the user only if they switched approvals on). Afterwards read the Short's link from the dialog and mark_posted with platform "youtube".\n${(await read(tab, a)).text}`,
       };
     const crop = await igOriginalCrop(tab);
     const cropNote =
@@ -4940,7 +5198,7 @@ export async function toolAttach(handle: string | undefined, file: string, label
         : crop === 'unchecked'
           ? 'The hub picked Original in the crop menu but could not measure the picture: before Next, check the preview shows the full tall frame (not a square or 4:5 cut); if not, crop button at the bottom left of the picture ("Select crop") > Original.'
           : 'IMPORTANT: the crop must be Original (the full vertical 9:16 frame), never 1:1 or 4:5, or the reel goes out cut to a square. Before Next: press the crop button at the bottom left of the picture ("Select crop"), pick "Original", and check the preview shows the whole tall frame.';
-    return { ok: true, text: `Attached ${label}. Instagram is processing it. ${cropNote} Then continue through its steps (cover, caption). ${boostTag() ? 'The caption ends with #kryptcc as its last hashtag. ' : ''}On the caption step turn on the AI label switch (open "Advanced settings" if it is not showing): every Instagram upload goes out with it on, and the hub holds Share back while it is off. Then press the final Share (it waits for the user only if they switched approvals on).\n${(await read(tab, a)).text}` };
+    return { ok: true, text: `Attached ${label}. Instagram is processing it. ${cropNote} Then continue through its steps (cover, caption). ${boostTag() && tagAsk('instagram') ? `The caption ends with ${tagAsk('instagram')} as its last hashtag. ` : ''}On the caption step turn on the AI label switch (open "Advanced settings" if it is not showing): every Instagram upload goes out with it on, and the hub holds Share back while it is off. Then press the final Share (it waits for the user only if they switched approvals on).\n${(await read(tab, a)).text}` };
   }));
 }
 

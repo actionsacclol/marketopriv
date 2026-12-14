@@ -5,6 +5,8 @@ import { useKipDraft } from '../lib/kipDraft';
 import { cls } from '../lib/format';
 import { useApp } from '../state/store';
 import { AutoTextarea } from './AutoTextarea';
+import { AttachButton, AttachChips, useFileDrop } from './KipAttach';
+import { useKipFiles, withFiles } from '../lib/kipFiles';
 
 // Kip in a corner: a round button on every page but Kip's own that opens a small chat with him, the same
 // conversation and the same half-typed message as the Kip page, so the user can look something up on another page
@@ -45,23 +47,27 @@ export function KipFloat() {
     } else if (steps.length > seen.current && steps[steps.length - 1]?.role === 'assistant') setUnread(true);
   }, [open, steps.length, steps]);
   const input = useRef<HTMLTextAreaElement>(null);
+  const files = useKipFiles();
+  const drop = useFileDrop();
   useEffect(() => {
     if (open) input.current?.focus();
   }, [open]);
 
   if (page === 'kip') return null;
+  const reading = files.some((f) => f.state === 'reading');
+  const haveFiles = files.some((f) => f.state === 'ready');
 
   const send = (): void => {
     const say = text.trim();
-    if (!say || busy || !ready) return;
+    if ((!say && !haveFiles) || busy || !ready || reading) return;
     setText('');
-    void window.marketo.kip.send(say);
+    void window.marketo.kip.send(withFiles(say));
   };
 
   return (
     <>
       {open && (
-        <div className="fixed bottom-24 right-6 z-40 flex h-[560px] max-h-[calc(100vh-140px)] w-[400px] max-w-[calc(100vw-48px)] flex-col overflow-hidden rounded-2xl border border-white/15 bg-krypt-panel/95 shadow-2xl backdrop-blur-xl">
+        <div {...(ready ? drop.bind : {})} className={cls('fixed bottom-24 right-6 z-40 flex h-[560px] max-h-[calc(100vh-140px)] w-[400px] max-w-[calc(100vw-48px)] flex-col overflow-hidden rounded-2xl border bg-krypt-panel/95 shadow-2xl backdrop-blur-xl', drop.over ? 'border-krypt-purple' : 'border-white/15')}>
           <div className="flex items-center gap-2 border-b border-white/10 px-4 py-2.5">
             <span className={cls('h-2 w-2 rounded-full', busy ? 'animate-pulse bg-krypt-purple' : ready ? 'bg-emerald-400' : 'bg-white/25')} />
             <div className="flex-1 text-sm font-semibold text-white">Kip</div>
@@ -86,7 +92,9 @@ export function KipFloat() {
               <Steps steps={steps} busy={busy} />
             )}
           </div>
+          <AttachChips className="border-t border-white/10 px-3 pt-2" />
           <div className="flex items-end gap-2 border-t border-white/10 p-3">
+            <AttachButton small disabled={!ready} />
             <AutoTextarea
               ref={input}
               className="input min-h-[42px] flex-1 resize-none text-sm"
@@ -107,7 +115,7 @@ export function KipFloat() {
                 <Square className="h-4 w-4" />
               </button>
             ) : (
-              <button aria-label="Send" onClick={send} disabled={!ready || !text.trim()} className="flex h-[42px] w-[42px] items-center justify-center rounded-xl bg-krypt-purple text-white hover:brightness-110 disabled:opacity-40">
+              <button aria-label="Send" onClick={send} disabled={!ready || reading || (!text.trim() && !haveFiles)} className="flex h-[42px] w-[42px] items-center justify-center rounded-xl bg-krypt-purple text-white hover:brightness-110 disabled:opacity-40">
                 <Send className="h-4 w-4" />
               </button>
             )}

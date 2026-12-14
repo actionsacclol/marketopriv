@@ -6,7 +6,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AccountInput, AccountSnapshot, AgentConfig, Brand, Campaign, Submission, Db,Fields, IgAccount, Learning, PostLog, Reel, ReelFeedback, Reference, RefVideo, Session, SessionAction, Settings, Site, StillShape, TrainingBrief, TrainingNote, TrainingTopic, LongVideo } from '../shared/types';
+import type { AccountInput, AccountSnapshot, AgentConfig, Brand, Campaign, Submission, Db,Fields, HubDoc, IgAccount, Learning, PostLog, Reel, ReelFeedback, Reference, RefVideo, Session, SessionAction, Settings, Site, StillShape, TrainingBrief, TrainingNote, TrainingTopic, LongVideo } from '../shared/types';
 import { mergePosts, postKey, reelPosts } from '../shared/posts';
 import { REWARDS_SITES, SUBMIT_WINDOW_MS, campaignIdOf, campaignUrl, isKryptAccountOn } from '../shared/campaigns';
 import { PRESET_PACE, defaultsFor, isVoiced, normalizeFields, presetById } from '../shared/presets';
@@ -14,7 +14,7 @@ import { formatById } from '../shared/formats';
 import { hookLine } from '../shared/score';
 import { BRIEF_MAX_CHARS, topicKeyOf, trainingOf } from '../shared/training';
 import { cleanLimits, forgetDayIndex, linkPatch, localDate, netOf, normalizeHandle, sameHandle, SITES } from '../shared/warmup';
-import { ELEVEN_DEFAULT_SPEED, cleanTune, isEleven, tuneToFields, voiceId, type SavedVoice, type VoiceTune } from '../shared/voice';
+import { ELEVEN_DEFAULT_SPEED, STYLE_VOICES, cleanTune, isEleven, tuneToFields, voiceId, type SavedVoice, type VoiceTune } from '../shared/voice';
 import { cleanSayAs, setSayAs } from '../shared/pronounce';
 import { cleanAutoClips } from '../shared/autoClips';
 import { EMPTY_BRAND, KRYPT_BRAND, cleanInvite, creatorProblem } from '../shared/brand';
@@ -190,19 +190,20 @@ export function seed(dir: string, outputDir: string, copy: { settings: boolean; 
     // The brand as it is here, set up: the new profile opens ready, with only its accounts to add (no setup wizard).
     next.brand = clone(db.brand);
     // The user's playbook notes and the reference videos (their files too, so each profile can delete its own).
-    for (const sub of ['playbook', 'refs']) {
+    for (const sub of ['playbook', 'refs', 'docs']) {
       try {
         if (fs.existsSync(path.join(from, sub))) fs.cpSync(path.join(from, sub), path.join(dir, sub), { recursive: true });
       } catch {
         /* best effort: the rows below still point at files that exist */
       }
     }
-    const moved = (p: string): string => {
-      const rel = path.relative(path.join(from, 'refs'), p);
-      const there = path.join(dir, 'refs', rel);
+    const moved = (p: string, sub = 'refs'): string => {
+      const rel = path.relative(path.join(from, sub), p);
+      const there = path.join(dir, sub, rel);
       return !rel.startsWith('..') && !path.isAbsolute(rel) && fs.existsSync(there) ? there : p;
     };
     next.refVideos = clone(db.refVideos).map((r) => ({ ...r, file: moved(r.file), sheets: { poster: moved(r.sheets.poster), hook: moved(r.sheets.hook), shots: moved(r.sheets.shots) } }));
+    if (db.docs?.length) next.docs = clone(db.docs).map((x) => ({ ...x, file: moved(x.file, 'docs'), textFile: x.textFile ? moved(x.textFile, 'docs') : undefined }));
   }
   // Its first open goes through the setup wizard, prefilled or not (a prefilled one can skip it there).
   next.settings.firstOpen = true;
@@ -623,7 +624,10 @@ export function createReel(presetId: string, title?: string, fields: Fields = {}
   const voice = db.settings.voice && p.fields.some((x) => x.key === 'voice') ? { ...tuneToFields(db.settings.voice), ...(p.fields.some((x) => x.key === 'voice_standin') && db.settings.eleven?.standin ? { voice_standin: db.settings.eleven.standin } : {}) } : {};
   const base: Fields = { ...defaultsFor(p), ...(p.brandFree ? {} : brandDefaults(p.fields.map((x) => x.key))), ...voice, ...(fmt?.fields ?? {}) };
   // A style read at its own pace: the user's speed times the preset's (a voice_speed the caller passes still wins).
-  const pace = PRESET_PACE[p.id];
+  // The story styles start on the story narrator when ElevenLabs is connected (a voice the caller passes still wins).
+  const styleVoice = (db.settings.eleven?.voices?.length ?? 0) > 0 && p.fields.some((x) => x.key === 'voice_rise') ? STYLE_VOICES[p.id] : undefined;
+  if (styleVoice) Object.assign(base, styleVoice);
+  const pace = styleVoice ? undefined : PRESET_PACE[p.id];
   if (pace && Number.isFinite(Number(base.voice_speed))) base.voice_speed = Math.round(Number(base.voice_speed) * pace * 100) / 100;
   const made = normalizeFields(p, expandVoice(fields), base);
   const warnings = made.warnings;
@@ -1274,11 +1278,67 @@ export function deleteRefVideo(id: string): RefVideo {
   const r = findRefVideo(id);
   commit((d) => {
     d.refVideos = d.refVideos.filter((x) => x.id !== r.id);
+    if (d.customStyles) d.customStyles = d.customStyles.map((s) => (s.refs?.includes(r.id) ? { ...s, refs: s.refs.filter((k) => k !== r.id) } : s));
+    setCustomStyles(d.customStyles);
   });
   return r;
 }
 
 export const newRefId = (): string => newId('refv');
+
+// ── Documents (Kip chat, the style maker, add_document) ───────────────────
+export const newDocId = (): string => newId('doc');
+
+/** By id, or by name (exact first, then a name that contains the words). */
+export function findDoc(key: string): HubDoc {
+  const k = key.trim().toLowerCase();
+  const list = db.docs ?? [];
+  const x = list.find((d) => d.id === key.trim()) ?? list.find((d) => d.name.toLowerCase() === k) ?? list.find((d) => k.length > 2 && d.name.toLowerCase().includes(k));
+  if (!x) throw new Error(`No document "${key}". list_documents shows them.`);
+  return x;
+}
+
+export const DOCS_MAX = 200;
+
+export function addDoc(x: HubDoc): HubDoc {
+  commit((d) => {
+    d.docs = [x, ...(d.docs ?? [])].slice(0, DOCS_MAX);
+  });
+  return x;
+}
+
+export function updateDoc(id: string, patch: { name?: string; notes?: string }): HubDoc {
+  const x = findDoc(id);
+  const next: HubDoc = { ...x };
+  if (patch.name !== undefined && patch.name.trim()) next.name = patch.name.trim().slice(0, 80);
+  if (patch.notes !== undefined) next.notes = patch.notes.trim().slice(0, 2000) || undefined;
+  commit((d) => {
+    d.docs = (d.docs ?? []).map((y) => (y.id === x.id ? next : y));
+  });
+  return next;
+}
+
+/** Remove a document from the list (and from any style that used it). The caller removes its folder. */
+export function deleteDoc(id: string): HubDoc {
+  const x = findDoc(id);
+  commit((d) => {
+    d.docs = (d.docs ?? []).filter((y) => y.id !== x.id);
+    if (!d.docs.length) delete d.docs;
+    if (d.customStyles) d.customStyles = d.customStyles.map((s) => (s.docs?.includes(x.id) ? { ...s, docs: s.docs.filter((k) => k !== x.id) } : s));
+    setCustomStyles(d.customStyles);
+  });
+  return x;
+}
+
+/** Save what the speech-to-text heard in a reference video. */
+export function setRefTranscript(id: string, transcript: string): RefVideo {
+  const r = findRefVideo(id);
+  const next: RefVideo = { ...r, transcript: transcript.trim().slice(0, 20000) || undefined };
+  commit((d) => {
+    d.refVideos = d.refVideos.map((x) => (x.id === r.id ? next : x));
+  });
+  return next;
+}
 
 export function deleteReference(id: string): void {
   commit((d) => {
@@ -1314,11 +1374,28 @@ function promote(d: Db): void {
 }
 
 const OWN_STYLES_MAX = 12;
+export const STYLE_RULES_MAX = 4000;
+export const STYLE_HOOKS_MAX = 30;
+
+/** A style's hook list: one line each, no list marks or quotes, no repeats. */
+export function cleanHooks(list: string[]): string[] {
+  const out: string[] = [];
+  for (const raw of list) {
+    const h = String(raw ?? '')
+      .replace(/\s+/g, ' ')
+      .replace(/^\s*(?:[-*\u2022]|\d+[.)])\s*/, '')
+      .replace(/^["\u201c\u2018']+|["\u201d\u2019']+$/g, '')
+      .trim()
+      .slice(0, 160);
+    if (h.length >= 3 && !out.some((x) => x.toLowerCase() === h.toLowerCase())) out.push(h);
+  }
+  return out.slice(0, STYLE_HOOKS_MAX);
+}
 
 /** Make one of the user's own channel styles, or change one (by id). */
 export function saveStyle(input: StyleInput): CustomStyle {
   const name = String(input.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
-  const rules = String(input.rules ?? '').replace(/\r\n/g, '\n').trim().slice(0, 2000);
+  const rules = String(input.rules ?? '').replace(/\r\n/g, '\n').trim().slice(0, STYLE_RULES_MAX);
   const about = String(input.about ?? '').replace(/\s+/g, ' ').trim().slice(0, 240);
   if (name.length < 2) throw new Error('Give the style a name.');
   if (rules.length < 20) throw new Error('Describe how a video in this style is made: a few sentences on the story, the look and how it ends.');
@@ -1337,7 +1414,26 @@ export function saveStyle(input: StyleInput): CustomStyle {
     if (label === 'krypt' || label === 'main' || taken(label)) throw new Error(`There is already a style called "${label}". Give this one another short name.`);
     if (taken(name)) throw new Error(`There is already a style called "${name}". Give this one another name.`);
     if (!old && list.length >= OWN_STYLES_MAX) throw new Error(`You can have ${OWN_STYLES_MAX} styles of your own. Delete one first.`);
+    // Its sources: only ids the hub has; left out = kept as they were (a change that only rewrites the rules keeps them).
+    const known = (ids: string[] | undefined, have: string[], what: string): string[] | undefined => {
+      if (ids === undefined) return undefined;
+      const out: string[] = [];
+      for (const raw of ids) {
+        const k = String(raw).trim();
+        if (!k) continue;
+        const hit = have.find((h) => h === k);
+        if (!hit) throw new Error(`There is no ${what} "${k}" (${what === 'reference video' ? 'list_reference_videos' : 'list_documents'} shows them).`);
+        if (!out.includes(hit)) out.push(hit);
+      }
+      return out.slice(0, 12);
+    };
+    const refs = known(input.refs, d.refVideos.map((r) => r.id), 'reference video') ?? old?.refs;
+    const docs = known(input.docs, (d.docs ?? []).map((x) => x.id), 'document') ?? old?.docs;
+    const hooks = input.hooks === undefined ? old?.hooks : cleanHooks(input.hooks);
     const next: CustomStyle = { id: old?.id ?? newId('style'), label, name, about: about || rules.split(/(?<=[.!?])\s/)[0].slice(0, 240), rules, base: base.id, createdAt: old?.createdAt ?? now(), updatedAt: now() };
+    if (refs?.length) next.refs = refs;
+    if (docs?.length) next.docs = docs;
+    if (hooks?.length) next.hooks = hooks;
     d.customStyles = old ? list.map((x) => (x.id === old.id ? next : x)) : [...list, next];
     setCustomStyles(d.customStyles);
     return next;
@@ -1849,7 +1945,9 @@ export function canonicalUrl(url: string): string {
 // ── Krypt Network (shared/network.ts) ───────────────────────────────────────
 // Everything an account does in a Krypt Boost session (from opening #kryptcc there, for the session's window) is
 // tallied by day and platform, with the creators it met; each opening of the tag page reads how big #kryptcc is.
-import { BOOST_WINDOW_MS } from '../shared/boost';
+import { BOOST_MAX_MINUTES, BOOST_WINDOW_MS, CREATOR_COMMENT_DAYS, CREATOR_LIKE_DAYS } from '../shared/boost';
+import { tagKey } from '../shared/kryptTag';
+import type { TagState } from '../shared/kryptTag';
 import { NET_KEEP_DAYS, NET_MET_MAX, NET_READS_MAX, NET_READ_EVERY_MS, emptyCounts, emptyNetwork, netDay, tagSize } from '../shared/network';
 import type { NetworkCounts } from '../shared/types';
 
@@ -1857,7 +1955,7 @@ import type { NetworkCounts } from '../shared/types';
 function inBoost(handle: string, site: Site): boolean {
   const a = db.igAccounts.find((x) => sameHandle(x.handle, handle));
   const at = Date.parse(a?.boostDone?.[site] ?? '');
-  return Number.isFinite(at) && Date.now() - at >= 0 && Date.now() - at <= BOOST_WINDOW_MS(12);
+  return Number.isFinite(at) && Date.now() - at >= 0 && Date.now() - at <= BOOST_WINDOW_MS(BOOST_MAX_MINUTES);
 }
 
 const NET_KEY: Partial<Record<SessionAction, keyof NetworkCounts>> = { watch: 'watched', like: 'likes', comment: 'comments', follow: 'follows', save: 'saves' };
@@ -1879,7 +1977,8 @@ function networkTally(handle: string, site: Site, action: SessionAction | 'post'
       const k = `${site}|${who.toLowerCase()}`;
       const t = new Date().toISOString();
       const m = n.met[k];
-      n.met[k] = m ? { ...m, last: t, n: m.n + 1 } : { site, handle: who, first: t, last: t, n: 1 };
+      const when = action === 'like' || action === 'comment' || action === 'follow' ? { [action]: t } : {};
+      n.met[k] = m ? { ...m, ...when, last: t, n: m.n + 1 } : { site, handle: who, first: t, last: t, n: 1, ...when };
       const keys = Object.keys(n.met);
       if (keys.length > NET_MET_MAX) for (const old of keys.sort((x, y) => n.met[x].last.localeCompare(n.met[y].last)).slice(0, keys.length - NET_MET_MAX)) delete n.met[old];
     }
@@ -1896,17 +1995,48 @@ export function networkSession(site: Site): void {
   persistSoon();
 }
 
-/** The #kryptcc page is on screen: note how big the tag reads (at most every few hours a platform). */
-export function networkRead(site: Site, lines: string[]): void {
-  const size = tagSize(lines);
+/** A network tag's page is on screen: note how big the tag reads (at most every few hours a platform and tag). */
+export function networkRead(site: Site, tag: string, size: { posts?: number; views?: number }): void {
   if (size.posts === undefined && size.views === undefined) return;
-  const last = [...(db.network?.reads ?? [])].reverse().find((r) => r.site === site);
+  const last = lastTagRead(site, tag);
   if (last && Date.now() - Date.parse(last.at) < NET_READ_EVERY_MS) return;
   commit((d) => {
     const n = (d.network ??= emptyNetwork());
-    n.reads.push({ at: new Date().toISOString(), site, ...size });
+    n.reads.push({ at: new Date().toISOString(), site, ...(tag === 'kryptcc' ? {} : { tag }), ...size });
     if (n.reads.length > NET_READS_MAX) n.reads.splice(0, n.reads.length - NET_READS_MAX);
   });
+}
+
+/** The latest reading of that tag there (tag without #). */
+export function lastTagRead(site: Site, tag: string): { at: string; posts?: number; views?: number } | undefined {
+  return [...(db.network?.reads ?? [])].reverse().find((r) => r.site === site && (r.tag ?? 'kryptcc') === tag);
+}
+
+/** How a network tag's page read (shared/kryptTag.ts): restricted pauses it on that platform, ok clears it. */
+export function setTagHealth(site: Site, tag: string, state: TagState, note?: string): void {
+  commit((d) => {
+    const n = (d.network ??= emptyNetwork());
+    const tags = (n.tags ??= {});
+    const k = tagKey(site, `#${tag}`);
+    if (state === 'ok') delete tags[k];
+    else tags[k] = { state, at: new Date().toISOString(), ...(note ? { note } : {}) };
+  });
+}
+
+/**
+ * Why this account may not like / comment on / follow this creator met on the tags again yet (per-creator ceilings,
+ * shared/boost.ts), or ''.
+ */
+export function creatorWait(site: Site, creator: string | undefined, kind: 'like' | 'comment' | 'follow'): string {
+  const who = (creator ?? '').replace(/^@/, '').trim().toLowerCase();
+  if (!who) return '';
+  const m = db.network?.met[`${site}|${who}`];
+  const at = Date.parse(m?.[kind] ?? '');
+  if (!Number.isFinite(at)) return '';
+  const days = (Date.now() - at) / 86_400_000;
+  if (kind === 'follow') return `this install already followed ${creator} from a Boost session`;
+  const gap = kind === 'like' ? CREATOR_LIKE_DAYS : CREATOR_COMMENT_DAYS;
+  return days < gap ? `${creator} already got a ${kind} from this install ${days < 1 ? 'today' : `${Math.floor(days)} day${days < 2 ? '' : 's'} ago`} (one every ${gap} days per creator)` : '';
 }
 
 // ── The learning loop, part two (shared/grow.ts) ───────────────────────────────────────────────────────────────────

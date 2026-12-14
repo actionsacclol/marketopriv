@@ -65,8 +65,14 @@ const SITES = {
     host: /(^|\.)contentrewards\.com$/i,
     cookieUrl: 'https://contentrewards.com/',
   },
+  // Reddit (1.3): read only, so the app can read real stories (AITA, tifu...) to retell. Nothing is clicked or typed there.
+  reddit: {
+    home: 'https://www.reddit.com/',
+    host: /(^|\.)reddit\.com$/i,
+    cookieUrl: 'https://www.reddit.com/',
+  },
 };
-const DOMAIN = { instagram: 'instagram.com', youtube: 'youtube.com', x: 'x.com', tiktok: 'tiktok.com', facebook: 'facebook.com', threads: 'threads.com', pinterest: 'pinterest.com', discord: 'discord.com', rewards: 'contentrewards.com' };
+const DOMAIN = { instagram: 'instagram.com', youtube: 'youtube.com', x: 'x.com', tiktok: 'tiktok.com', facebook: 'facebook.com', threads: 'threads.com', pinterest: 'pinterest.com', discord: 'discord.com', rewards: 'contentrewards.com', reddit: 'reddit.com' };
 /** Everything the app may ask Chrome's debugger to do; nothing else is passed on. */
 const CDP_ALLOWED = new Set([
   'Input.dispatchMouseEvent',
@@ -89,7 +95,7 @@ let port = null;
 let hubUp = false;
 let hostError = '';
 /** The tab the app drives, per site. */
-const tabIds = { instagram: null, youtube: null, x: null, tiktok: null, facebook: null, threads: null, pinterest: null, discord: null, rewards: null };
+const tabIds = { instagram: null, youtube: null, x: null, tiktok: null, facebook: null, threads: null, pinterest: null, discord: null, rewards: null, reddit: null };
 let tabsLoaded = false;
 const attached = new Set();
 const idleTimers = new Map();
@@ -866,7 +872,7 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
     void state().then((s) => {
       // Signing in may pass through other Meta / Google / Apple pages.
       // Content Rewards: signing in there is the user's, done while no AI session holds the tab.
-      const signedIn = site === 'rewards' ? true : site === 'youtube' ? s.ytLoggedIn : site === 'x' ? s.xLoggedIn : site === 'tiktok' ? s.ttLoggedIn : s.nets[site] ? s.nets[site].loggedIn : s.loggedIn;
+      const signedIn = site === 'rewards' || site === 'reddit' ? true : site === 'youtube' ? s.ytLoggedIn : site === 'x' ? s.xLoggedIn : site === 'tiktok' ? s.ttLoggedIn : s.nets[site] ? s.nets[site].loggedIn : s.loggedIn;
       if (!signedIn) return;
       post({ ev: 'blocked', site, url: url || `a page outside ${DOMAIN[site]}` });
       chrome.tabs.goBack(id).catch(() => chrome.tabs.update(id, { url: SITES[site].home }).catch(() => {}));

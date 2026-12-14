@@ -197,6 +197,9 @@ function transient(e: unknown): boolean {
   return /timeout|timed out|aborted|fetch failed|network|socket|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN/i.test(`${(e as Error)?.name ?? ''} ${(e as Error)?.message ?? ''}`);
 }
 
+/** The model each recent reel is being read by (see tts). */
+const reelModel = new Map<string, ElevenModel>();
+
 /** One line of speech. Refuses when the budget can't cover it; the render then stops (a reel never switches voice). */
 export async function tts(req: ElevenTtsRequest): Promise<ElevenTtsResult> {
   const text = req.text.trim();
@@ -210,9 +213,16 @@ export async function tts(req: ElevenTtsRequest): Promise<ElevenTtsResult> {
   const b = budget(s);
   let model: ElevenModel = settings().model ?? 'eleven_multilingual_v2';
   let note = '';
-  if (model !== 'eleven_flash_v2_5' && b.todaySpent + creditsFor(text, model) > b.todayAllowance * DAY_SLACK) {
+  // One reel, one model: the first line decides, and the rest follow it, so a voice never changes mid-video.
+  const stuck = req.reel ? reelModel.get(req.reel) : undefined;
+  if (stuck) model = stuck;
+  else if (!req.full && model !== 'eleven_flash_v2_5' && b.todaySpent + creditsFor(text, model) > b.todayAllowance * DAY_SLACK) {
     model = 'eleven_flash_v2_5';
-    note = "today's share of the ElevenLabs budget is used up, so this line used the cheaper Flash model";
+    note = "today's share of the ElevenLabs budget is used up, so this reel is read by the cheaper Flash model";
+  }
+  if (req.reel && !stuck) {
+    reelModel.set(req.reel, model);
+    if (reelModel.size > 40) reelModel.delete(reelModel.keys().next().value!);
   }
   const cost = creditsFor(text, model);
   if (cost > b.left) throw new Error(`The ElevenLabs budget for this month is used up (${s.used.toLocaleString()} of ${b.cap.toLocaleString()} credits; it resets ${new Date(s.resetAt).toLocaleDateString()}).`);
