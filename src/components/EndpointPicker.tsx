@@ -1,17 +1,17 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { RefreshCw } from 'lucide-react';
 import type { AutopilotEndpoint, AutopilotStatus } from '@shared/types';
 import { PROVIDERS, providerById } from '@shared/providers';
 import { GhostButton, PrimaryButton } from './ui';
 import { useApp } from '../state/store';
 
-// Autopilot > Which model, with OpenCode picked: run on OpenCode's own model, or on the user's own OpenAI-style endpoint
-// (user, 2026-12-12: OpenRouter, FreeLLMAPI and the like, "thru opencode"). The hub writes it into OpenCode's settings
-// for the run folder (electron/apEndpoint.ts).
+// Autopilot > Which model, with OpenCode or Krypt Code picked: run on the app's own model, or on the user's own
+// OpenAI-style endpoint (user, 2026-12-12: OpenRouter, FreeLLMAPI and the like, "thru opencode"). The hub writes it into
+// the app's settings for the run folder (electron/apEndpoint.ts).
 
 type Act = (f: () => Promise<{ ok: boolean; data?: AutopilotStatus; message?: string }>, done: string) => Promise<void>;
 
-export function EndpointPicker({ st, disabled, act }: { st: AutopilotStatus; disabled: boolean; act: Act }) {
+export function EndpointPicker({ st, disabled, act, app = 'OpenCode', own, children }: { st: AutopilotStatus; disabled: boolean; act: Act; /** The app the runs go through. */ app?: string; /** The first choice's label. */ own?: string; /** Shown under the first choice (Krypt Code: its model list). */ children?: ReactNode }) {
   const toast = useApp((s) => s.toast);
   const cur = st.endpoint;
   const [on, setOn] = useState(!!cur);
@@ -39,23 +39,24 @@ export function EndpointPicker({ st, disabled, act }: { st: AutopilotStatus; dis
   };
   const save = (): void => {
     const endpoint: AutopilotEndpoint = { provider, name: p.id === 'custom' ? 'Your endpoint' : p.name, baseUrl, model };
-    void act(() => window.marketo.autopilot.setEndpoint({ endpoint, key }), `Autopilot runs through OpenCode on ${model}.`).then(() => setKey(''));
+    void act(() => window.marketo.autopilot.setEndpoint({ endpoint, key }), `Autopilot runs through ${app} on ${model}.`).then(() => setKey(''));
   };
   const off = (): void => {
     setOn(false);
-    if (cur) void act(() => window.marketo.autopilot.setEndpoint({ endpoint: null }), "Back on the model set in OpenCode itself.");
+    if (cur) void act(() => window.marketo.autopilot.setEndpoint({ endpoint: null }), `Back on the model set in ${app} itself.`);
   };
 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap gap-2">
         <button type="button" disabled={disabled} onClick={off} className={`rounded-lg border px-3 py-1.5 text-sm transition ${!on ? 'border-krypt-purple bg-krypt-purple/20 text-white' : 'border-white/10 text-white/70 hover:border-white/30'}`}>
-          The model set in OpenCode
+          {own ?? `The model set in ${app}`}
         </button>
         <button type="button" disabled={disabled} onClick={() => setOn(true)} className={`rounded-lg border px-3 py-1.5 text-sm transition ${on ? 'border-krypt-purple bg-krypt-purple/20 text-white' : 'border-white/10 text-white/70 hover:border-white/30'}`}>
           My own endpoint (OpenRouter, FreeLLMAPI, …)
         </button>
       </div>
+      {!on && children}
       {on && (
         <div className="space-y-3 rounded-xl border border-white/10 bg-white/[0.02] p-3">
           <div className="grid gap-3 sm:grid-cols-2">
@@ -99,7 +100,7 @@ export function EndpointPicker({ st, disabled, act }: { st: AutopilotStatus; dis
           </div>
           <p className="text-xs leading-relaxed text-krypt-muted">
             Pick a strong model that can use tools. A run takes many steps, so free or small models often stop halfway or hit their rate limit. While this is on, the key is
-            also kept in the autopilot folder for OpenCode to read (it cannot read the hub&apos;s encrypted copy); switching back removes it.
+            also kept in the autopilot folder for {app} to read (it cannot read the hub&apos;s encrypted copy); switching back removes it.
           </p>
           <div className="flex items-center gap-2">
             <PrimaryButton disabled={disabled || !baseUrl || !model} onClick={save}>

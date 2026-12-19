@@ -3,6 +3,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { ACTIONS, type Action, type Art } from '@shared/character';
 import { perfNow } from '../lib/perf';
+import { gpuUsed, onGpuIdle } from './kit/gpuIdle';
 
 // The reel mascot: one original character built from simple shapes, drawn in
 // three art styles. Every frame is a pure function of the beat time, so the
@@ -572,6 +573,7 @@ function buildStage(art: Art, fast = false): Stage {
 }
 
 function stageFor(art: Art): Stage {
+  gpuUsed();
   // Only the 3d stage depends on fast3d; the others are always built the same.
   const fast = art === '3d' && perfNow().fast3d;
   let st = stages.get(art);
@@ -673,3 +675,12 @@ export function mouthAt(say: string, local: number, start: number, dur: number):
   const k = local * 11 + hash(Math.floor(local * 4)) * 2;
   return 0.25 + 0.65 * Math.abs(Math.sin(k)) * (0.7 + 0.3 * hash(Math.floor(local * 9)));
 }
+
+// Three minutes without a render: give this module's graphics memory back (src/render/kit/gpuIdle.ts).
+onGpuIdle('char', () => {
+  for (const st of stages.values()) {
+    st.renderer.dispose();
+    st.renderer.forceContextLoss();
+  }
+  stages.clear();
+});

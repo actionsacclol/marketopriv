@@ -89,6 +89,28 @@ export function addChat(model: string, input: number, output: number, cached = 0
   save(list);
 }
 
+/**
+ * Kip got an answer from an AI app: add what that one message used to today's row for the model. The apps report each
+ * kind apart (plain input, output, cache reads, cache writes), so nothing is taken out of the input here.
+ */
+export function addKip(model: string, t: { input: number; output: number; cacheRead: number; cacheWrite: number }): void {
+  const n = (v: number): number => (Number.isFinite(v) && v > 0 ? v : 0);
+  if (!(n(t.input) + n(t.output) + n(t.cacheRead) + n(t.cacheWrite) > 0)) return;
+  const key = `chat ${day()} ${model}`;
+  const list = load();
+  let row = list.find((r) => r.key === key);
+  if (!row) {
+    row = { key, at: `${day()}T00:00`, kind: 'chat', model, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, turns: 0 };
+    list.push(row);
+  }
+  row.input += n(t.input);
+  row.output += n(t.output);
+  row.cacheRead += n(t.cacheRead);
+  row.cacheWrite = (row.cacheWrite ?? 0) + n(t.cacheWrite);
+  row.turns = (row.turns ?? 0) + 1;
+  save(list);
+}
+
 /** The last `days` days of rows, oldest first. */
 export function recent(days = 30): RunUsage[] {
   const from = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);

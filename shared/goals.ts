@@ -47,7 +47,7 @@ const YT_SHARED = [
   KRYPT_TAG_RULE,
   'Links in a Short\'s description or comments are not clickable, and comments with links get held as spam: never put a link there. Never delete and re-upload a Short that started slow (YouTube can read it as spam, and Shorts often take off days later); make a new one instead.',
   'Over 60 seconds: no copyrighted or Shorts-library music (any Content ID claim blocks a 1-3 minute Short worldwide). Default length 20-45 seconds; 60-90 only for a full demo.',
-  'The "AI use" question in Studio (Details): Yes only for realistic synthetic people, events or a voice that imitates a real person. Text-to-speech narration over our own screen recordings, AI scripts and captions: No. Never present the narrator as a human financial expert.',
+  'Shorts go up with post_short (the hub does the whole upload: not made for kids, the AI-use question, the cover, Publish); you write the title and description. Studio\'s "AI use" question: Yes only for realistic synthetic people or events or a voice that imitates a real person (pass ai_used true to post_short then). Text-to-speech narration over our own footage, AI scripts and captions: No (post_short answers No without ai_used). Never present the narrator as a human financial expert.',
   'If Studio says "Daily upload limit reached", stop uploading for 24 hours. If a comment of ours is held or vanishes, commenting is paused, or a warning or strike arrives: stop all engagement there for 24-72 hours and report it as NEEDS YOU. Never work around it.',
 ];
 

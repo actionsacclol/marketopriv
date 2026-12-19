@@ -2,7 +2,8 @@ import { BrowserWindow, session as electronSession, type Session } from 'electro
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ClipListing, ClipMoment, ClipOrigin, ClipRange, ClipSite, ClipSource } from '../shared/types';
-import { YT_MAX_SECONDS, clipKey, clipsPageUrl, hmsSeconds, listingFromCard, parseClipUrl, parseYouTube, replayedParts, sameMoment, spanOf, speechGrams, speechOverlap, youTubeClipUrl, type HeatMarker, type MomentSpan, type ReplayedPart } from '../shared/clipping';
+import { HARD_MAX_SECONDS } from '../shared/lengths';
+import { clipKey, clipsPageUrl, hmsSeconds, listingFromCard, parseClipUrl, parseYouTube, replayedParts, sameMoment, spanOf, speechGrams, speechOverlap, youTubeClipUrl, type HeatMarker, type MomentSpan, type ReplayedPart } from '../shared/clipping';
 import * as store from './store';
 import * as profiles from './profiles';
 import * as perf from './perf';
@@ -14,7 +15,8 @@ import * as perf from './perf';
 // playlist of MPEG-TS byte ranges on Kick (joined here; the renderer turns it into an MP4).
 
 const PARTITION = 'persist:marketo-clips';
-const MAX_BYTES = 400 * 1024 * 1024;
+/** What one recording can hold in memory (about 15 minutes of 720p). */
+const MAX_BYTES = 1024 * 1024 * 1024;
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 // Kick's clip page asks for the chat replay from the clip's own start (web.kick.com/api/v1/chat/<id>/history?
@@ -535,10 +537,11 @@ async function pastAds(w: BrowserWindow): Promise<void> {
 /**
  * The recorder, run in the page: seek to the part, wait for it to buffer, then record the video element's own stream
  * until the video reaches the part's end. Recording pauses while the video waits for data or an ad plays, so neither
- * ends up in the clip. State in window.__krec, the file in window.__kbuf.
+ * ends up in the clip. State in window.__krec, the file in window.__kbuf. It stops with an error once the recording
+ * reaches MAX_BYTES (the bitrate is only a target): the rest would be thrown away anyway.
  */
 const YT_RECORD = (start: number, seconds: number, light = false): string => `(async () => {
-  const st = (window.__krec = { state: 'starting', err: '', t0: 0, t1: 0, w: 0, h: 0, mime: '', size: 0 });
+  const st = (window.__krec = { state: 'starting', err: '', t0: 0, t1: 0, w: 0, h: 0, mime: '', size: 0, over: false });
   try {
     const p = ${YT_PLAYER};
     const v = ${YT_VIDEO};
@@ -565,7 +568,8 @@ const YT_RECORD = (start: number, seconds: number, light = false): string => `(a
     const stream = v.captureStream();
     const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: ${light ? '5e6' : '8e6'}, audioBitsPerSecond: 160e3 });
     const parts = [];
-    rec.ondataavailable = (e) => { if (e.data && e.data.size) parts.push(e.data); };
+    let total = 0;
+    rec.ondataavailable = (e) => { if (e.data && e.data.size) { parts.push(e.data); total += e.data.size; if (total >= ${MAX_BYTES}) st.over = true; } };
     const stopped = new Promise((r) => (rec.onstop = r));
     await (p.playVideo ? (p.playVideo(), Promise.resolve()) : v.play());
     for (let i = 0; i < 50 && v.paused; i++) await new Promise((r) => setTimeout(r, 100));
@@ -586,6 +590,7 @@ const YT_RECORD = (start: number, seconds: number, light = false): string => `(a
       else if (!holding && rec.state === 'paused') rec.resume();
       if (v.paused && !ad() && !v.ended) { try { p.playVideo ? p.playVideo() : v.play(); } catch {} }
       if (!ad() && (now() >= until || v.ended)) break;
+      if (st.over) break;
     }
     st.t1 = now();
     st.w = v.videoWidth;
@@ -593,6 +598,7 @@ const YT_RECORD = (start: number, seconds: number, light = false): string => `(a
     rec.stop();
     await stopped;
     try { p.pauseVideo ? p.pauseVideo() : v.pause(); } catch {}
+    if (st.over) { parts.length = 0; throw new Error('That part is too large to record in one go (it passed 1 GB). Record it as two shorter parts.'); }
     const blob = new Blob(parts, { type: mime });
     window.__kbuf = new Uint8Array(await blob.arrayBuffer());
     st.size = window.__kbuf.length;
@@ -622,17 +628,28 @@ export async function recordYouTube(url: string, span: { start?: number; seconds
     const length = info.seconds || askedStart + (span.seconds ?? 30);
     if (askedStart >= length - 1) throw new Error(`The video is only ${Math.floor(length)} s long: start inside it.`);
     const want = span.seconds ?? (yt.short || info.short ? length - askedStart : 30);
-    const seconds = Math.max(3, Math.min(YT_MAX_SECONDS, want, length - askedStart));
+    // No cap past the video itself (the user, 2026-12-16): a part longer than the usual 90 s is the user's call.
+    const seconds = Math.max(3, Math.min(HARD_MAX_SECONDS, want, length - askedStart));
     await pastAds(w);
     const ok = await until(w, `!!${YT_VIDEO} && ${YT_VIDEO}.readyState >= 1`, 20_000);
     if (!ok) throw new Error('The YouTube player did not start. Try again.');
     // Light clips: the part at 720p, ~5 Mbps.
-    await run(w, YT_RECORD(askedStart, seconds, perf.values().lightClips));
+    const light = perf.values().lightClips;
+    // The whole recording is held in memory (1 GB at most): a part that would pass that at this bitrate is refused
+    // before it is recorded, not after the whole wait.
+    const perSec = ((light ? 5e6 : 8e6) + 160e3) / 8;
+    const fits = Math.floor((0.9 * MAX_BYTES) / perSec);
+    if (seconds > fits) throw new Error(`That part is ${Math.round(seconds)} s: too long to record in one go at this quality (about ${Math.floor(fits / 60)} minutes fit). Record it as parts of ${Math.floor(fits / 60)} minutes or less.`);
+    // A hidden page that crashes (out of memory) leaves its last state: fail at once instead of waiting it out.
+    let gone = '';
+    w.webContents.once('render-process-gone', (_e, d) => (gone = d.reason));
+    await run(w, YT_RECORD(askedStart, seconds, light));
     type Rec = { state: string; err: string; t0: number; t1: number; w: number; h: number; mime: string; size: number };
     let st: Rec | null = null;
     const end = Date.now() + (seconds * 3 + 150) * 1000;
     while (Date.now() < end) {
       await sleep(1000);
+      if (gone || w.isDestroyed() || w.webContents.isCrashed()) throw new Error(`The hidden YouTube page stopped while recording (${gone || 'crashed'}): the part was probably too large for this computer's memory. Record it as shorter parts.`);
       st = await run<Rec>(w, 'window.__krec').catch(() => st);
       if (!st || st.state === 'done' || st.state === 'error') break;
       // A mid-roll ad: the recorder holds; skip it when YouTube lets us.
@@ -641,17 +658,20 @@ export async function recordYouTube(url: string, span: { start?: number; seconds
     }
     if (!st || st.state === 'error') throw new Error(`Recording the video failed${st?.err ? `: ${st.err}` : ''}.`);
     if (st.state !== 'done') throw new Error('Recording the video took far too long (the page stalled). Try again.');
-    if (st.size > MAX_BYTES) throw new Error('That part is too large to use.');
+    if (st.size > MAX_BYTES) throw new Error('That part is too large to record in one go (over 1 GB). Record it as two shorter parts.');
     if (st.size < 10_000) throw new Error('The recording came out empty. Try again.');
-    const chunks: Buffer[] = [];
+    // Read straight into one buffer of the final size: collecting the pieces and joining them held the recording twice.
+    const buf = Buffer.allocUnsafe(st.size);
     const STEP = 4 * 1024 * 1024;
-    for (let at = 0; at < st.size; at += STEP) chunks.push(Buffer.from(await run<string>(w, YT_SLICE(at, STEP)), 'base64'));
+    let got = 0;
+    for (let at = 0; at < st.size; at += STEP) got += buf.write(await run<string>(w, YT_SLICE(at, STEP)), at, 'base64');
     await run(w, 'window.__kbuf = null').catch(() => {});
+    if (got !== st.size) throw new Error('Reading the recording off the page failed. Try again.');
     const start = Math.round(st.t0 * 10) / 10;
     const clipUrl = youTubeClipUrl(yt.id, start);
     const moment: ClipMoment = { stream: `youtube:${yt.id}`, start: Math.round(start) };
     remember(clipUrl, { moment, seconds: Math.round(st.t1 - st.t0) });
-    return { bytes: new Uint8Array(Buffer.concat(chunks)), kind: 'rec' as const, site: 'youtube' as const, channel: info.channel, url: clipUrl, title: info.title, moment };
+    return { bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.length), kind: 'rec' as const, site: 'youtube' as const, channel: info.channel, url: clipUrl, title: info.title, moment };
   });
 }
 

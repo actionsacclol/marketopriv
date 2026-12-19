@@ -9,7 +9,7 @@ import { useApp } from '../state/store';
 import { ModelPicker, usageLine } from '../components/AiUsage';
 import { EndpointPicker } from '../components/EndpointPicker';
 import { cls } from '../lib/format';
-import { CLAUDE_MODELS } from '@shared/aiUsage';
+import { CLAUDE_MODELS, EFFORT_LEVELS, runEfforts, saverLevel, tierOf, type EffortLevel } from '@shared/aiUsage';
 
 const PRESETS: Array<{ label: string; times: string[] }> = [
   { label: '2 a day', times: ['10:00', '19:00'] },
@@ -42,7 +42,7 @@ function ExtraRuns({ st, busy, onSet }: { st: AutopilotStatus; busy: boolean; on
         </GhostButton>
       </div>
       <p className="text-[11px] leading-relaxed text-krypt-muted">
-        Between the main runs, a short run (about 15 min) starts by itself when a platform still owes posts today and its spacing allows the next one: it posts and answers comments, nothing else. Only while the token saver is off, since each one uses more of your AI plan. 0 turns them off.
+        Between the main runs, a short run (about 15 min) starts by itself when a platform still owes posts today and its spacing allows the next one: it posts and answers comments, nothing else. Off on the Strong token saver (and on the Low and Medium tiers with any token saver on), since each one uses more of your AI plan. 0 turns them off.
       </p>
       {st.on && (
         <p className="text-[11px] text-white/70">
@@ -244,7 +244,9 @@ export default function Autopilot() {
                                   ? 'Its command-line agent was not found. The Cursor editor alone is not enough for scheduled runs: install cursor-agent (cursor.com/cli), run cursor-agent login once, then press Refresh.'
                                   : x.id === 'copilot'
                                     ? 'Its command-line program was not found. Copilot in VS Code alone is not enough for scheduled runs: install it (in a terminal: npm install -g @github/copilot), run copilot once and /login, then press Refresh.'
-                                    : 'Not found on this computer. Install Claude Code (claude.com/claude-code), open it once to sign in, then press Refresh.'
+                                    : x.id === 'krypt-code'
+                                      ? 'Not found on this computer. Install Krypt Code (krypt.cc/code), open it once and sign in with your Krypt account (/connect, then Krypt), then press Refresh.'
+                                      : 'Not found on this computer. Install Claude Code (claude.com/claude-code), open it once to sign in, then press Refresh.'
                           : x.selfConnects
                             ? 'Installed. Marketo hands it its tools for each run, no Connect needed. Sign in to it once in a terminal if you have not.'
                             : c?.connected
@@ -303,7 +305,11 @@ export default function Autopilot() {
 
           <Section title="3 · Which model" description="The model the scheduled runs use. A bigger model reasons better and uses more of your plan or your API budget.">
             <Card className="space-y-2">
-              {pick.picksModel ? (
+              {pick.id === 'krypt-code' ? (
+                <EndpointPicker st={st} disabled={busy || st.running} act={act} app="Krypt Code" own="A model of my Krypt plan">
+                  <ModelPicker key={pick.id} app="Krypt Code" models={pick.models} value={pick.id === st.ai ? st.model : undefined} disabled={busy || st.running || pick.id !== st.ai} onPick={(m) => void act(() => window.marketo.autopilot.setModel(m), m ? `Runs now use ${m}.` : 'Runs now use the model set in Krypt Code.')} />
+                </EndpointPicker>
+              ) : pick.picksModel ? (
                 <ModelPicker key={pick.id} app={pick.id === 'claude' ? undefined : pick.name} value={pick.id === st.ai ? st.model : undefined} disabled={busy || st.running || pick.id !== st.ai} onPick={(m) => void act(() => window.marketo.autopilot.setModel(m), m ? `Runs now use ${m}.` : 'Runs now use the model the AI app is set to.')} />
               ) : pick.id === 'opencode' ? (
                 <EndpointPicker st={st} disabled={busy || st.running} act={act} />
@@ -312,6 +318,12 @@ export default function Autopilot() {
               )}
               {st.running && <p className="text-xs text-krypt-muted">A run is going now; the model can be changed when it ends.</p>}
               {st.ai === 'claude' && <HelpersPicker st={st} disabled={busy || st.running} onSet={(input, done) => void act(() => window.marketo.autopilot.setHelpers(input), done)} />}
+              {st.ai === 'claude' ? (
+                <EffortPicker st={st} disabled={busy || st.running} onSet={(input, done) => void act(() => window.marketo.autopilot.setEffort(input), done)} />
+              ) : (
+                <p className="border-t border-white/5 pt-2 text-xs text-krypt-muted">How hard the AI thinks: Claude Code only. {st.ais.find((a) => a.id === st.ai)?.name ?? 'This AI app'} uses its own setting.</p>
+              )}
+              <HubWatchToggle on={db.settings.hubWatch !== false} />
               <LimitPicker st={st} disabled={busy || st.running} onPick={(m) => void act(() => window.marketo.autopilot.setLimitModel(m), m ? `When the limit runs out, runs use ${m} until it resets.` : 'When the limit runs out, runs are skipped until it resets.')} />
               <div className="flex items-center gap-2 border-t border-white/5 pt-2 text-xs text-krypt-muted">
                 <span className="min-w-0 flex-1">What each model is likely to use in a day, and what past runs used.</span>
@@ -414,6 +426,23 @@ function LimitPicker({ st, disabled, onPick }: { st: AutopilotStatus; disabled: 
   );
 }
 
+/** Watch-only sessions done by the hub itself, with no AI (shared/hubWatch.ts). Saved at once; the next get_today goes by it. */
+function HubWatchToggle({ on }: { on: boolean }) {
+  return (
+    <div className="space-y-1.5 border-t border-white/5 pt-2">
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={on} onChange={(e) => void window.marketo.db.updateSettings({ hubWatch: e.target.checked })} />
+        Marketo does watch-only sessions itself (saves AI usage)
+      </label>
+      <p className="text-xs text-krypt-muted">
+        {on
+          ? 'When a platform is only for watching (watch-only, resting after a check, or a run that only scrolls), Marketo opens the feed, watches and scrolls at a person\'s pace by itself. Nothing is liked, followed or commented. Your AI does not spend anything on it.'
+          : 'Your AI does the watch-only sessions too, like every other session.'}
+      </p>
+    </div>
+  );
+}
+
 /** Helpers: each platform's engagement and posting in a helper agent with a small memory of its own (Claude Code only). */
 function HelpersPicker({ st, disabled, onSet }: { st: AutopilotStatus; disabled: boolean; onSet: (input: { on?: boolean; model?: string }, done: string) => void }) {
   const on = st.helpers !== false;
@@ -441,6 +470,42 @@ function HelpersPicker({ st, disabled, onSet }: { st: AutopilotStatus; disabled:
         {on
           ? "The run plans and makes the reels; each platform's likes, comments, follows and posting go to a helper that starts with a small memory and reports back in a few lines. A run re-reads everything it did on every step, so this uses a fraction of the tokens. A cheaper model for the helpers saves more."
           : 'One session does everything. It re-reads its whole run on every step, so a full run uses several times the tokens.'}
+      </p>
+    </div>
+  );
+}
+
+const EFFORT_LABEL: Record<EffortLevel, string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
+
+/** How hard the run and its helpers think (Claude Code's effort level). Missing = the usage tier's level. */
+function EffortPicker({ st, disabled, onSet }: { st: AutopilotStatus; disabled: boolean; onSet: (input: { main?: EffortLevel | ''; helpers?: EffortLevel | '' }, done: string) => void }) {
+  const tier = tierOf(st.tier);
+  const now = runEfforts(st);
+  const lvl = saverLevel(st.saver);
+  const row = (label: string, value: EffortLevel | undefined, tierLevel: EffortLevel, set: (v: EffortLevel | '') => void, title: string) => (
+    <label className="flex flex-wrap items-center gap-2 text-sm">
+      <span className="w-32">{label}</span>
+      <select disabled={disabled} value={value ?? ''} onChange={(e) => set(e.target.value as EffortLevel | '')} className="input w-56 py-2 text-sm" title={title}>
+        <option value="" className="bg-krypt-panel">
+          The tier's ({EFFORT_LABEL[tierLevel]})
+        </option>
+        {EFFORT_LEVELS.map((e) => (
+          <option key={e} value={e} className="bg-krypt-panel">
+            {EFFORT_LABEL[e]}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  const held = [now.main !== (st.effort ?? tier.effort) ? 'the run' : '', st.helpers !== false && now.helpers !== (st.helperEffort ?? tier.helperEffort) ? 'the helpers' : ''].filter(Boolean);
+  return (
+    <div className="space-y-1.5 border-t border-white/5 pt-2">
+      <div className="text-sm">How hard it thinks</div>
+      {row('The run', st.effort, tier.effort, (v) => onSet({ main: v }, v ? `Runs think on ${EFFORT_LABEL[v]}.` : `Runs think on the tier's level (${EFFORT_LABEL[tier.effort]}).`), 'How hard the run itself thinks')}
+      {st.helpers !== false && row('The helpers', st.helperEffort, tier.helperEffort, (v) => onSet({ helpers: v }, v ? `Helpers think on ${EFFORT_LABEL[v]}.` : `Helpers think on the tier's level (${EFFORT_LABEL[tier.helperEffort]}).`), 'How hard the helpers think')}
+      <p className="text-xs text-krypt-muted">
+        Higher thinks more before each step: a little better comments, captions and stories, and more of your plan (most of what the AI writes in a run is hidden thinking). The model stays the same. Your own Claude Code setting no longer reaches the runs.
+        {held.length ? ` The ${lvl === 'strong' ? 'Strong' : 'Lean'} token saver holds ${held.join(' and ')} at Medium (AI, Usage).` : ''}
       </p>
     </div>
   );

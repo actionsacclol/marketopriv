@@ -167,6 +167,8 @@ export interface MadeWorld {
   rock: string;
   grass: string;
   places: Partial<Record<MadeSlot, MadePlace>>;
+  /** The time it is set in ('' = none): its homes and things dress the places. */
+  era: Era | '';
   /** Changes whenever anything that is drawn changes (the app keeps one build per key). */
   key: string;
   /** What could not be read, for the AI. */
@@ -181,7 +183,7 @@ const known = <T extends string>(list: readonly T[] | Record<T, unknown>, v: str
 export function parseWorld(text: unknown): MadeWorld | null {
   const src = String(text ?? '').trim();
   if (!src) return null;
-  const w: MadeWorld = { below: 'void', tint: 'blue', far: [], walls: 'pastel', rock: '#8A8278', grass: '#6FA356', places: {}, key: '', notes: [] };
+  const w: MadeWorld = { below: 'void', tint: 'blue', far: [], walls: 'pastel', rock: '#8A8278', grass: '#6FA356', places: {}, era: '', key: '', notes: [] };
   // One line each; " / " between lines also works (the dealt seed shows a world that way).
   for (const raw of src.split(/\n|\s\/\s/)) {
     const line = raw.trim();
@@ -240,11 +242,15 @@ export function parseWorld(text: unknown): MadeWorld | null {
           else w.notes.push(`look: "${p}" (walls ${MADE_WALLS.join('|')}, rock #hex, grass #hex).`);
         }
         break;
+      case 'era':
+        if (isEra(v.replace(/\s+/g, ''))) w.era = v.replace(/\s+/g, '') as Era;
+        else w.notes.push(`era: "${v}" is not one of ${ERAS.join(', ')}.`);
+        break;
       default:
-        w.notes.push(`"${key}" is not a world line (below, tint, far, look, w1 ... w6).`);
+        w.notes.push(`"${key}" is not a world line (below, tint, far, look, era, w1 ... w6).`);
     }
   }
-  w.key = JSON.stringify([w.below, w.tint, w.far, w.walls, w.rock, w.grass, w.places]);
+  w.key = JSON.stringify([w.below, w.tint, w.far, w.walls, w.rock, w.grass, w.places, w.era]);
   return w;
 }
 
@@ -253,6 +259,7 @@ export const MADE_HELP =
   `below: ${Object.entries(MADE_BELOW).map(([k, v]) => `${k} (${v})`).join(', ')}. ` +
   `tint: the sky's colour, ${MADE_TINTS.join(' / ')}. ` +
   `far: what is seen far off, any of ${Object.entries(MADE_FAR).map(([k, v]) => `${k} (${v})`).join(', ')}. ` +
+  `${ERA_HELP} ` +
   `look: walls ${MADE_WALLS.join('|')}, rock #hex, grass #hex (grass is the colour of whatever covers the ground: white for snow, sand yellow, purple moss). ` +
   `Then up to six places, "wN = its name: ground, parts": grounds ${Object.entries(MADE_GROUNDS).map(([k, v]) => `${k} (${v})`).join(', ')}; parts ${Object.entries(MADE_DRESS).map(([k, v]) => `${k} (${v})`).join(', ')}. ` +
   `Each part can say how many, where, what colour and how big, in any order: "statue giant far #E8D9A8", "trees 4 left big", "windmill farright huge", "house at -6 -20 #F2A7A0" (where: ${Object.keys(MADE_SPOTS).join(', ')}, or at x z from the people: x to the right, z negative is behind them; sizes ${Object.keys(MADE_SIZES).join(', ')}). Keep the space just in front of the people (z 0 to 6, x -5 to 5) clear. ` +
@@ -275,4 +282,5 @@ export function worldProblems(fields: Record<string, unknown>): string[] {
   for (const n of w.notes) out.push(`world: ${n}`);
   for (const s of used) if (!w.places[s as MadeSlot]) out.push(`Rows go to set=${s}, but the world has no ${s} line.`);
   return out;
-}
+}import { ERAS, ERA_HELP, isEra, type Era } from './eras';
+

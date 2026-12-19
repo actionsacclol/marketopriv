@@ -70,7 +70,8 @@ export async function renderMp4(reel: Reel, opts: RenderOpts): Promise<{ data: U
   const voice = isVoiced(reel.preset) ? storyVoiceTrack(reel.fields) : null;
   const own = reel.preset === 'clip' && clipSound(reel.fields) ? { path: str(reel.fields, 'video'), start: num(reel.fields, 'start', 0), seconds: timing.body } : null;
   if (music || voice || own) opts.onProgress?.(0, 'audio');
-  const audio = await soundtrack(total, music ? { path: music, volume: num(reel.fields, 'music_volume', 0.8), start: num(reel.fields, 'music_start', 0) } : null, voice, own);
+  // A clip's own sound that cannot be read is said on screen too (render_reel's answer carries it for the AI).
+  const audio = await soundtrack(total, music ? { path: music, volume: num(reel.fields, 'music_volume', 0.8), start: num(reel.fields, 'music_start', 0) } : null, voice, own, (text) => useApp.getState().toast('warn', `"${reel.title}": ${text}`));
 
   const build = async (hw: 'prefer-hardware' | 'prefer-software' | 'no-preference') => {
     const out = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });

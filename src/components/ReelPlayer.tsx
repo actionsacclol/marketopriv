@@ -69,6 +69,21 @@ export function ReelPlayer({ preset, fields, jump, banner: bannerPath }: { prese
 
   // Video for the clip preset (and story / meme screen beats, a narrated reel's background).
   const videoPath = preset === 'clip' || isVoiced(preset) ? str(fields, 'video') : '';
+
+  // Auto zoom (a clip with game auto, a product ad's screen rows) reads the recording before it is drawn, the same
+  // preloaders the export awaits, so the preview pans and zooms like the render. A reel with no pictures never runs
+  // the effect above, so this runs on its own, a moment after the fields stop changing.
+  const focusKey =
+    videoPath && ((preset === 'clip' && str(fields, 'game').trim().toLowerCase() === 'auto') || preset === 'saas')
+      ? [preset, videoPath, str(fields, 'zoom'), num(fields, 'start', 0), num(fields, 'seconds', 12), preset === 'saas' ? str(fields, 'beats') : ''].join('|')
+      : '';
+  useEffect(() => {
+    if (!focusKey) return;
+    const id = setTimeout(() => {
+      void preloadImages(state.current.fields, () => (state.current.dirty = true)).then(() => (state.current.dirty = true));
+    }, 400);
+    return () => clearTimeout(id);
+  }, [focusKey]);
   useEffect(() => {
     if (!videoPath) {
       state.current.video = null;

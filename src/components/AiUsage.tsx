@@ -6,8 +6,9 @@ import {
   BASELINE_RUN,
   CLAUDE_MODELS,
   MODEL_NAME,
+  PLAN_USD_PER_POINT_MAX20,
   PRICES_AS_OF,
-  SAVER_READ,
+  SAVER_LEVELS,
   USAGE_TIERS,
   USAGE_TIER_IDS,
   costAt,
@@ -16,17 +17,20 @@ import {
   fmtTokens,
   fmtUsd,
   priceOf,
+  saverLevel,
   tierOf,
   tierRun,
   tierSummary,
   totalTokens,
   typicalRun,
   type RunUsage,
+  type SaverLevel,
   type TierSpec,
   type TokenCount,
   type UsageTier,
 } from '@shared/aiUsage';
-import { Card, GhostButton, Toggle } from './ui';
+import { askKryptAgent } from './KryptAgentCard';
+import { Card, GhostButton } from './ui';
 
 // Which model the autopilot runs use, what a day of runs is likely to use,
 // and what past runs did use. The numbers come from the AI app itself (Claude
@@ -37,14 +41,14 @@ const OTHER = '__other__';
 
 /**
  * The model drop-down. For Claude Code: its short names, its own setting, or a name typed by hand. For another AI
- * app (app = its name): its own setting or a typed name; Marketo keeps no list of other makers' models.
+ * app (app = its name): its own setting, the models it listed itself (Krypt Code), or a typed name.
  */
-export function ModelPicker({ value, onPick, disabled, app }: { value: string | undefined; onPick: (model: string) => void; disabled?: boolean; /** Not Claude Code: the app's name. */ app?: string }) {
-  const list = app ? [{ id: '', label: `${app}'s own setting`, hint: `Whatever model ${app} is set to on this computer.` }] : CLAUDE_MODELS;
+export function ModelPicker({ value, onPick, disabled, app, models }: { value: string | undefined; onPick: (model: string) => void; disabled?: boolean; /** Not Claude Code: the app's name. */ app?: string; /** The models the app itself lists. */ models?: string[] }) {
+  const list = app ? [{ id: '', label: `${app}'s own setting`, hint: `Whatever model ${app} is set to on this computer.` }, ...(models ?? []).map((m) => ({ id: m, label: m, hint: `Every run uses ${m}.` }))] : CLAUDE_MODELS;
   const known = list.some((m) => m.id === (value ?? ''));
   const [other, setOther] = useState(!known);
   const [typed, setTyped] = useState(known ? '' : value ?? '');
-  const hint = other ? `A model name, exactly as ${app ?? 'Claude Code'} takes it after --model.${app ? ' Not tried with Marketo yet.' : ''}` : list.find((m) => m.id === (value ?? ''))?.hint;
+  const hint = other ? `A model name, exactly as ${app ?? 'Claude Code'} takes it after --model.${app && !models?.length ? ' Not tried with Marketo yet.' : ''}` : list.find((m) => m.id === (value ?? ''))?.hint;
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center gap-2">
@@ -103,11 +107,70 @@ const sum = (list: RunUsage[]): { tokens: number; cost: number; priced: boolean;
 const tierOfRun = (r: RunUsage): UsageTier => r.tier ?? 'max';
 
 /** What one run on a tier is likely to use: measured runs on it, else a full run scaled to it (rough). */
-export function tierEstimate(rows: RunUsage[], t: TierSpec, saver: boolean): { run: TokenCount; measured: number; scaled: boolean } {
-  const same = typicalRun(rows.filter((r) => r.kind === 'run' && tierOfRun(r) === t.id && !!r.saver === saver));
+export function tierEstimate(rows: RunUsage[], t: TierSpec, saver: SaverLevel): { run: TokenCount; measured: number; scaled: boolean } {
+  const same = typicalRun(rows.filter((r) => r.kind === 'run' && tierOfRun(r) === t.id && saverLevel(r.saver) === saver));
   if (same) return { run: same, measured: same.runs, scaled: false };
   const full = typicalRun(rows.filter((r) => r.kind === 'run' && tierOfRun(r) === 'max')) ?? BASELINE_RUN;
-  return { run: t.id === 'max' ? (saver ? withSaver(full) : full) : tierRun(full, { ...t, saver }), measured: 0, scaled: true };
+  return { run: t.id === 'max' ? withSaver(full, saver, t.effort) : tierRun(full, { ...t, saver }), measured: 0, scaled: true };
+}
+
+/** What each token saver level does, in plain words (Usage page and the tier card). */
+export const SAVER_TEXT: Record<SaverLevel, string> = {
+  off: 'Runs go as the tier and the Autopilot page set them.',
+  lean: 'Helpers think on Medium at most, even if you raised them on the Autopilot page. Claude Code also sums the conversation up if a run ever reaches 200k tokens: only a safety net, a run rarely gets that long now. Runs do the same work.',
+  strong: 'Lean, plus the run itself thinks on Medium, each run works at most 2 platforms and 1 account (the Low tier\'s caps; the others come up in later runs), and no extra runs. The least of your plan; comments, captions and stories may come out a little weaker.',
+};
+const SAVER_NAME: Record<SaverLevel, string> = { off: 'Off', lean: 'Lean', strong: 'Strong' };
+
+/** Token saver level buttons, wired to the hub (Claude Code only). `full`: each level's text, not only the picked one's. */
+export function SaverSetting({ full }: { full?: boolean }) {
+  const st = useApp((s) => s.autopilot);
+  const toast = useApp((s) => s.toast);
+  const [busy, setBusy] = useState(false);
+  if (!st) return null;
+  const ai = st.ais.find((x) => x.id === st.ai);
+  const lvl = ai?.saves ? saverLevel(st.saver) : 'off';
+  const set = async (v: SaverLevel): Promise<void> => {
+    if (busy || st.running || v === lvl) return;
+    setBusy(true);
+    const r = await window.marketo.autopilot.setSaver(v);
+    setBusy(false);
+    if (r.ok && r.data) {
+      useApp.setState({ autopilot: r.data });
+      toast('ok', v === 'off' ? 'Token saver is off.' : `Token saver ${SAVER_NAME[v]} from the next run.`);
+      // Switched on: Krypt Agent saves more (user, 2026-12-18).
+      if (lvl === 'off' && v !== 'off') askKryptAgent({ kind: 'saver' });
+    } else toast('error', r.message ?? 'Could not save that.');
+  };
+  if (!ai?.saves) return <p className="text-xs text-krypt-muted">Claude Code only: {ai?.name ?? 'this AI app'} does not have it.</p>;
+  return (
+    <div className="space-y-1.5">
+      <div className="inline-flex overflow-hidden rounded-xl border border-white/10">
+        {SAVER_LEVELS.map((v) => (
+          <button
+            key={v}
+            disabled={busy || st.running}
+            onClick={() => void set(v)}
+            className={`px-3 py-1.5 text-xs transition disabled:opacity-60 ${v === lvl ? 'bg-krypt-purple/25 text-white' : 'text-white/70 hover:bg-white/5'}`}
+          >
+            {SAVER_NAME[v]}
+          </button>
+        ))}
+      </div>
+      {full ? (
+        <ul className="space-y-1 text-xs leading-relaxed">
+          {SAVER_LEVELS.map((v) => (
+            <li key={v} className={v === lvl ? 'text-white/85' : 'text-krypt-muted'}>
+              <span className="font-medium">{SAVER_NAME[v]}:</span> {SAVER_TEXT[v]}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-xs leading-relaxed text-krypt-muted">{SAVER_TEXT[lvl]}</p>
+      )}
+      {st.running && <p className="text-xs text-krypt-muted">A run is going now; this can be changed when it ends.</p>}
+    </div>
+  );
 }
 
 /** The four usage tiers as cards; picking one sets the model, run times and token saver to it. */
@@ -140,9 +203,9 @@ export function TierPicker({ value, rows, onPick, disabled, custom }: { value: U
           );
         })}
       </div>
-      {custom && <p className="text-xs text-amber-200/90">You changed the model, the run times or the token saver after picking this tier. Each run still takes on what the tier says; pick the tier again to put the rest back.</p>}
+      {custom && <p className="text-xs text-amber-200/90">You changed the model, the run times, the token saver or how hard it thinks after picking this tier. Each run still takes on what the tier says; pick the tier again to put the rest back.</p>}
       <p className="text-[11px] leading-relaxed text-krypt-muted">
-        A tier sets the model, how many runs a day and the token saver, and how much each run takes on: how many platforms, how long it engages, how many new reels and web searches. Fewer platforms a run means each one comes up every few runs instead of every run. Claude and ChatGPT do not publish
+        A tier sets the model, how many runs a day, the token saver and how hard the AI thinks (Claude Code: the run itself on High on High and Max, Medium on Low and Medium; helpers on Medium on every tier), and how much each run takes on: how many platforms, how long it engages, how many new reels and web searches. Fewer platforms a run means each one comes up every few runs instead of every run. Claude and ChatGPT do not publish
         exact plan limits, so the plans named are a starting point and the token counts are rough until your own runs are measured (AI, Usage shows them). If your plan still runs out, go one tier down; if it has room left at the end of the week, go one up.
       </p>
     </div>
@@ -160,7 +223,7 @@ export function UsageTierCard() {
   if (!st) return null;
   const tier = tierOf(st.tier);
   const claude = st.ai === 'claude';
-  const custom = !!st.tier && ((claude && (st.model ?? '') !== tier.model) || st.times.join() !== tier.times.join() || !!st.saver !== tier.saver);
+  const custom = !!st.tier && ((claude && ((st.model ?? '') !== tier.model || !!st.effort || !!st.helperEffort)) || st.times.join() !== tier.times.join() || saverLevel(st.saver) !== tier.saver);
   const pick = async (t: UsageTier): Promise<void> => {
     if (busy || st.running) return;
     setBusy(true);
@@ -171,31 +234,12 @@ export function UsageTierCard() {
       toast('ok', `${USAGE_TIERS[t].label} tier: ${tierSummary(USAGE_TIERS[t])}.`);
     } else toast('error', r.message ?? 'Could not save the tier.');
   };
-  const ai = st.ais.find((x) => x.id === st.ai);
-  const saverOn = !!st.saver && !!ai?.saves;
-  const setSaver = async (on: boolean): Promise<void> => {
-    if (busy || st.running) return;
-    setBusy(true);
-    const r = await window.marketo.autopilot.setSaver(on);
-    setBusy(false);
-    if (r.ok && r.data) {
-      useApp.setState({ autopilot: r.data });
-      toast('ok', on ? 'Token saver is on for the next run.' : 'Token saver is off.');
-    } else toast('error', r.message ?? 'Could not save that.');
-  };
   return (
     <Card>
       <TierPicker value={tier.id} rows={st.usage ?? []} onPick={(t) => void pick(t)} disabled={busy || st.running} custom={custom} />
-      <div className="mt-3 flex items-center gap-3 border-t border-white/5 pt-3">
-        <div className="min-w-0 flex-1">
-          <div className="text-sm font-medium text-white">Token saver</div>
-          <p className="mt-0.5 text-xs leading-relaxed text-krypt-muted">
-            {ai?.saves
-              ? `Claude Code sums the run's conversation up and carries on from the summary much earlier: about ${Math.round((1 - SAVER_READ) * 100)}% fewer tokens re-read. The AI then remembers the gist of what it did earlier in the run, not every detail.`
-              : `Claude Code only: ${ai?.name ?? 'this AI app'} does not have it.`}
-          </p>
-        </div>
-        {ai?.saves && <Toggle on={saverOn} onChange={(v) => void setSaver(v)} />}
+      <div className="mt-3 space-y-1.5 border-t border-white/5 pt-3">
+        <div className="text-sm font-medium text-white">Token saver</div>
+        <SaverSetting />
       </div>
       {st.running && <p className="mt-2 text-xs text-krypt-muted">A run is going now; the tier and the token saver can be changed when it ends.</p>}
     </Card>
@@ -203,14 +247,15 @@ export function UsageTierCard() {
 }
 
 /** What a day of runs is likely to use, on the picked model and on the others. */
-export function EstimateCard({ rows, model, runsPerDay, measurable, saver, tier }: { rows: RunUsage[]; model: string | undefined; runsPerDay: number; measurable: boolean; saver?: boolean; tier?: TierSpec }) {
-  // Runs made the way runs are made now (tier, saver on or off) are the measure. With none of those yet, a full run
-  // is scaled to the tier, and the saver's effect is assumed: the same run with less re-reading.
+export function EstimateCard({ rows, model, runsPerDay, measurable, saver = 'off', tier }: { rows: RunUsage[]; model: string | undefined; runsPerDay: number; measurable: boolean; saver?: SaverLevel; tier?: TierSpec }) {
+  // Runs made the way runs are made now (tier, saver level) are the measure. With none of those yet, a full run is
+  // scaled to the tier, and the saver's effect is an estimate: less hidden thinking (withSaver).
   const t = tier ?? USAGE_TIERS.max;
-  const est = tierEstimate(rows, t, !!saver);
+  const est = tierEstimate(rows, t, saver);
   const mine = est.measured ? { runs: est.measured, model: typicalRun(rows.filter((r) => r.kind === 'run' && tierOfRun(r) === t.id))?.model } : typicalRun(rows);
   const scaledTier = est.scaled && t.id !== 'max';
-  const assumed = !!saver && !est.measured;
+  const assumed = saver !== 'off' && !est.measured;
+  const saverName = saver === 'strong' ? 'Strong' : 'Lean';
   const run = est.run;
   // The model the estimate is for: the picked one, else the one the last measured run used.
   const basis = priceOf(model) ? model! : priceOf(mine?.model) ? mine!.model! : '';
@@ -237,15 +282,20 @@ export function EstimateCard({ rows, model, runsPerDay, measurable, saver, tier 
             <p className="text-xs leading-relaxed text-white/70">
               {runsPerDay} run{runsPerDay === 1 ? '' : 's'} a day × about {fmtTokens(perRun)} tokens a run.{' '}
               {scaledTier
-                ? `No run on the ${t.label} tier has been measured yet, so this is a ${mine ? 'measured' : 'typical'} full run scaled down to its ~${t.runMin}-minute runs${saver ? ' with the token saver' : ''}: rough. Your own numbers replace it after the first run.`
+                ? `No run on the ${t.label} tier has been measured yet, so this is a ${mine ? 'measured' : 'typical'} full run scaled down to its ~${t.runMin}-minute runs${saver !== 'off' ? ` with the ${saverName} token saver's effect guessed` : ''}: an estimate. Your own numbers replace it after the first run.`
                 : mine
                 ? assumed
-                  ? `Based on your last ${mine.runs} measured run${mine.runs === 1 ? '' : 's'}, with the token saver's effect assumed (about ${Math.round((1 - SAVER_READ) * 100)}% less re-reading) until a run with it on is measured.`
-                  : `Based on your last ${mine.runs} measured run${mine.runs === 1 ? '' : 's'}${saver ? ' with the token saver on' : ''}.`
+                  ? `Based on your last ${mine.runs} measured run${mine.runs === 1 ? '' : 's'}, with the ${saverName} token saver's effect guessed (less hidden thinking) until a run on it is measured: an estimate.`
+                  : `Based on your last ${mine.runs} measured run${mine.runs === 1 ? '' : 's'}${saver !== 'off' ? ` with the ${saverName} token saver` : ''}.`
                 : measurable
                   ? 'No run has been measured on this computer yet, so this uses a typical full run on a seven-platform setup. Fewer platforms use less. Your own numbers replace it after the first run.'
                   : 'This AI app does not report its token use to Marketo, so this is a typical full run on a seven-platform setup with Claude Code.'}
             </p>
+            {measurable && basisChoice?.price && (
+              <p className="text-xs leading-relaxed text-white/70">
+                On a Claude Max 20x plan that is roughly {Math.max(1, Math.round(((costAt(run, basisChoice.price) * runsPerDay * 7) / PLAN_USD_PER_POINT_MAX20)))}% of the week (an estimate: in Krypt's measured hours, 1% of that week was about ${PLAN_USD_PER_POINT_MAX20} of use at API prices). Smaller plans fill faster; by how much is not known yet.
+              </p>
+            )}
             {!measurable && <p className="text-xs leading-relaxed text-white/70">The prices below are for Claude models. Another maker's app is priced by its maker, and Marketo has no figures for it.</p>}
             <div className="overflow-hidden rounded-xl border border-white/10">
               <table className="w-full text-xs">

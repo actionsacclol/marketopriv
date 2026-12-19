@@ -4,6 +4,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import type { BloxLook, BloxMove, BloxSet, BloxTime } from '@shared/blox';
 import { perfNow } from '../lib/perf';
 import { makeRenderer } from './char3d';
+import { gpuUsed, onGpuIdle } from './kit/gpuIdle';
 
 // Blocky avatars in a small 3D world: our own six-part figures (head, torso, two arms, two legs, no elbows or
 // knees) that snap from move to move, on a studded baseplate, in a park, on an obby path or on a city street.
@@ -555,6 +556,165 @@ export interface Kit {
   box: (w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number, round?: number) => THREE.Mesh;
 }
 
+/** Two colours mixed, k of the way from a to b. */
+function blend(a: string, b: string, k: number): string {
+  const p = (h: string): number[] => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const [x, y] = [p(a), p(b)];
+  return `#${x.map((v, i) => Math.round(v + (y[i] - v) * k).toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** A colour lighter (k > 0) or darker (k < 0). */
+export function shade(hex: string, k: number): string {
+  const n = parseInt(hex.slice(1, 7), 16);
+  const ch = (v: number): number => Math.round(k >= 0 ? v + (255 - v) * k : v * (1 + k));
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map(ch);
+  return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
+}
+
+/** The haircut on a block head (the head box runs y 0 to 0.5, x and z -0.26 to 0.26, the face at z 0.26 with the eyes
+ *  at y 0.29). Under a cap, beanie or top hat only what hangs below it is built. Returns how high the hair reaches. */
+export function buildHair(kit: Kit, head: THREE.Object3D, cut: BloxLook['hair'], m: THREE.Material, covered: boolean, shaved: THREE.Material = m): number {
+  const { box } = kit;
+  const add = (...o: THREE.Object3D[]): void => void head.add(...o);
+  const open = !covered;
+  const crown = (th = 0.14): void => {
+    if (open) add(box(0.56, th, 0.56, m, 0, 0.56 - th / 2, 0, 0.04));
+  };
+  const back = (h = 0.3): void => add(box(0.56, h, 0.12, m, 0, 0.48 - h / 2, -0.235, 0.03));
+  const sides = (h = 0.16, d = 0.34): void => {
+    for (const sx of [-1, 1]) add(box(0.07, h, d, m, sx * 0.268, 0.47 - h / 2, -0.07, 0.025));
+  };
+  const lump = (r: number, x: number, y: number, z: number): void => {
+    const b = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), m);
+    b.position.set(x, y, z);
+    b.rotation.set(x * 7, y * 5, z * 3);
+    b.castShadow = true;
+    add(b);
+  };
+  switch (cut) {
+    case 'none':
+      return 0.5;
+    case 'buzz':
+      // Clipped close: a thin shell over the top, back and sides.
+      if (open) add(box(0.545, 0.06, 0.545, shaved, 0, 0.505, 0, 0.03));
+      add(box(0.545, 0.22, 0.05, shaved, 0, 0.37, -0.262, 0.02));
+      for (const sx of [-1, 1]) add(box(0.05, 0.13, 0.3, shaved, sx * 0.262, 0.41, -0.05, 0.02));
+      return 0.54;
+    case 'short':
+      crown();
+      back();
+      sides();
+      if (open) add(box(0.56, 0.06, 0.07, m, 0, 0.455, 0.25, 0.025));
+      return 0.57;
+    case 'swoop':
+      crown();
+      back();
+      sides();
+      if (open) add(box(0.56, 0.11, 0.1, m, 0, 0.44, 0.25, 0.03), box(0.1, 0.24, 0.32, m, 0.265, 0.36, 0.1, 0.03));
+      return 0.57;
+    case 'side': {
+      // A side parting: more hair on one side, a fringe swept across.
+      crown();
+      back();
+      sides(0.18);
+      if (open) {
+        add(box(0.34, 0.1, 0.52, m, -0.1, 0.6, -0.01, 0.045));
+        const fringe = box(0.42, 0.1, 0.08, m, 0.05, 0.46, 0.255, 0.03);
+        fringe.rotation.z = -0.2;
+        add(fringe);
+      }
+      return 0.65;
+    }
+    case 'spiky':
+      crown();
+      back();
+      sides();
+      if (open)
+        for (let i = 0; i < 9; i++) {
+          const sp = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.26, 4), m);
+          sp.position.set(-0.17 + (i % 3) * 0.17, 0.62 + 0.03 * hash(i), -0.17 + Math.floor(i / 3) * 0.17);
+          sp.rotation.set((hash(i + 3) - 0.5) * 0.7, hash(i) * 3, (hash(i + 6) - 0.5) * 0.7);
+          sp.castShadow = true;
+          add(sp);
+        }
+      return open ? 0.76 : 0.57;
+    case 'curly':
+      // Tight curls: lumps all over the top, round the back and over the ears.
+      back(0.3);
+      sides(0.2);
+      for (let i = 0; i < 4; i++) {
+        lump(0.1, -0.21 + i * 0.14, 0.38 + 0.03 * hash(i + 40), -0.27);
+        for (const sx of [-1, 1]) if (i < 3) lump(0.085, sx * 0.275, 0.42 - i * 0.02, 0.12 - i * 0.14);
+      }
+      if (open) {
+        crown(0.1);
+        for (let i = 0; i < 16; i++) lump(0.105, -0.21 + (i % 4) * 0.14, 0.56 + 0.04 * hash(i + 20), -0.21 + Math.floor(i / 4) * 0.14);
+      }
+      return open ? 0.66 : 0.57;
+    case 'afro':
+      // A big rounded mass: wide round the back and sides, high over the top, the forehead and face left clear.
+      {
+        const ball = new THREE.Mesh(new THREE.IcosahedronGeometry(0.48, 2), m);
+        ball.scale.set(1, open ? 0.8 : 0.62, 0.86);
+        ball.position.set(0, open ? 0.55 : 0.42, -0.1);
+        ball.castShadow = true;
+        add(ball);
+      }
+      return open ? 0.93 : 0.6;
+    case 'mohawk':
+      if (open) add(box(0.545, 0.05, 0.545, shaved, 0, 0.5, 0, 0.02));
+      add(box(0.545, 0.18, 0.05, shaved, 0, 0.39, -0.262, 0.02));
+      if (open) {
+        add(box(0.13, 0.17, 0.62, m, 0, 0.6, -0.01, 0.04));
+        for (let i = 0; i < 4; i++) {
+          const fin = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.2, 4), m);
+          fin.position.set(0, 0.72, 0.22 - i * 0.15);
+          fin.rotation.set(-0.25, Math.PI / 4, 0);
+          fin.castShadow = true;
+          add(fin);
+        }
+      }
+      return open ? 0.8 : 0.57;
+    case 'bob':
+      // Down to the jaw all round, a straight fringe.
+      crown();
+      add(box(0.58, 0.46, 0.12, m, 0, 0.27, -0.25, 0.03));
+      for (const sx of [-1, 1]) add(box(0.08, 0.42, 0.44, m, sx * 0.29, 0.27, -0.02, 0.03));
+      if (open) add(box(0.56, 0.1, 0.07, m, 0, 0.455, 0.262, 0.025));
+      return 0.57;
+    case 'long':
+      crown();
+      back();
+      add(box(0.58, 0.66, 0.12, m, 0, 0.12, -0.25, 0.03), box(0.08, 0.5, 0.3, m, -0.275, 0.2, -0.1, 0.03), box(0.08, 0.5, 0.3, m, 0.275, 0.2, -0.1, 0.03));
+      return 0.57;
+    case 'ponytail': {
+      crown();
+      back();
+      sides();
+      const tail = box(0.16, 0.5, 0.14, m, 0, 0.2, -0.37, 0.06);
+      tail.rotation.x = 0.28;
+      add(tail, box(0.15, 0.07, 0.1, m, 0, 0.43, -0.31, 0.03));
+      return 0.57;
+    }
+    case 'bun':
+      crown();
+      back();
+      sides();
+      if (open) add(box(0.27, 0.24, 0.27, m, 0, 0.64, -0.13, 0.1));
+      else add(box(0.24, 0.22, 0.22, m, 0, 0.36, -0.36, 0.09));
+      return open ? 0.77 : 0.57;
+    case 'braids':
+      crown();
+      back(0.34);
+      sides(0.18);
+      for (const sx of [-1, 1]) {
+        for (let i = 0; i < 5; i++) add(box(0.11, 0.13, 0.11, m, sx * 0.2, 0.28 - i * 0.12, -0.3, 0.045));
+      }
+      return 0.57;
+  }
+  return 0.57;
+}
+
 export function buildAvatar(kit: Kit, look: BloxLook): Avatar {
   const { mat, box } = kit;
   const skin = mat(look.skin, 0.55);
@@ -568,10 +728,15 @@ export function buildAvatar(kit: Kit, look: BloxLook): Avatar {
   hips.position.y = 0.8;
   root.add(hips);
 
+  // Below the waist (2026-12-15): trousers, shorts (bare shins) or a skirt (a flared half on each thigh, so it follows
+  // the legs when they sit or walk), then shoes when the look has them.
   const leg = (side: number): THREE.Group => {
     const g = new THREE.Group();
     g.position.set(0.2 * side, 0, 0);
-    g.add(box(0.39, 0.8, 0.39, pants, 0, -0.4, 0, 0.035));
+    if (look.bottom === 'shorts') g.add(box(0.4, 0.38, 0.4, pants, 0, -0.19, 0, 0.035), box(0.37, 0.44, 0.37, skin, 0, -0.58, 0, 0.035));
+    else if (look.bottom === 'skirt') g.add(box(0.45, 0.4, 0.47, pants, 0.025 * side, -0.2, 0, 0.04), box(0.35, 0.42, 0.35, skin, 0, -0.58, 0, 0.035));
+    else g.add(box(0.39, 0.8, 0.39, pants, 0, -0.4, 0, 0.035));
+    if (look.shoes) g.add(box(0.41, 0.13, 0.48, mat(look.shoes, 0.6), 0, -0.745, 0.04, 0.035));
     hips.add(g);
     return g;
   };
@@ -581,6 +746,24 @@ export function buildAvatar(kit: Kit, look: BloxLook): Avatar {
   const torso = new THREE.Group();
   hips.add(torso);
   torso.add(box(0.8, 0.8, 0.4, shirt, 0, 0.4, 0, 0.04));
+  // What is worn over the shirt (2026-12-15).
+  const over = mat(look.topColor, 0.75);
+  const top = look.top;
+  if (top === 'jacket') {
+    // An open jacket: a shell a little bigger than the body, the shirt showing down the front, a collar.
+    torso.add(box(0.84, 0.84, 0.43, over, 0, 0.38, 0, 0.045), box(0.24, 0.8, 0.02, shirt, 0, 0.4, 0.215), box(0.86, 0.08, 0.45, over, 0, 0.79, 0, 0.03));
+    for (const sx of [-1, 1]) torso.add(box(0.05, 0.42, 0.02, mat(shade(look.topColor, -0.25), 0.75), sx * 0.14, 0.58, 0.222));
+  } else if (top === 'vest') torso.add(box(0.83, 0.64, 0.42, over, 0, 0.45, 0, 0.04), box(0.18, 0.64, 0.02, shirt, 0, 0.45, 0.212));
+  else if (top === 'hoodie') {
+    const deep = mat(shade(look.shirt, -0.18), 0.7);
+    torso.add(box(0.6, 0.26, 0.17, shirt, 0, 0.79, -0.24, 0.07), box(0.66, 0.08, 0.46, shirt, 0, 0.81, 0, 0.03), box(0.5, 0.2, 0.02, deep, 0, 0.2, 0.205));
+    for (const sx of [-1, 1]) torso.add(box(0.03, 0.18, 0.02, mat('#F4F1EA', 0.8), sx * 0.08, 0.66, 0.21));
+  } else if (top === 'stripes') {
+    for (const y of [0.16, 0.38, 0.6]) torso.add(box(0.81, 0.1, 0.41, over, 0, y, 0));
+  } else if (top === 'polo') {
+    const light = mat(shade(look.shirt, 0.3), 0.6);
+    torso.add(box(0.5, 0.07, 0.43, light, 0, 0.8, 0, 0.02), box(0.1, 0.22, 0.02, light, 0, 0.68, 0.205));
+  }
   const printTex = printTexture(look.print);
   if (printTex) {
     const p = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.5), new THREE.MeshBasicMaterial({ map: printTex, transparent: true, depthWrite: false }));
@@ -602,8 +785,11 @@ export function buildAvatar(kit: Kit, look: BloxLook): Avatar {
   const arm = (side: number): THREE.Group => {
     const g = new THREE.Group();
     g.position.set(0.6 * side, 0.7, 0);
-    // Sleeve, then the hand end in skin.
-    g.add(box(0.39, 0.5, 0.39, shirt, 0, -0.15, 0, 0.035), box(0.385, 0.32, 0.385, skin, 0, -0.54, 0, 0.035));
+    // Sleeve, then the hand end in skin; a T-shirt or polo leaves the forearm bare, a jacket's sleeves are its own.
+    const sleeve = top === 'jacket' ? over : shirt;
+    if (top === 'tee' || top === 'polo') g.add(box(0.41, 0.27, 0.41, shirt, 0, -0.025, 0, 0.035), box(0.375, 0.56, 0.375, skin, 0, -0.42, 0, 0.035));
+    else g.add(box(top === 'jacket' ? 0.42 : 0.39, 0.5, top === 'jacket' ? 0.42 : 0.39, sleeve, 0, -0.15, 0, 0.035), box(0.385, 0.32, 0.385, skin, 0, -0.54, 0, 0.035));
+    if (top === 'stripes') g.add(box(0.4, 0.08, 0.4, over, 0, -0.22, 0));
     torso.add(g);
     return g;
   };
@@ -631,23 +817,32 @@ export function buildAvatar(kit: Kit, look: BloxLook): Avatar {
   }
   // Hair.
   const covered = look.hat === 'cap' || look.hat === 'beanie' || look.hat === 'tophat';
-  if (look.hair !== 'none') {
-    if (!covered) head.add(box(0.56, 0.14, 0.56, hairM, 0, 0.49, 0, 0.04));
-    head.add(box(0.56, 0.3, 0.12, hairM, 0, 0.33, -0.235, 0.03));
-    if (look.hair === 'swoop' && !covered) head.add(box(0.56, 0.11, 0.1, hairM, 0, 0.44, 0.25, 0.03), box(0.1, 0.24, 0.32, hairM, 0.265, 0.36, 0.1, 0.03));
-    if (look.hair === 'long') head.add(box(0.58, 0.66, 0.12, hairM, 0, 0.12, -0.25, 0.03), box(0.08, 0.5, 0.3, hairM, -0.275, 0.2, -0.1, 0.03), box(0.08, 0.5, 0.3, hairM, 0.275, 0.2, -0.1, 0.03));
-    if (look.hair === 'spiky' && !covered)
-      for (let i = 0; i < 9; i++) {
-        const sp = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.26, 4), hairM);
-        sp.position.set(-0.17 + (i % 3) * 0.17, 0.62 + 0.03 * hash(i), -0.17 + Math.floor(i / 3) * 0.17);
-        sp.rotation.set((hash(i + 3) - 0.5) * 0.7, hash(i) * 3, (hash(i + 6) - 0.5) * 0.7);
-        sp.castShadow = true;
-        head.add(sp);
-      }
+  // Clipped hair shows the scalp through it: a buzz cut is part skin, a mohawk's shaved sides mostly skin.
+  const shaved = look.hair === 'buzz' || look.hair === 'mohawk' ? mat(blend(look.hairColor, look.skin, look.hair === 'buzz' ? 0.3 : 0.65), 0.9) : hairM;
+  const hairTop = buildHair(kit, head, look.hair, hairM, covered, shaved);
+  // Beards and moustaches (2026-12-15), the hair's colour, under the painted mouth (the mouth sits at y 0.16).
+  if (look.beard !== 'none') {
+    const before = head.children.length;
+    const stache = (): void => void head.add(box(0.22, 0.04, 0.04, hairM, 0, 0.212, 0.272, 0.015));
+    if (look.beard === 'full') {
+      head.add(box(0.5, 0.12, 0.1, hairM, 0, 0.05, 0.235, 0.04));
+      for (const sx of [-1, 1]) head.add(box(0.06, 0.32, 0.34, hairM, sx * 0.262, 0.15, 0.09, 0.02));
+      stache();
+    } else if (look.beard === 'goatee') {
+      head.add(box(0.17, 0.1, 0.05, hairM, 0, 0.055, 0.268, 0.02));
+      stache();
+    } else if (look.beard === 'mustache') stache();
+    else {
+      const shadow = new THREE.Mesh(new THREE.PlaneGeometry(0.46, 0.13), new THREE.MeshBasicMaterial({ color: look.hairColor, transparent: true, opacity: 0.28, depthWrite: false }));
+      shadow.position.set(0, 0.075, 0.262);
+      head.add(shadow);
+    }
+    // Marked, so a period helmet that takes the hair away (kit/periodWear3d.ts) leaves the beard.
+    for (const o of head.children.slice(before)) o.userData.beard = true;
   }
   // Hat.
   const hatM = mat(look.hat === 'crown' ? '#F6C343' : look.hatColor, look.hat === 'crown' ? 0.3 : 0.7, look.hat === 'crown' ? 0.55 : 0);
-  let topY = look.hair === 'spiky' && !covered ? 0.76 : look.hair !== 'none' ? 0.57 : 0.5;
+  let topY = covered ? 0.57 : hairTop;
   if (look.hat === 'cap') {
     head.add(box(0.57, 0.18, 0.57, hatM, 0, 0.52, 0, 0.05), box(0.5, 0.04, 0.3, hatM, 0, 0.45, 0.37, 0.015));
     topY = 0.62;
@@ -704,8 +899,8 @@ export function buildAvatar(kit: Kit, look: BloxLook): Avatar {
   const seat = box(0.86, 0.24, 0.62, wood, 0, 0.12, 0.14, 0.03);
   seat.visible = false;
   const desk = new THREE.Group();
-  const top = mat('#D9D2C4', 0.7);
-  desk.add(box(1.5, 0.07, 0.74, top, 0, 0.745, 0.97, 0.02), box(0.07, 0.72, 0.66, top, -0.68, 0.36, 0.97), box(0.07, 0.72, 0.66, top, 0.68, 0.36, 0.97));
+  const deskTop = mat('#D9D2C4', 0.7);
+  desk.add(box(1.5, 0.07, 0.74, deskTop, 0, 0.745, 0.97, 0.02), box(0.07, 0.72, 0.66, deskTop, -0.68, 0.36, 0.97), box(0.07, 0.72, 0.66, deskTop, 0.68, 0.36, 0.97));
   const metal = mat('#3B3F49', 0.35, 0.5);
   desk.add(box(0.52, 0.03, 0.34, metal, 0, 0.795, 0.9, 0.01));
   const lid = new THREE.Group();
@@ -1151,6 +1346,7 @@ function place(av: Avatar, a: BloxActor, t: number, hi: string): void {
 export function renderBlox(f: BloxFrame): BloxOut {
   const fast = perfNow().fast3d;
   const key = `${JSON.stringify(f.looks)}|${fast}`;
+  gpuUsed();
   if (stage && stage.key !== key) {
     stage.renderer.dispose();
     stage.renderer.forceContextLoss();
@@ -1255,3 +1451,11 @@ export function renderBlox(f: BloxFrame): BloxOut {
   });
   return { canvas: st.renderer.domElement, heads };
 }
+
+// Three minutes without a render: give this module's graphics memory back (src/render/kit/gpuIdle.ts).
+onGpuIdle('blox', () => {
+  if (!stage) return;
+  stage.renderer.dispose();
+  stage.renderer.forceContextLoss();
+  stage = null;
+});

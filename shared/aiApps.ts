@@ -16,6 +16,8 @@ export const APP_CAN: Record<string, AppCan> = {
   'claude-code': { kip: true, autopilot: true },
   codex: { kip: true, autopilot: true },
   opencode: { kip: true, autopilot: true },
+  'krypt-code': { kip: true, autopilot: true, note: 'Runs on the models of your Krypt plan: sign in once in Krypt Code (/connect, then Krypt).' },
+  'krypt-desktop': { kip: true, autopilot: true, note: 'Kip and autopilot use the krypt-cli program the app comes with: nothing else to install. Sign in once in the app.' },
   'gemini-cli': { kip: true, autopilot: true },
   cursor: { kip: true, autopilot: true, note: "Kip and autopilot need Cursor's command-line agent (cursor-agent) installed and signed in." },
   vscode: { kip: true, autopilot: true, note: "Kip and autopilot need GitHub Copilot's command-line program (copilot) installed and signed in." },

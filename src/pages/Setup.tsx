@@ -25,6 +25,7 @@ import { ChromeProfilesSection } from '../components/ChromeProfiles';
 import { ExportLogsSection } from '../components/ExportLogs';
 import { LanguagePicker } from '../components/LanguagePicker';
 import { BoostButton } from '../components/BoostButton';
+import { KryptAgentCard } from '../components/KryptAgentCard';
 import { KRYPT_FOLLOW_LIST } from '@shared/kryptFollow';
 
 // What the reels are for. Everything here is turned into the instructions
@@ -236,6 +237,7 @@ export default function Setup() {
 
           <Section title="AI usage" description="How much of your AI plan the scheduled runs take. On a $20 plan like Claude Pro, pick Low: it is made to last the whole month. The Usage page (under AI) shows what runs really used.">
             <UsageTierCard />
+            <KryptAgentCard compact className="mt-3" />
           </Section>
 
           <Section title="Voice" description="The narrator of story reels. Hear every voice, tune one and make it your default on the Voices page.">
@@ -329,7 +331,7 @@ export default function Setup() {
                 </GhostButton>
               }
             >
-              Claude, Codex, Cursor, Windsurf, Antigravity, Gemini CLI, OpenCode, or the built-in chat with your own API key (Grok, GPT, …).
+              Claude, Codex, Cursor, Windsurf, Antigravity, Gemini CLI, OpenCode, Krypt Code, or the built-in chat with your own API key (Grok, GPT, …).
             </Step>
             {savedMode === 'longform' ? (
               <Step n={4} done={(db.longVideos ?? []).length > 0} title="Ask for a long video">

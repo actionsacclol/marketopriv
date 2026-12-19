@@ -1,4 +1,4 @@
-import { ALL_FORMATS, CanvasSink, Input, UrlSource, type WrappedCanvas } from 'mediabunny';
+import { ALL_FORMATS, AudioBufferSink, CanvasSink, Input, UrlSource, type WrappedCanvas } from 'mediabunny';
 
 // Media for reels: video frames for the clip preset (live element for the
 // preview, exact seeks for stills, a sequential decoder for export) and the
@@ -159,6 +159,77 @@ async function decodeFile(path: string, what: string, rate: number): Promise<Aud
   return new OfflineAudioContext(2, rate, rate).decodeAudioData(await res.arrayBuffer());
 }
 
+/**
+ * Only the part of a video's sound a reel uses (from `start`, `seconds` long; the buffer starts at 0), decoded with
+ * mediabunny. WebAudio decodes the whole file at once, which fails on a long recording (the transcriber does the same).
+ * null: the file has no sound at all.
+ */
+async function decodeSpan(path: string, start: number, seconds: number): Promise<AudioBuffer | null> {
+  const input = new Input({ source: new UrlSource(mediaUrl(path)), formats: ALL_FORMATS });
+  try {
+    const track = await input.getPrimaryAudioTrack();
+    if (!track) return null;
+    if (!(await track.canDecode())) throw new Error(`its sound (${track.codec ?? 'unknown codec'}) can't be decoded here`);
+    // Times here are from the file's own start (a recording's clock need not start at 0).
+    const t0 = await input.getFirstTimestamp();
+    const rate = track.sampleRate;
+    const channels = Math.max(1, Math.min(2, track.numberOfChannels));
+    const n = Math.max(1, Math.ceil(seconds * rate));
+    const out = new AudioBuffer({ length: n, numberOfChannels: channels, sampleRate: rate });
+    for await (const { buffer, timestamp } of new AudioBufferSink(track).buffers(t0 + start, t0 + start + seconds)) {
+      const at = Math.round((timestamp - t0 - start) * rate);
+      const from = Math.max(0, -at);
+      const to = Math.min(buffer.length, n - at);
+      if (to <= from) continue;
+      for (let c = 0; c < channels; c++) out.copyToChannel(buffer.getChannelData(Math.min(c, buffer.numberOfChannels - 1)).subarray(from, to), c, at + from);
+    }
+    return out;
+  } finally {
+    input.dispose();
+  }
+}
+
+/** Big recordings skip WebAudio's whole-file decode and go straight to the span (the transcriber's line too). */
+const WHOLE_FILE_MAX = 300e6;
+
+const soundNotes: string[] = [];
+/** What went wrong with a clip's own sound since the last call: render_reel passes it on to the AI. */
+export const takeSoundNotes = (): string[] => soundNotes.splice(0);
+
+/**
+ * A clip reel's own sound and where in it the clip starts (null: the video has no sound). Small files are decoded
+ * whole by WebAudio as before; a big one, or one WebAudio cannot open, only for the part the reel shows. When neither
+ * works the reel goes on without it and `warn` says so: never a silent reel without a word.
+ */
+async function clipOwnSound(clip: { path: string; start: number; seconds: number }, warn?: (text: string) => void): Promise<{ buf: AudioBuffer; at: number } | null> {
+  let size = 0;
+  try {
+    const res = await fetch(mediaUrl(clip.path));
+    size = Number(res.headers.get('content-length')) || 0;
+    void res.body?.cancel();
+  } catch {
+    /* size unknown: try the whole file first */
+  }
+  if (size <= WHOLE_FILE_MAX) {
+    try {
+      const whole = await decodeFile(clip.path, 'video', 48000);
+      return clip.start < whole.duration ? { buf: whole, at: clip.start } : null;
+    } catch {
+      /* WebAudio could not open it (or the file has no sound): the span below tells which */
+    }
+  }
+  try {
+    const part = await decodeSpan(clip.path, clip.start, clip.seconds);
+    return part ? { buf: part, at: 0 } : null;
+  } catch (e) {
+    const text = `The clip's own sound could not be read (${(e as Error).message || 'unknown error'}), so this reel has none of the video's sound${size > WHOLE_FILE_MAX ? ` (the recording is ${Math.round(size / 1e6)} MB)` : ''}. Tell the user; a shorter part, or sound: false with music, avoids it.`;
+    console.warn(text);
+    soundNotes.push(text);
+    warn?.(text);
+    return null;
+  }
+}
+
 /** Where in the song the reel starts: the given second, or (-1) a quarter second before the first half second that
  *  is at least 60% as loud as the loudest one, where the beat comes in. Never so late that the song runs out first. */
 function songStart(buf: AudioBuffer, want: number, seconds: number): number {
@@ -190,17 +261,19 @@ export async function soundtrack(
   music: { path: string; volume: number; start?: number } | null,
   voice: string | null,
   clip: { path: string; start: number; seconds: number } | null = null,
+  warn?: (text: string) => void,
 ): Promise<AudioBuffer | null> {
-  // A clip's own sound: the part of the video file's audio the reel shows. A file without audio adds nothing.
-  const own = clip ? await decodeFile(clip.path, 'video', 48000).catch(() => null) : null;
+  // A clip's own sound: the part of the video file's audio the reel shows. A file
+  // without audio adds nothing; one whose audio cannot be read is said (warn and render_reel's answer).
+  const own = clip ? await clipOwnSound(clip, warn) : null;
   if (!music && !voice && !own) return null;
   const rate = 48000;
   const ctx = new OfflineAudioContext(2, Math.max(1, Math.ceil(seconds * rate)), rate);
-  if (own && clip && clip.start < own.duration) {
+  if (own && clip) {
     const src = ctx.createBufferSource();
-    src.buffer = own;
+    src.buffer = own.buf;
     src.connect(ctx.destination);
-    src.start(0, clip.start, Math.min(clip.seconds, own.duration - clip.start));
+    src.start(0, own.at, Math.min(clip.seconds, own.buf.duration - own.at));
   }
   if (music) {
     const src = ctx.createBufferSource();

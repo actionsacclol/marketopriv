@@ -55,6 +55,7 @@ import * as proxy from './proxy';
 import * as instance from './instance';
 import * as perf from './perf';
 import { WINDOW_SIZES } from '../shared/perf';
+import { HUB_WATCH_SITES, dwellMs, postLinks, videoOn, watchMinutes, watchPathOf, watchStop, type WatchStop, type WatchWhy } from '../shared/hubWatch';
 
 const WORLD = 1717;
 const HOME = 'https://www.instagram.com/';
@@ -2523,6 +2524,8 @@ const shown = new WeakMap<Tab, Shown>();
 const listed = new WeakMap<Tab, Listed>();
 /** Tabs whose next answer lists the whole page (browser_snapshot asked for it). */
 const wholeNext = new Set<Tab>();
+/** What the AI had seen of a tab before its latest call (then_wait drops that call's listing, so the wait's answer builds on this). */
+const beforeCall = new WeakMap<Tab, { shown?: Shown; quotaKey?: string; clockAt?: number }>();
 /** After this many short answers in a row the whole page is listed again (an AI whose earlier context was summarized has lost the listing they build on). */
 const SHORT_CHAIN = 5;
 /** A listing shown longer ago than this is not built on. */
@@ -2990,11 +2993,16 @@ async function withTab(handle: string | undefined, site: BrowserSite, fn: (tab: 
   // The answer says only what changed on the page when the AI already saw the rest (never the hub's own work, never
   // a page just opened or a whole listing asked for).
   const short = async (): Promise<Outcome> => {
+    // What the AI had seen before this call: a then_wait drops this call's listing and diffs against that instead.
+    // Kept once the call is done, so the wait that follows (its own call) finds this one's.
+    const pre = { shown: shown.get(t), quotaKey: t.quotaKey, clockAt: t.clockAt };
     const out = await run();
+    beforeCall.set(t, pre);
     const whole = wholeNext.delete(t) || !!open;
     if (hubWorking) {
       // What the AI last saw of this tab no longer counts: its next answer lists the whole page.
       shown.delete(t);
+      beforeCall.delete(t);
       return out;
     }
     return shorten(t, out, whole);
@@ -3305,7 +3313,9 @@ async function ytChannelGate(tab: Tab, a: IgAccount, target?: string): Promise<{
   return {
     block: picked
       ? `YouTube Studio did not open ${a.handle}'s channel ${chName(a)} (${want}) after picking it twice in YouTube's channel switcher. browser_open https://studio.youtube.com/ once and read which channel the page header names; if it is still another channel, skip YouTube for ${a.handle} in this run and put it in the report.`
-      : `${a.handle}'s channel ${chName(a)} (${want}) is not among the channels of the Google account signed in to this Chrome profile (youtube.com/channel_switcher lists them). Ask the user to check the channel link on the Accounts page, or the Chrome profile it runs in.`,
+      : !a.youtube?.channelHandle
+        ? `The hub has no @handle saved for ${a.handle}'s channel ${chName(a)} (${want}), and its name alone can't pick it in YouTube's channel switcher (another channel here may have the same name). Ask the user for the channel's @handle or link and save it with save_account (youtube_channel).`
+        : `${a.handle}'s channel ${chName(a)} (${want}) is not among the channels of the Google account signed in to this Chrome profile (youtube.com/channel_switcher lists them). Ask the user to check the channel link on the Accounts page, or the Chrome profile it runs in.`,
   };
 }
 
@@ -3361,7 +3371,11 @@ async function studioHome(tab: Tab, want: string, ms: number): Promise<string> {
 async function pickInSwitcher(tab: Tab, a: IgAccount): Promise<boolean> {
   const y = a.youtube!;
   const esc = (x: string): string => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const names = [y.channelHandle ? `@${esc(y.channelHandle)}(\\s|$)` : '', y.channelName ? `^${esc(y.channelName)}\\s` : ''].filter(Boolean);
+  // The name only when no other channel in this Chrome profile has it: two channels both called "Yuhgo" (2026-12-19)
+  // would otherwise be picked by whichever comes first in the list. The handle is unique.
+  const lc = (x?: string): string => (x ?? '').trim().toLowerCase();
+  const nameShared = !!y.channelName && ytPeers(a).some((p) => lc(p.youtube?.channelName) === lc(y.channelName));
+  const names = [y.channelHandle ? `@${esc(y.channelHandle)}(\\s|$)` : '', y.channelName && !nameShared ? `^${esc(y.channelName)}\\s` : ''].filter(Boolean);
   if (!names.length) return false;
   await tab.s.load('https://www.youtube.com/channel_switcher');
   for (const until = Date.now() + 15_000; Date.now() < until; await sleep(700)) {
@@ -3817,6 +3831,190 @@ export async function asHub<T>(what: string, fn: () => Promise<T>): Promise<T> {
   }
 }
 
+// ── Watch-only sessions the hub runs itself (token plan B3, stage 1, user 2026-12-18) ───────
+// A watch-only session (the account is watch-only on the platform, the platform is read-only after a human check or
+// on a rest, or a browse-only run with nothing to post) needs no AI: it is opening the feed, watching and scrolling.
+// A helper agent cost about $0.47 for one. The hub does it itself, through the same calls the AI makes: the same open,
+// the same waits with the mouse shifting now and then, the same wheel or ArrowDown, and the same session recording.
+// It never clicks anything, so nothing is liked, followed, saved or commented. It stops at the first thing it does not
+// expect (a check, a sign-in page, a dialog, another page) and says so. The AI calls it (hub_watch) and waits for it,
+// so no helper works in the same Chrome profile meanwhile.
+
+/** A single post of the platform (a link to one, or the page of one). */
+function isPostUrl(site: Site, url: string): boolean {
+  if (site === 'instagram') return POST_URL.test(url);
+  if (site === 'x') return X_POST_URL.test(url);
+  if (site === 'tiktok') return TT_VIDEO_URL.test(url);
+  if (site === 'facebook') return FB_POST_URL.test(url);
+  if (site === 'threads') return TH_POST_URL.test(url);
+  if (site === 'pinterest') return PIN_URL.test(url);
+  return false;
+}
+
+/** Why this platform is watch-only for this account now (null = it is not, or the hub does not watch that platform). */
+export function hubWatchWhy(a: IgAccount, site: Site): WatchWhy | null {
+  if (!HUB_WATCH_SITES.includes(site) || a.status === 'paused' || !siteOn(a, site)) return null;
+  if (watchOnlyOn(a, site)) return 'watch-only';
+  if (humanCheckUntil(a, site)) return 'read-only';
+  if (browseOn(a, site)) return 'browse-only';
+  return null;
+}
+
+/** The watch going on now: one at a time. */
+let watching: { handle: string; site: Site } | null = null;
+export const hubWatchGoing = (): boolean => !!watching;
+
+/** One look at the tab: the page as listed, and whether the platform's sign-in cookie is there. A string = the tab could not be read. */
+async function watchLook(a: IgAccount, site: Site): Promise<{ snap: Snap; signedIn: boolean } | string> {
+  const box: { v?: { snap: Snap; signedIn: boolean } } = {};
+  const r = await withTab(a.handle, site, async (tab, x) => {
+    const snap = await inPage<Snap>(tab, 'window.__mk.snap(false)');
+    await noteHumanCheck(tab, x, snap.url, snap.captcha);
+    box.v = { snap, signedIn: (await tab.s.cookies()).loggedIn };
+    return { ok: true, text: '' };
+  });
+  return box.v ?? (r.text || 'the tab could not be read');
+}
+
+export interface HubWatchResult {
+  ok: boolean;
+  text: string;
+  /** Minutes the session counted, and the screens (posts or videos) watched. */
+  minutes: number;
+  screens: number;
+  /** Only the user can deal with what stopped it. */
+  needsYou?: boolean;
+}
+
+/**
+ * A watch-only session on one platform of one account, done by the hub: the feed opened the way browser_open opens
+ * it, each post or video watched for a person's time (a video for about its length), scrolled on (TikTok: ArrowDown,
+ * as the AI does), a longer pause now and then, for about `minutes` (default: the plan's). Recorded as the AI's
+ * session is (the browser records the time as it goes; the posts watched go in like log_session's items), and the tab
+ * is closed after, as a helper's browser_close does.
+ */
+export async function hubWatch(handle: string | undefined, site: Site, minutes?: number): Promise<HubWatchResult> {
+  const none = (text: string, ok = false): HubWatchResult => ({ ok, text, minutes: 0, screens: 0 });
+  let a: IgAccount;
+  try {
+    a = account(handle);
+  } catch (e) {
+    return none((e as Error).message);
+  }
+  const L = SITES[site].label;
+  const why = hubWatchWhy(a, site);
+  if (!why) return none(`${L} is not watch-only for ${a.handle} right now (or the hub does not watch ${L}): do it the usual way.`);
+  if (watching) return none(`The hub is already watching ${SITES[watching.site].label} for ${watching.handle}. Call hub_watch again once that answer is in.`);
+  if (hubJob) return none(`The hub is busy in the tabs (${hubJob}). Call hub_watch again in a few minutes.`);
+  const plan = planFor(a, store.get().sessions, undefined, site);
+  const mins = minutes ? Math.max(2, Math.min(20, Math.round(minutes), Math.floor(plan.left.minutes))) : watchMinutes(why, plan.left.minutes, 8);
+  if (plan.left.minutes < 2 || !mins) return none(`Nothing to watch on ${L} for ${a.handle}: today's time there is used up (${Math.round(plan.done.minutes)}/${plan.budgetMinutes} min).`, true);
+  watching = { handle: a.handle, site };
+  // The other hub jobs (the pass over Krypt's accounts, a Short going up) keep out while this tab is in use.
+  lastAgentAt = Date.now();
+  for (let i = 0; i < 30 && sweeping; i++) await sleep(2000);
+  const inRun = !!runClock.now();
+  const started = Date.now();
+  const end = started + mins * 60_000;
+  const checkAt = store.findAccount(a.id).humanCheck?.[site] ?? '';
+  const want = site === 'instagram' ? a.handle : netOf(a, site as Network)?.handle;
+  const items = new Set<string>();
+  const st: { stop: WatchStop | null; error: string; screens: number } = { stop: null, error: '', screens: 0 };
+  deps.log('info', `[browser] the hub is watching ${L} for ${a.handle} itself (${why}, about ${mins} min, no AI)`);
+  const wait = async (ms: number): Promise<boolean> => {
+    for (let left = ms; left > 0; left -= 40_000) {
+      const w = await toolWait(a.handle, Math.max(1, Math.round(Math.min(left, 40_000) / 1000)), site);
+      if (!w.ok) {
+        st.error = w.text;
+        return false;
+      }
+    }
+    return true;
+  };
+  try {
+    await asHub(`watching ${L}`, async () => {
+      // The way browser_open opens it: the account switch first, then the platform's own feed.
+      closePreviousAccount(a);
+      const opened = await withTab(a.handle, site, async (tab, x) => ({ ok: true, text: (await read(tab, x)).text }), true);
+      if (!opened.ok) {
+        st.error = opened.text;
+        return;
+      }
+      await sleep(rand(1500, 3500));
+      let startPath = '';
+      let breakAt = Math.round(rand(4, 8));
+      while (Date.now() < end) {
+        lastAgentAt = Date.now();
+        const run = runClock.now();
+        if (inRun && (!run || run.budgetMin - runClock.usedMin(run) <= 0)) {
+          st.stop = { why: "the run's time is up", needsYou: false };
+          break;
+        }
+        const seen = await watchLook(a, site);
+        if (typeof seen === 'string') {
+          st.error = seen;
+          break;
+        }
+        const url = seen.snap.url;
+        startPath ||= watchPathOf(url);
+        st.stop = watchStop(L, {
+          url,
+          ownSite: SITES[site].host.test(hostOf(url)),
+          gated: SITES[site].gated(url),
+          check: !!seen.snap.captcha || HUMAN_CHECK_PATH.test(pathOf(url)),
+          newCheck: (store.findAccount(a.id).humanCheck?.[site] ?? '') !== checkAt,
+          modal: seen.snap.modal,
+          signedIn: seen.signedIn,
+          me: seen.snap.me,
+          want,
+          startPath,
+          postPage: isPostUrl(site, url),
+        });
+        if (st.stop) break;
+        // Watch what is on screen for a person's time, never past the session's end by much.
+        const ms = Math.min(dwellMs(site, videoOn(seen.snap.lines)), Math.max(1000, end - Date.now()));
+        if (!(await wait(ms))) break;
+        if (ms >= 3000) for (const u of postLinks(seen.snap.lines, url, (x) => isPostUrl(site, x))) items.add(u);
+        st.screens++;
+        if (Date.now() >= end) break;
+        // Now and then a longer pause (a message, a sip), the way a streak of actions gets a break.
+        if (st.screens >= breakAt) {
+          breakAt = st.screens + Math.round(rand(4, 9));
+          if (Math.random() < 0.4 && !(await wait(Math.min(rand(20_000, 45_000), Math.max(1000, end - Date.now()))))) break;
+        }
+        // Now and then back up a little to look at something again.
+        if (st.screens > 2 && Math.random() < 0.08) {
+          const up = await toolScroll(a.handle, 'up', 'small', site);
+          if (!up.ok) {
+            st.error = up.text;
+            break;
+          }
+          if (!(await wait(rand(2000, 5000)))) break;
+        }
+        const next = site === 'tiktok' ? await toolPress(a.handle, 'ArrowDown', HUB, site) : await toolScroll(a.handle, 'down', site === 'pinterest' || Math.random() < 0.3 ? 'small' : 'page', site);
+        if (!next.ok) {
+          st.error = next.text;
+          break;
+        }
+      }
+    });
+  } catch (e) {
+    st.error = (e as Error).message;
+  } finally {
+    watching = null;
+  }
+  const stopped = st.stop?.why ?? (st.error ? st.error.replace(/\s+/g, ' ').slice(0, 200) : '');
+  const needsYou = !!st.stop?.needsYou || (!!st.error && (SIGNED_OUT.test(st.error) || /not signed in|sign in/i.test(st.error)));
+  const rec = store.closeLive(a.handle, { notes: `Watched by Krypt Marketo itself, no AI (${why}): ${st.screens} posts or videos${stopped ? `; stopped: ${stopped}` : ''}`, items: [...items].map((url) => ({ url, actions: ['watch' as const] })) }, site);
+  toolClose(a.handle, site);
+  const got = rec ? rec.session.minutes : 0;
+  deps.log(stopped ? 'warn' : 'info', `[browser] the hub watched ${L} for ${a.handle} itself: ${got} min, ${st.screens} posts or videos${rec ? `, session ${rec.session.id}` : ', no session recorded'}${stopped ? `; stopped: ${stopped}` : ''}`);
+  const did = `${got} min, ${st.screens} posts or videos watched, nothing liked, followed, saved or commented${rec ? ` (session ${rec.session.id} logged)` : ''}`;
+  if (needsYou) return { ok: false, needsYou, minutes: got, screens: st.screens, text: `NEEDS YOU: ${stopped} (${a.handle}). The hub stopped watching ${L} there (${did}) and closed the tab. Leave ${L} for this run and put this NEEDS YOU line in the report.` };
+  if (stopped && !st.screens) return { ok: false, minutes: got, screens: 0, text: `The hub could not watch ${L} for ${a.handle}: ${stopped}. Leave ${L} for this run and say so in the report in one line.` };
+  return { ok: true, minutes: got, screens: st.screens, text: `The hub watched ${L} for ${a.handle} itself (${why}): ${did}; tab closed.${stopped ? ` It stopped early: ${stopped}.` : ''} ${L} is done for this run: report it in one line.` };
+}
+
 /** Why this account cannot publish a Short right now (paused, today's limit, the spacing between posts); null = it can. */
 export function ytPostHold(a: IgAccount): string | null {
   try {
@@ -4052,6 +4250,13 @@ export function toolClick(handle: string | undefined, ref: number, client: strin
         if (again.kind !== 'post') return { ok: false, text: `${aiNote}Not pressed yet: the page changed. browser_snapshot and press it again.` };
         t = now;
         v = again;
+      }
+      // TikTok Studio's upload: the AI-generated content label checked again right before Post (never holds it back).
+      if (tab.site === 'tiktok' && v.kind === 'post' && TT_STUDIO_PATH.test(pathOf(await tab.s.url()))) {
+        const lab = await ttAiLabel(tab);
+        if (!/: on \(|turned on/.test(lab)) aiNote += `${lab} `;
+        const now = await inPage<Target>(tab, `window.__mk.target(${ref})`).catch(() => null);
+        if (now && !now.gone && !now.covered && judge(now).kind === 'post') t = now;
       }
       if (tab.site === 'instagram' && v.kind === 'post' && IG_CREATE.test(t.dialog)) {
         const ai = await igAiLabel(tab);
@@ -4644,14 +4849,22 @@ export async function rdRead(handle: string | undefined, sub: string, o: { sort:
 const POST_URL = /instagram\.com\/(?:[^/]+\/)?(?:p|reel|reels)\/[A-Za-z0-9_-]+/;
 
 /** Stay on the page (watching a reel is waiting). Long waits are how a human-paced session looks. */
-export function toolWait(handle: string | undefined, seconds: number, site: BrowserSite = 'instagram', whole = false): Promise<Outcome> {
+export function toolWait(handle: string | undefined, seconds: number, site: BrowserSite = 'instagram', afterAction = false): Promise<Outcome> {
   return withTab(handle, site, async (tab, a) => {
-    // After an action whose listing the AI never got (then_wait): the whole page, not changes against that listing.
-    if (whole) {
-      wholeNext.add(tab);
-      // The limits line and run clock of the dropped listing were never seen: they show again.
-      tab.quotaKey = undefined;
-      tab.clockAt = undefined;
+    // After an action whose listing the AI never got (then_wait): changes against the page it saw before that action
+    // (token plan C6, 2026-12-18: 253 of 863 waits could have been short). Another page, or most of it changed: the
+    // whole page, as shorten() decides. The limits line and run clock show again only if they moved since then.
+    if (afterAction) {
+      const pre = beforeCall.get(tab);
+      if (pre?.shown) {
+        shown.set(tab, pre.shown);
+        tab.quotaKey = pre.quotaKey;
+        tab.clockAt = pre.clockAt;
+      } else {
+        wholeNext.add(tab);
+        tab.quotaKey = undefined;
+        tab.clockAt = undefined;
+      }
     }
     const s = Math.max(1, Math.min(40, seconds));
     // While reading or watching, a hand now and then shifts the mouse a little (Instagram, Threads).
@@ -4965,6 +5178,48 @@ async function waitSpot(tab: Tab, src: string, modal: boolean, ms: number): Prom
   }
 }
 
+// ── TikTok: the AI label ────────────────────────────────────────────────────
+// User, 2026-12-16: TikTok Studio's AI-generated content switch sits under "Show more" in the upload form, and the AI
+// had no way to open that or press the switch, so runs gave the post up there. The hub does it itself, like the cover:
+// on every upload, at attach and again when Post is pressed. It never holds the post back: if TikTok shows no such
+// switch, the post goes out and the AI is told to report it.
+interface AiSwitch { found: boolean; on: boolean; name: string; x: number; y: number; top: boolean }
+const aiSwitchOf = (tab: Tab): Promise<AiSwitch | null> => inPage<AiSwitch>(tab, 'window.__mk.aiSwitch ? window.__mk.aiSwitch() : null').catch(() => null);
+
+async function ttAiLabel(tab: Tab): Promise<string> {
+  const missed = (why: string): string => `AI LABEL: not set (${why}). The post may go out without TikTok's AI-generated label: say so in the session report as NEEDS YOU (the user can turn it on in the video's settings). Don't try it by hand.`;
+  try {
+    let sw = await aiSwitchOf(tab);
+    // Under "Show more" (the form's extra settings): open it once.
+    if (!sw?.found) {
+      const more = await spotOf(tab, '^(show more|more options|advanced settings)$', false);
+      if (more) {
+        await mouseClick(tab, more.x, more.y);
+        await sleep(rand(900, 1500));
+        sw = await aiSwitchOf(tab);
+      }
+    }
+    if (!sw) return missed('the page could not be read');
+    if (!sw.found) return missed('no AI-generated content switch on the page');
+    if (sw.on) return 'AI LABEL: on (TikTok\'s AI-generated content). Nothing to do for it.';
+    if (!sw.top) return missed('something covers the switch');
+    await mouseClick(tab, sw.x, sw.y);
+    await sleep(rand(900, 1500));
+    // TikTok may ask once before it turns the label on.
+    const ok = await spotOf(tab, '^(turn on|confirm|ok|got it|continue|agree)$', true);
+    if (ok) {
+      await mouseClick(tab, ok.x, ok.y);
+      await sleep(rand(700, 1200));
+    }
+    const after = await aiSwitchOf(tab);
+    if (!after?.on) return missed('the switch did not stay on');
+    deps.log('info', `[browser] TikTok AI-generated content label turned on by the hub (${sw.name.slice(0, 50)})`);
+    return 'AI LABEL: the hub turned on TikTok\'s AI-generated content label (under Show more). Nothing to do for it.';
+  } catch (e) {
+    return missed((e as Error).message.slice(0, 100));
+  }
+}
+
 /**
  * TikTok's custom cover, set by the hub on TikTok Studio's upload page: "Edit cover" (text the AI cannot click: it is
  * no button to a screen reader, so no TikTok cover was ever set by an AI, 2026-12-11 logs), its "Upload" tab, the
@@ -5059,15 +5314,38 @@ export async function toolAttach(handle: string | undefined, file: string, label
       // X's own compose dialog (not a reply box on a post page).
       if (!/^\/compose\/post/.test(pathOf(await tab.s.url()))) await tab.s.load(X_COMPOSE);
       // The compose dialog's own input: the home timeline under it has an inline composer with another one.
+      // Every X attach failed from 2026-11-11 with "compose dialog did not open" while the dialog and its input were
+      // on the page (checked in the same Chrome profile, 2026-12-19): the lookup's own error was swallowed. It is kept
+      // now, and when no input can be read the dialog's "Add photos or video" button is pressed and the file handed to
+      // the chooser it opens (the way Meta Business Suite uploads go).
+      let lookErr = '';
+      const look = (sel: string): Promise<number[]> =>
+        filePickers(tab, sel).catch((e: unknown) => {
+          lookErr = (e as Error).message;
+          return [];
+        });
       for (let i = 0; i < 8 && !found.length; i++) {
-        found = await filePickers(tab, '[role=dialog] input[data-testid=fileInput]').catch(() => []);
-        if (!found.length && i >= 3) found = await filePickers(tab, 'input[data-testid=fileInput]').catch(() => []);
+        found = await look('[role=dialog] input[data-testid=fileInput]');
+        if (!found.length && i >= 3) found = await look('input[data-testid=fileInput]');
         if (!found.length) await sleep(1000);
       }
       await read(tab, a);
       block = await inputBlock(tab, a, await pageLang(tab));
       if (block) return { ok: false, text: block };
-      if (!found.length) return { ok: false, text: `X's compose dialog did not open. Take a browser_snapshot (site "x"), open the composer (the "Post" button in the side bar), then call this again.` };
+      if (!found.length) {
+        if (lookErr) deps.log('warn', `[browser] ${a.handle} X attach: the compose dialog's file input could not be read (${lookErr}); trying its Add photos or video button`);
+        const ref = await inPage<number>(tab, `window.__mk.byName(${JSON.stringify('^add photos or video$')}, 'press')`).catch(() => 0);
+        const t = ref ? await inPage<Target>(tab, `window.__mk.target(${ref})`).catch(() => null) : null;
+        if (t && !t.gone && !t.covered) {
+          try {
+            chosen = await tab.s.chooseFiles(() => mouseClick(tab, t.x, t.y), [file]);
+          } catch (e) {
+            if (tab.s.kind === 'chrome' && /not allowed/i.test((e as Error).message)) return { ok: false, text: FILE_ACCESS };
+            lookErr ||= (e as Error).message;
+          }
+        }
+        if (!chosen) return { ok: false, text: `X's compose dialog did not take the video${lookErr ? ` (Chrome said: ${lookErr})` : ''}. Take a browser_snapshot (site "x"), open the composer (the "Post" button in the side bar), then call this again.` };
+      }
     } else if (tab.site === 'tiktok') {
       // TikTok Studio's uploader.
       if (!TT_STUDIO_PATH.test(pathOf(await tab.s.url()))) await ttOpenUpload(tab, a);
@@ -5161,9 +5439,10 @@ export async function toolAttach(handle: string | undefined, file: string, label
     if (tab.site === 'tiktok') {
       // The reel's own cover: the hub sets it (the AI cannot press TikTok's "Edit cover").
       const coverDone = cover ? `${await ttCover(tab, cover)}\n` : '';
+      const labelDone = `${await ttAiLabel(tab)}\n`;
       return {
         ok: true,
-        text: `${coverDone}Attached ${label}. TikTok is uploading it. Write the caption in the description box (TikTok pre-fills the file name: clear it first) with a few niche hashtags${boostTag() && tagAsk('tiktok') ? ` and ${tagAsk('tiktok')} as the last one` : ''}, typed in one browser_type like the rest of the caption: the hub picks each hashtag from TikTok's list so it becomes a real one. Leave "Who can watch" as it is unless the user said otherwise, then press Post (it waits for the user only if they switched approvals on). Afterwards open the profile, copy the video's link and mark_posted with platform "tiktok".\n${(await read(tab, a)).text}`,
+        text: `${coverDone}${labelDone}Attached ${label}. TikTok is uploading it. Write the caption in the description box (TikTok pre-fills the file name: clear it first) with a few niche hashtags${boostTag() && tagAsk('tiktok') ? ` and ${tagAsk('tiktok')} as the last one` : ''}, typed in one browser_type like the rest of the caption: the hub picks each hashtag from TikTok's list so it becomes a real one. Leave "Who can watch" as it is unless the user said otherwise, then press Post (it waits for the user only if they switched approvals on). Afterwards open the profile, copy the video's link and mark_posted with platform "tiktok".\n${(await read(tab, a)).text}`,
       };
     }
     if (tab.site === 'facebook')
@@ -5189,7 +5468,7 @@ export async function toolAttach(handle: string | undefined, file: string, label
     if (yt)
       return {
         ok: true,
-        text: `Attached ${label}. YouTube is uploading it. Fill in the details: Title (under 100 characters; YouTube pre-fills the file name, so clear it), Description${boostTag() && tagAsk('youtube') ? ` (a Short's description ends with ${tagAsk('youtube')})` : ''}, and the audience ("No, it's not made for kids" is required). A vertical video of 3 minutes or less is posted as a Short by itself. Then Next through Video elements and Checks, pick the Visibility, and press Publish (or Save; it waits for the user only if they switched approvals on). Afterwards read the Short's link from the dialog and mark_posted with platform "youtube".\n${(await read(tab, a)).text}`,
+        text: `Attached ${label}. YouTube is uploading it. (A Short goes up with post_short, which does every step below in one call: use it next time.) Fill in the details: Title (under 100 characters; YouTube pre-fills the file name, so clear it), Description${boostTag() && tagAsk('youtube') ? ` (a Short's description ends with ${tagAsk('youtube')})` : ''}, and the audience ("No, it's not made for kids" is required). A vertical video of 3 minutes or less is posted as a Short by itself. Then Next through Video elements and Checks, pick the Visibility, and press Publish (or Save; it waits for the user only if they switched approvals on). Afterwards read the Short's link from the dialog and mark_posted with platform "youtube".\n${(await read(tab, a)).text}`,
       };
     const crop = await igOriginalCrop(tab);
     const cropNote =

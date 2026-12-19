@@ -6,6 +6,7 @@ import { makeRenderer } from '../char3d';
 import { captions } from './duo';
 import { applyView, fxMoves, fxPost, fxView } from './fx';
 import { FONT, H, W, clamp01, easeBack, easeInOut, easeOut, fit, font, lerp, markLightFrame, prog, registerPreset, rrect, withAlpha, type Ctx, type Env } from '../engine';
+import { gpuUsed, onGpuIdle } from '../kit/gpuIdle';
 
 // Backyard cutaways: a block of ground cut open like a cake, the house on top. Each line builds one thing, dug out on
 // the cut face (drawn as a cross-section on a canvas that is the block's front face) or standing on the lawn (3D),
@@ -718,6 +719,7 @@ function draw(ctx: Ctx, env: Env): void {
   // The 3D picture.
   const fast = perfNow().fast3d;
   const key = `${fast}`;
+  gpuUsed();
   if (stage && stage.key !== key) {
     stage.renderer.dispose();
     stage.renderer.forceContextLoss();
@@ -847,3 +849,11 @@ function draw(ctx: Ctx, env: Env): void {
 }
 
 registerPreset('cutaway', draw);
+
+// Three minutes without a render: give this module's graphics memory back (src/render/kit/gpuIdle.ts).
+onGpuIdle('cutaway', () => {
+  if (!stage) return;
+  stage.renderer.dispose();
+  stage.renderer.forceContextLoss();
+  stage = null;
+});

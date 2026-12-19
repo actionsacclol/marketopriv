@@ -85,7 +85,12 @@ export function keepAwake(running: boolean): void {
 
 // ── Low-priority rendering ──────────────────────────────────────────────────
 /** While a render runs: the hub's renderer and GPU processes at below-normal priority (Chrome is never touched). */
+let renderingNow = false;
+/** A render is running in the hub window. */
+export const isRendering = (): boolean => renderingNow;
+
 export function rendering(on: boolean, win: BrowserWindow | null): void {
+  renderingNow = on;
   if (!values().lowPriorityRender && on) return;
   const prio = on ? os.constants.priority.PRIORITY_BELOW_NORMAL : os.constants.priority.PRIORITY_NORMAL;
   const pids = new Set<number>();

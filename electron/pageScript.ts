@@ -1121,6 +1121,29 @@ const RAW = String.raw`
     return { found: false, on: false, advanced: !/advanced settings/i.test(all) ? 'none' : open ? 'open' : 'closed', name: '' };
   }
 
+  /**
+   * TikTok Studio's AI-generated content switch (2026-12-16: the AI could not reach it, it sits under "Show more" in
+   * the upload form, which is no dialog). Anywhere on the page: found, on, its name, and where to click it.
+   */
+  function aiSwitch() {
+    const boxes = deepAll('input[type=checkbox],[role=switch],[role=checkbox]').filter((el) => { const r = (el.parentElement || el).getBoundingClientRect(); return r.width > 0 && r.height > 0 && !hidden(el.parentElement || el); });
+    for (const el of boxes) {
+      let n = nameOf(el);
+      let p = el.parentElement;
+      for (let i = 0; i < 6 && p && !AI_LABEL.test(n); i++, p = p.parentElement) { const w = clean(p.innerText || ''); if (w && w.length <= 300) n = n + ' ' + w; else if (w) break; }
+      n = clean(n);
+      if (!AI_LABEL.test(n)) continue;
+      // A hidden checkbox under a drawn switch: click what is drawn.
+      const own = el.getBoundingClientRect();
+      const vis = own.width >= 6 && own.height >= 6 ? el : el.parentElement || el;
+      vis.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const r = vis.getBoundingClientRect();
+      const on = !!el.checked || el.getAttribute('aria-checked') === 'true' || /\b(checked|on)\b/i.test(String((vis.className && vis.className.baseVal !== undefined ? vis.className.baseVal : vis.className) || ''));
+      return { found: true, on, name: n.slice(0, 80), x: r.left + r.width / 2, y: r.top + r.height / 2, top: onTop(vis, r) };
+    }
+    return { found: false, on: false, name: '', x: 0, y: 0, top: false };
+  }
+
   /** The caption / description box of an upload, by its name (else by the text it holds): where to click it, and what it holds. */
   function captionBox(src, value) {
     const re = new RegExp(src, 'i');
@@ -1247,7 +1270,7 @@ const RAW = String.raw`
     return true;
   }
 
-  window.__mk = { v: '__MK_VERSION__', captionBox, captionEnd, aiLabel, snap, target, nameNow, focus, captcha, selectAll, markFile, byName, byHref, byGuild, dcCaptcha, dcLimit, dcFeed, dialogState, textSpot, tagPick, tagText, tagRefocus };
+  window.__mk = { v: '__MK_VERSION__', captionBox, captionEnd, aiLabel, aiSwitch, snap, target, nameNow, focus, captcha, selectAll, markFile, byName, byHref, byGuild, dcCaptcha, dcLimit, dcFeed, dialogState, textSpot, tagPick, tagText, tagRefocus };
 })();
 `;
 

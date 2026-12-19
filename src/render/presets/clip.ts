@@ -1,5 +1,6 @@
 import { num, str } from '@shared/presets';
-import { FONT, H, SAFE, W, easeBack, easeOut, fit, font, gradient, hexA, lerp, prog, registerPreset, rrect, scaled, withAlpha, type Ctx, type Env } from '../engine';
+import { FONT, H, SAFE, W, easeBack, easeOut, fit, font, gradient, hexA, lerp, prog, registerPreloader, registerPreset, rrect, scaled, withAlpha, type Ctx, type Env } from '../engine';
+import { focusAt, focusTrack, loadFocus } from '../kit/focus';
 
 // Clip + hook: a screen recording (blurred-fill or cover), a boxed hook up
 // top from frame 0, and captions popping in underneath.
@@ -71,6 +72,32 @@ export function areaAt(text: string, t: number): Area | null {
 }
 
 type Drawable = CanvasImageSource;
+
+/** game "auto": the area follows the action in the recording (src/render/kit/focus.ts), not set by hand. */
+const isAutoArea = (f: Env['fields']): boolean => str(f, 'game').trim().toLowerCase() === 'auto';
+
+registerPreloader(async (fields) => {
+  if (!isAutoArea(fields)) return;
+  const path = str(fields, 'video');
+  // Only the part the reel shows is read: start to start + seconds.
+  const start = Math.max(0, num(fields, 'start', 0));
+  if (path) await loadFocus(path, [[start, start + num(fields, 'seconds', 12) + 0.5]]);
+});
+
+/** The phone-shaped part of the recording that holds the action at source second st (full height, panning). */
+function autoArea(path: string, vs: { w: number; h: number }, st: number): Area {
+  const fo = focusAt(focusTrack(path, st), st);
+  // A little closer when the action is small (a button, one line).
+  const k = Math.min(1.5, Math.max(1, fo.z / 1.5));
+  const wf = Math.min(1, ((W / H) * vs.h) / vs.w) / k;
+  const hf = Math.min(1, ((H / W) * vs.w) / vs.h) / k;
+  // Centred on the action, or the middle of the frame when nothing is read or nothing moves. Only measured action
+  // wider than the crop (a long line of text) is read from its start: the crop eases over to its left edge.
+  const centred = fo.x - wf / 2;
+  const lead = Math.min(1, Math.max(0, (fo.x1 - fo.x0 - wf) / (wf * 0.25)));
+  const left = centred + (fo.x0 - wf * 0.04 - centred) * lead;
+  return { x: Math.min(1 - wf, Math.max(0, left)), y: Math.min(1 - hf, Math.max(0, fo.y - hf / 2)), w: wf, h: hf };
+}
 
 /** The part of the video coverArea draws: the `area` cropped from its middle to the box's shape, `zoom` pushing in. */
 function coverSource(vs: { w: number; h: number }, area: { x: number; y: number; w: number; h: number }, box: { w: number; h: number }, zoom = 1): { sx: number; sy: number; sw: number; sh: number } {
@@ -227,12 +254,14 @@ function draw(ctx: Ctx, env: Env): void {
       videoBottom = H;
     } else if (framing === 'cover' || framing === 'full') {
       // With an area marked (the panel that matters in a wide app window), that part fills the screen.
-      const area = areaAt(str(f, 'game'), vt);
+      const area = isAutoArea(f) ? autoArea(str(f, 'video'), vs, num(f, 'start', 0) + vt) : areaAt(str(f, 'game'), vt);
       if (area) {
         const box = { x: 0, y: 0, w: W, h: H };
         const src = coverSource(vs, area, box, zoom);
-        const px = ((punch.x * vs.w - src.sx) / src.sw) * W;
-        const py = ((punch.y * vs.h - src.sy) / src.sh) * H;
+        // A punch point outside the area on screen (it moves with game auto) zooms on the nearest edge instead, so
+        // the video never slides off and leaves a black band.
+        const px = Math.min(W, Math.max(0, ((punch.x * vs.w - src.sx) / src.sw) * W));
+        const py = Math.min(H, Math.max(0, ((punch.y * vs.h - src.sy) / src.sh) * H));
         zoomedAt(ctx, punch.z, px, py, () => coverArea(ctx, v, vs, area, box, zoom));
       } else {
         const s = cover * zoom;

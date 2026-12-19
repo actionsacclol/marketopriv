@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { airFor, makeAir, type Air, type AirKind } from './kit';
 import { perfNow } from '../lib/perf';
 import { makeRenderer } from './char3d';
+import { gpuUsed, onGpuIdle } from './kit/gpuIdle';
 
 // The stickman's 2.5D world: the flat cartoon figures act inside real 3D places
 // (a bedroom, a street, a forest...) built from simple shapes, toon-lit, every
@@ -769,6 +770,7 @@ const LOOKS: Record<Stick3dLook, { sky: string; ground: string; hemi: number; su
 export function renderStick3d(f: Stick3dFrame): Stick3dOut {
   const fast = perfNow().fast3d;
   const key = `${fast}`;
+  gpuUsed();
   if (stage && stage.key !== key) {
     stage.renderer.dispose();
     stage.renderer.forceContextLoss();
@@ -839,3 +841,11 @@ export function renderStick3d(f: Stick3dFrame): Stick3dOut {
 
 const W_STAGE = 1080;
 const H_STAGE = 1920;
+
+// Three minutes without a render: give this module's graphics memory back (src/render/kit/gpuIdle.ts).
+onGpuIdle('stick3d', () => {
+  if (!stage) return;
+  stage.renderer.dispose();
+  stage.renderer.forceContextLoss();
+  stage = null;
+});

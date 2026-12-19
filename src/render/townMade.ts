@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import { makeWater } from './kit/water';
+import { ERA_SPEC } from '@shared/eras';
+import { histHome } from './kit/histHomes';
+import { histObject } from './kit/histObjects';
+import { landmarkFoot } from './kit/footprint';
 import { prop, type PropKind } from './kit/props';
 import type { TownMood } from '@shared/town';
 import type { MadeGround, MadePlace, MadeSlot, MadeWorld } from '@shared/townWorld';
@@ -303,13 +307,28 @@ function ground(b: Batch, flat: Batch, k: WorldKit, extra: THREE.Object3D[], w: 
         const tex: Tex = w.below === 'desert' || w.below === 'deep' ? 'sand' : w.below === 'snow' ? 'concrete' : 'rock';
         flat.tbox(760, 0.04, 760, k.tmat(tex, w.below === 'space' ? w.grass : w.below === 'snow' ? '#F4F7FA' : '#E2CC98'), k.per[tex], X, -0.02, -60);
       } else flat.tbox(760, 0.04, 760, grass, k.per.grass, X, -0.02, -60);
-      flat.tbox(26, 0.05, 20, k.tmat('cobble', '#B9B2A4'), k.per.cobble, X, 0.02, -4);
+      flat.tbox(26, 0.05, 20, k.tmat('cobble', '#B9B2A4'), k.per.cobble, X, 0.035, -4);
       return SQUARE_ROOM;
   }
 }
 
 // ── Parts ───────────────────────────────────────────────────────────────────
-function dress(b: Batch, k: WorldKit, w: MadeWorld, p: MadePlace, X: number, room: Room, seed: number): void {
+/** An era's home standing at (x, z), its front toward the people, made to fit a slot of the given width. */
+function eraHome(extra: THREE.Object3D[], w: MadeWorld, n: number, x: number, z: number, width: number, seed: number): void {
+  if (!w.era) return;
+  const homes = ERA_SPEC[w.era].homes;
+  const kind = homes[n % homes.length];
+  const g = histHome(kind, seed + n);
+  const f = landmarkFoot(kind);
+  const k = Math.min(1, Math.max(0.55, width / Math.max(1, f.hw * 2)));
+  g.scale.setScalar(k);
+  // Its front edge at z, turned a little toward the middle.
+  g.position.set(x - f.cx * k, 0, z - (f.cz + f.hd) * k);
+  g.rotation.y = Math.max(-0.35, Math.min(0.35, -x / 60));
+  extra.push(g);
+}
+
+function dress(b: Batch, k: WorldKit, w: MadeWorld, p: MadePlace, X: number, room: Room, seed: number, extra: THREE.Object3D[]): void {
   const look = WALLS[w.walls];
   let slot = 0;
   const nextBack = (): [number, number, number] | null => room.back[slot++] ?? null;
@@ -322,7 +341,8 @@ function dress(b: Batch, k: WorldKit, w: MadeWorld, p: MadePlace, X: number, roo
       const [dx, front, width] = at;
       const [color, roof] = look.colors[(seed + slot) % look.colors.length];
       const wall = look.tex[(seed + slot) % look.tex.length];
-      if (kind === 'houses') k.house(b, X + dx, front, { w: width, d: Math.min(6.4, width), floors: 1 + ((seed + slot) % 2), wall, color, roof, door: DOORS[(seed + slot) % DOORS.length], shutters: '#F4F1EA', chimney: hash(seed + slot) > 0.6 });
+      if ((kind === 'houses' || kind === 'huts') && w.era) eraHome(extra, w, slot, X + dx, front, width + 2, seed);
+      else if (kind === 'houses') k.house(b, X + dx, front, { w: width, d: Math.min(6.4, width), floors: 1 + ((seed + slot) % 2), wall, color, roof, door: DOORS[(seed + slot) % DOORS.length], shutters: '#F4F1EA', chimney: hash(seed + slot) > 0.6 });
       else if (kind === 'huts') k.house(b, X + dx, front, { w: Math.min(4.6, width), d: 4, floors: 1, wall: 'planks', color: '#B58A5A', roof: '#6B4A2E', door: '#4A3020' });
       else if (kind === 'towers') tower(b, k, X + dx, front - 4, Math.min(8, width), 7, 24 + hash(seed + slot) * 20, wall, color, seed + slot);
       else {
@@ -336,6 +356,45 @@ function dress(b: Batch, k: WorldKit, w: MadeWorld, p: MadePlace, X: number, roo
         for (let g = 0; g < 7; g++) b.add(new THREE.SphereGeometry(0.16, 8, 6), k.mat(TONES[(g + slot) % TONES.length], 0.6), sx - 1.3 + g * 0.42, 1.12, sz + 0.2);
       }
     }
+  }
+  // Never a bare lawn (2026-12-14, the user on a made shrine ground: "two tiny houses and grass"): on open ground the
+  // back slots nobody built on get a clump of trees, and a second row stands further off (a village if the place has
+  // houses or huts, else a tree line), so the frame behind the people is full the way a real place is.
+  const open = p.ground === 'square' && (w.below === 'lawn' || w.below === 'desert' || w.below === 'snow' || !w.below);
+  if (open) {
+    const used = slot;
+    for (let i = used; i < room.back.length; i++) {
+      const [dx, front, width] = room.back[i];
+      for (let j = 0; j < 3; j++) k.tree(b, X + dx + (j - 1) * width * 0.32, front - 1 - hash(seed + i * 5 + j) * 3, 1.1 + hash(seed + i + j) * 0.4, seed + i * 3 + j);
+    }
+    const village = (p.dress.houses ?? 0) + (p.dress.huts ?? 0) > 0 || !!w.era;
+    for (let i = 0; i < 9; i++) {
+      const fx = -40 + i * 10 + (hash(seed + i * 11) - 0.5) * 4;
+      const fz = -27 - hash(seed + i * 13) * 8;
+      if (village && i % 2 === 0 && w.era) eraHome(extra, w, i / 2 + 1, X + fx, fz + 4, 12, seed + 7);
+      else if (village && i % 2 === 0) {
+        const [color, roof] = look.colors[(seed + i) % look.colors.length];
+        const huts = (p.dress.huts ?? 0) > (p.dress.houses ?? 0);
+        k.house(b, X + fx, fz, huts ? { w: 4.6, d: 4, floors: 1, wall: 'planks', color: '#B58A5A', roof: '#6B4A2E', door: '#4A3020' } : { w: 6, d: 6, floors: 1 + (i % 2), wall: look.tex[i % look.tex.length], color, roof, door: DOORS[i % DOORS.length], shutters: '#F4F1EA' });
+      } else {
+        k.tree(b, X + fx, fz, 1.3 + hash(seed + i) * 0.6, seed + 40 + i);
+        k.tree(b, X + fx + 3.5, fz - 4, 1.2 + hash(seed + i * 2) * 0.5, seed + 60 + i);
+      }
+    }
+  }
+  // The era's things about (2026-12-14): beside the stage and behind the lane people walk across, never on it.
+  if (w.era) {
+    const things = ERA_SPEC[w.era].props;
+    const spots: Array<[number, number]> = [[-7.2, -5.4], [7.4, -5.8], [-10.5, -8], [10.8, -8.4]];
+    spots.slice(0, Math.min(4, things.length + 1)).forEach(([sx, sz], i) => {
+      const g = histObject(things[(seed + i) % things.length], seed + i);
+      g.position.set(X + sx, 0, sz);
+      g.rotation.y = (sx < 0 ? 0.5 : -0.5) + (hash(seed + i * 3) - 0.5) * 0.4;
+      const lights: THREE.Object3D[] = [];
+      g.traverse((o) => void ((o as THREE.Light).isLight && lights.push(o)));
+      for (const l of lights) l.parent?.remove(l);
+      extra.push(g);
+    });
   }
   const sides = [...room.side];
   const nextSide = (): [number, number] | null => sides.shift() ?? null;
@@ -532,7 +591,7 @@ export function buildMade(k: WorldKit, X: number, w: MadeWorld, slot: MadeSlot):
   return make(k, (b, flat, extra) => {
     if (!p) return;
     const room = ground(b, flat, k, extra, w, p.ground, X, seed);
-    dress(b, k, w, p, X, room, seed);
+    dress(b, k, w, p, X, room, seed, extra);
     placeParts(k, extra, p.parts, X, seed);
     below(b, flat, k, w, p.ground, X, seed);
     far(b, k, extra, w, X, seed + 50);

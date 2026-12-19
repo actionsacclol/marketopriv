@@ -2,6 +2,7 @@
 // like this" turns into for each preset. Pure functions, shared by the MCP
 // tools and the hub UI.
 
+import { SOFT_MAX_SECONDS } from './lengths';
 import { ACCENTS } from './presets';
 import type { Fields, RefProfile, RefShot, RefVideo } from './types';
 
@@ -96,7 +97,8 @@ export function styleFor(presetId: string, p: RefProfile): { fields: Fields; gui
       guide.push(`Rhythm: a new row every ${r1(clamp(each, 0.3, 4))}s.`);
       break;
     case 'clip':
-      fields.seconds = clamp(Math.round(p.seconds * 2) / 2, 2, 90);
+      // A reference sets the pace, not the length: never past the usual most (a longer clip is the user's own call).
+      fields.seconds = clamp(Math.round(p.seconds * 2) / 2, 2, SOFT_MAX_SECONDS);
       guide.push(`Rhythm: write about ${Math.max(2, n)} caption lines so the text changes as often as it does in the reference (it needs the user's own recording as the video).`);
       break;
     default:

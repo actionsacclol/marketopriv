@@ -146,7 +146,7 @@ export const BALLOON_WORLDS: Record<'balloons' | 'sky' | 'upside', (k: WorldKit,
   balloons: (k, X) =>
     make(k, (b, flat, extra) => {
       flat.tbox(760, 0.04, 760, k.tmat('grass', '#6FA356'), k.per.grass, X, -0.02, -60);
-      flat.tbox(26, 0.05, 20, k.tmat('cobble', '#B9B2A4'), k.per.cobble, X, 0.02, -4);
+      flat.tbox(26, 0.05, 20, k.tmat('cobble', '#B9B2A4'), k.per.cobble, X, 0.035, -4);
       const houses: Array<[number, number, string, string, string, Tex]> = [
         [-16, -12, '#F2A7A0', '#2F6F7A', '#2F5F94', 'siding'],
         [-5, -15, '#F1D98A', '#7A4B6E', '#2F7D4F', 'siding'],

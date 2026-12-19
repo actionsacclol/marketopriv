@@ -26,6 +26,7 @@ import { InMemoryTransport, McpServer, type CallToolResult, type JSONRPCMessage,
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import type { McpActivity, McpClientInfo, McpStatus } from '../../shared/types';
 import { TOOLS, annotationsFor, serverInstructions, type ToolDef } from './tools';
+import { APP_CAN } from '../../shared/aiApps';
 
 export const SERVER_NAME = 'marketo';
 const MODERN_VERSION = '2026-07-28';
@@ -281,6 +282,7 @@ const CLIENT_LABELS: Record<string, string> = {
   windsurf: 'Windsurf',
   'gemini-cli': 'Gemini CLI',
   opencode: 'OpenCode',
+  'krypt-code': 'Krypt Code',
 };
 export function clientLabel(raw: string): string {
   const k = raw.toLowerCase();
@@ -299,6 +301,17 @@ function argSummary(args: unknown): string {
 
 // ── Server ─────────────────────────────────────────────────────────────────
 /** Who a connection is. Kip is started by the hub itself (through one of the user's AI apps), so the hub's own word for him wins over what the program calls itself. */
+// Long tools for AI apps the hub did not set up itself (2026-12-18: a tester's AI app never heard that a 5-8 minute
+// render had finished; apps added by hand wait as long as they like, often a minute or two, and some then hang). For
+// those, a long tool answers within WAIT_MS: done, or "still working" with how far it got, and calling it again with the
+// same arguments waits on the same job (it never starts twice). Apps from the Connect page wait 30 minutes on one call
+// (clients.ts TOOL_TIMEOUT_SEC), so they keep the single call.
+const LONG_TOOLS = new Set(['render_reel', 'render_slides', 'render_kip', 'save_clip', 'save_archive', 'record_screen', 'narrate_long_video', 'hub_watch', 'post_short']);
+const WAIT_MS = 45_000;
+/** Kip, the hub's own test script and every app on the Connect page. */
+const waitsLong = (hint: string): boolean => hint === 'kip' || hint === 'mcp-call' || hint in APP_CAN;
+interface LongJob { done: Promise<ToolOutcome>; ratio: number; phase: string; started: number; ended?: number }
+
 const nameOf = (c: { hint: string; raw: string | null }): string => (c.hint === 'kip' ? 'Kip' : clientLabel(c.raw ?? c.hint));
 
 interface Conn {
@@ -375,9 +388,53 @@ export async function startMcp(deps: McpDeps): Promise<McpHandle> {
     return outcome;
   };
 
+  /** Long jobs of apps that wait only a short while (LONG_TOOLS), by who + tool + arguments. */
+  const jobs = new Map<string, LongJob>();
+  const longCall = async (who: string, def: ToolDef, args: unknown, onProgress: (fraction: number, message: string) => void): Promise<ToolOutcome> => {
+    for (const [k, j] of jobs) if (j.ended && Date.now() - j.ended > 30 * 60_000) jobs.delete(k);
+    const key = `${who}|${def.name}|${JSON.stringify(args ?? {})}`;
+    let job = jobs.get(key);
+    if (!job) {
+      const j: LongJob = { done: Promise.resolve({ ok: false, text: '' }), ratio: 0, phase: 'starting', started: Date.now() };
+      // Its own signal: the job goes on after the first call has answered.
+      j.done = run(
+        who,
+        def,
+        args,
+        (r, m) => {
+          j.ratio = r;
+          j.phase = m;
+          onProgress(r, m);
+        },
+        new AbortController().signal,
+      ).then((o) => {
+        j.ended = Date.now();
+        return o;
+      });
+      jobs.set(key, j);
+      job = j;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const got = await Promise.race([job.done, new Promise<null>((r) => (timer = setTimeout(() => r(null), WAIT_MS)))]);
+    clearTimeout(timer);
+    if (got) {
+      jobs.delete(key);
+      return got;
+    }
+    const pct = Math.round(job.ratio * 100);
+    const mins = Math.max(1, Math.round((Date.now() - job.started) / 60_000));
+    return {
+      ok: true,
+      text: `STILL WORKING: ${def.name} is still running in the hub (${pct}%${job.phase ? `, ${job.phase}` : ''}; about ${mins} min so far). Call ${def.name} again with exactly the same arguments to keep waiting: it picks up this same job and never starts it twice. Do not start anything that needs the same reel or browser tab until it answers with the result.`,
+    };
+  };
+
   const callFor = (c: Conn) => async (def: ToolDef, args: unknown, extra: ToolExtra | undefined): Promise<CallToolResult> => {
     c.calls++;
-    const outcome = await run(nameOf(c), def, args, progressSender(extra), extra?.mcpReq?.signal ?? new AbortController().signal);
+    const outcome =
+      LONG_TOOLS.has(def.name) && !waitsLong(c.hint)
+        ? await longCall(nameOf(c), def, args, progressSender(extra))
+        : await run(nameOf(c), def, args, progressSender(extra), extra?.mcpReq?.signal ?? new AbortController().signal);
     const content: CallToolResult['content'] = [{ type: 'text', text: outcome.text }];
     for (const img of outcome.images ?? []) content.push({ type: 'image', data: img.data, mimeType: img.mimeType });
     return { content, isError: !outcome.ok };

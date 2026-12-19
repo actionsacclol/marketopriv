@@ -98,6 +98,16 @@ function SetUpKip({ reason, pick }: { reason?: string; pick?: string }) {
         </div>
       </div>
       <div className={way}>
+        <div className="font-semibold text-white">You have a Krypt plan</div>
+        <p className="mt-1 text-xs text-white/75">Krypt Code runs Claude, GPT, Gemini, Grok and Krypt&apos;s own models on one plan. It also runs autopilot.</p>
+        <div className="mt-1 text-xs text-white/75">
+          <button className="underline underline-offset-2 hover:text-white" onClick={() => void window.marketo.app.openExternal('https://krypt.cc/code')}>
+            Install Krypt Code
+          </button>
+          , open it once and sign in with your Krypt account (type <span className="font-mono">/connect</span>, pick Krypt).
+        </div>
+      </div>
+      <div className={way}>
         <div className="font-semibold text-white">You have an API key</div>
         <p className="mt-1 text-xs text-white/75">xAI, OpenAI, OpenRouter, or a local model in Ollama. Billed by the provider per message; it cannot run autopilot.</p>
         <GhostButton small className="mt-2" onClick={() => go('chat')}>

@@ -175,7 +175,9 @@ function attach(sock, rest) {
   const gone = () => {
     if (conn !== sock) return;
     conn = null;
-    for (const [, id] of inflight) out({ jsonrpc: '2.0', id, error: { code: -32603, message: 'Krypt Marketo closed while handling this request. Retry to reopen it.' } });
+    // Closed by the user: no 'retry' (audit 2026-12-19); the retry would be refused anyway.
+    const why = closedByUser(profile || 'main') ? closedText : 'Krypt Marketo closed while handling this request. Retry to reopen it.';
+    for (const [, id] of inflight) out({ jsonrpc: '2.0', id, error: { code: -32603, message: why } });
     inflight.clear();
   };
   sock.on('close', gone);
@@ -187,6 +189,24 @@ function send(msg) {
   conn.write(`${JSON.stringify(msg)}\n`);
 }
 
+/**
+ * The user closed this profile's window by hand (the app leaves closed-by-user-<id>.flag, electron/userClosed.ts): it
+ * stays closed. Only an autopilot run going now (its flags in autopilot/, fresh) may still open it. A tester's hub
+ * reopened every one to three minutes after being closed (2026-12-19).
+ */
+let blockedByUser = false;
+function closedByUser(id) {
+  if (!fs.existsSync(path.join(ROOT, `closed-by-user-${id}.flag`))) return false;
+  try {
+    const dir = path.join(ROOT, 'autopilot');
+    const since = Date.now() - 4 * 3600000;
+    for (const f of fs.readdirSync(dir)) if (/^(scheduled|extra)-running.*\.flag$/.test(f) && fs.statSync(path.join(dir, f)).mtimeMs > since) return false;
+  } catch {
+    /* no autopilot folder: no run */
+  }
+  return true;
+}
+
 function launchApp(given) {
   // A profile's window that never ran has no connection file yet: start the base app's program as that profile.
   let cfg = given;
@@ -195,6 +215,12 @@ function launchApp(given) {
     if (base) cfg = { ...base, appArgs: [...(base.appArgs || []).filter((a) => !String(a).startsWith('--profile=')), `--profile=${profile}`] };
   }
   if (NO_LAUNCH || !cfg || !cfg.appExePath || !fs.existsSync(cfg.appExePath)) return false;
+  if (closedByUser(profile || 'main')) {
+    blockedByUser = true;
+    log('not opening the app: the user closed it');
+    return false;
+  }
+  blockedByUser = false;
   try {
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE; // the app must start as an app, not as Node
@@ -277,7 +303,8 @@ function offlineAnswer(msg) {
   return null;
 }
 
-const notRunning = 'Krypt Marketo isn\'t running. Open Krypt Marketo, then retry.';
+const notRunningText = 'Krypt Marketo isn\'t running. Open Krypt Marketo, then retry.';
+const closedText = 'The user closed Krypt Marketo, so it stays closed: do not retry and do not open it another way. Tell the user to open Krypt Marketo if they want this done.';
 
 // ── Multi-instance mode: moving this conversation to another profile's window ──
 function profileList() {
@@ -338,13 +365,13 @@ async function onClientMessage(msg) {
     if (await ensureConnected(false)) return send(msg);
     const answer = offlineAnswer(msg);
     if (answer) return out({ jsonrpc: '2.0', id: msg.id, result: answer });
-    return out({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: `${notRunning} (No cached tool list yet: start Krypt Marketo once.)` } });
+    return out({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: `${(blockedByUser ? closedText : notRunningText)} (No cached tool list yet: start Krypt Marketo once.)` } });
   }
 
   // Anything else (tools/call, resources/read, prompts/get, …) needs the app.
   if (await ensureConnected(true)) return send(msg);
-  if (msg.method === 'tools/call') return out({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: notRunning }], isError: true } });
-  return out({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: notRunning } });
+  if (msg.method === 'tools/call') return out({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: (blockedByUser ? closedText : notRunningText) }], isError: true } });
+  return out({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: (blockedByUser ? closedText : notRunningText) } });
 }
 
 // Process messages strictly in order: a tools/call that has to launch the app

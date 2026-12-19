@@ -57,8 +57,14 @@ export const BLOX_TIMES = ['day', 'sunset', 'night'] as const;
 export type BloxTime = (typeof BLOX_TIMES)[number];
 
 // ── What an avatar looks like ──────────────────────────────────────────────
-export const BLOX_SKINS: Record<string, string> = { light: '#F2CDA8', tan: '#DDA872', brown: '#9A6240', dark: '#5E3A24' };
-export const BLOX_HAIR = ['none', 'short', 'swoop', 'long', 'spiky'] as const;
+export const BLOX_SKINS: Record<string, string> = { fair: '#F7DDC6', light: '#F2CDA8', tan: '#DDA872', olive: '#C08A5C', brown: '#9A6240', dark: '#5E3A24', deep: '#432819' };
+/** Haircuts (2026-12-15, the user: "all in this town characters have the same shit hair"). */
+export const BLOX_HAIR = ['none', 'short', 'swoop', 'long', 'spiky', 'buzz', 'side', 'curly', 'afro', 'mohawk', 'bob', 'ponytail', 'bun', 'braids'] as const;
+/** What is worn over the shirt colour: a long-sleeved top (the old look), a T-shirt, an open jacket, a hoodie, a
+ *  vest, a striped top or a polo; the second colour after a colon (top=jacket:#2B2E38). */
+export const BLOX_TOPS = ['long', 'tee', 'jacket', 'hoodie', 'vest', 'stripes', 'polo'] as const;
+export const BLOX_BOTTOMS = ['pants', 'shorts', 'skirt'] as const;
+export const BLOX_BEARDS = ['none', 'full', 'goatee', 'mustache', 'stubble'] as const;
 export const BLOX_HATS = ['none', 'cap', 'beanie', 'crown', 'tophat', 'headphones'] as const;
 export const BLOX_WEAR = ['shades', 'backpack', 'cape'] as const;
 export const BLOX_PRINTS = ['none', 'stripe', 'star', 'bolt'] as const;
@@ -73,6 +79,13 @@ export interface BloxLook {
   hatColor: string;
   print: (typeof BLOX_PRINTS)[number];
   wear: string[];
+  top: (typeof BLOX_TOPS)[number];
+  /** The top's second colour (the jacket, the vest, the stripes, the polo's collar). */
+  topColor: string;
+  bottom: (typeof BLOX_BOTTOMS)[number];
+  /** '' = no shoes drawn (the legs end in the trousers, as before). */
+  shoes: string;
+  beard: (typeof BLOX_BEARDS)[number];
 }
 
 export const BLOX_LOOK_A = 'skin=tan;shirt=#F97316;pants=#1F2937;hair=swoop:#2B1B10;print=bolt';
@@ -95,12 +108,14 @@ export function bloxLook(raw: string, fallback: string): BloxLook {
   const o = { ...read(fallback), ...read(raw) };
   const [hair, hairColor = ''] = (o.hair ?? '').toLowerCase().split(':');
   const [hat, hatColor = ''] = (o.hat ?? '').toLowerCase().split(':');
+  const [top, topColor = ''] = (o.top ?? '').toLowerCase().split(':');
   const skin = (o.skin ?? '').toLowerCase();
   const shirt = hex(o.shirt ?? '', '#F97316');
+  const pants = hex(o.pants ?? '', '#1F2937');
   return {
     skin: BLOX_SKINS[skin] ?? hex(skin, BLOX_SKINS.tan),
     shirt,
-    pants: hex(o.pants ?? '', '#1F2937'),
+    pants,
     hair: pick(hair.trim(), BLOX_HAIR, 'none'),
     hairColor: hex(hairColor, '#2B1B10'),
     hat: pick(hat.trim(), BLOX_HATS, 'none'),
@@ -110,6 +125,11 @@ export function bloxLook(raw: string, fallback: string): BloxLook {
       .toLowerCase()
       .split(/[+,\s]+/)
       .filter((w) => (BLOX_WEAR as readonly string[]).includes(w)),
+    top: pick(top.trim(), BLOX_TOPS, 'long'),
+    topColor: hex(topColor, pants),
+    bottom: pick((o.bottom ?? '').toLowerCase().trim(), BLOX_BOTTOMS, 'pants'),
+    shoes: hex(o.shoes ?? '', ''),
+    beard: pick((o.beard ?? '').toLowerCase().trim(), BLOX_BEARDS, 'none'),
   };
 }
 
@@ -118,7 +138,7 @@ export const BLOX_FLAG = /^(?:cam=(?:low|far)|orbit)$/;
 
 export const BLOX_LOOK_HELP =
   `; between the parts: skin=${Object.keys(BLOX_SKINS).join('|')} (or #RRGGBB), shirt=#RRGGBB, pants=#RRGGBB, hair=${BLOX_HAIR.join('|')} with its colour after a colon (hair=swoop:#2B1B10), ` +
-  `hat=${BLOX_HATS.join('|')} (hat=cap:#F97316), print=${BLOX_PRINTS.join('|')} (on the shirt), wear=${BLOX_WEAR.join('+')} (any of them, + between). Keep one look per series so the account is recognisable.`;
+  `hat=${BLOX_HATS.join('|')} (hat=cap:#F97316), print=${BLOX_PRINTS.join('|')} (on the shirt), wear=${BLOX_WEAR.join('+')} (any of them, + between), top=${BLOX_TOPS.join('|')} with its second colour after a colon (top=jacket:#2B2E38), bottom=${BLOX_BOTTOMS.join('|')}, shoes=#RRGGBB, beard=${BLOX_BEARDS.join('|')} (the hair's colour). Keep one look per series so the account is recognisable.`;
 
 export const BLOX_HELP =
   'One beat per line: seconds | caption | move | word | props | say | flags. caption = the on-screen text (captions setting) and, by default, what the voice reads (say = something else to read, - = silent). ' +

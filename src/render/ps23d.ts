@@ -5,6 +5,7 @@ const PS2_AT = new THREE.Vector3();
 import type { Ps2Look, Ps2Move, Ps2Set } from '@shared/ps2';
 import { perfNow } from '../lib/perf';
 import { makeRenderer } from './char3d';
+import { gpuUsed, onGpuIdle } from './kit/gpuIdle';
 
 // PS2 cutscene: our own low-poly people (faceted heads, flat-shaded clothes, a
 // handful of joints) in small sets, lit warm and rendered small, so the picture
@@ -811,6 +812,7 @@ const INDOOR: Ps2Set[] = ['office', 'living', 'party', 'bar', 'garage'];
 export function renderPs2(f: Ps2Frame): { canvas: HTMLCanvasElement } {
   const fast = perfNow().fast3d;
   const key = `${JSON.stringify(f.actors.map((a) => a.look))}|${f.hd}|${fast}`;
+  gpuUsed();
   if (stage && stage.key !== key) {
     stage.renderer.dispose();
     stage.renderer.forceContextLoss();
@@ -873,3 +875,11 @@ export function renderPs2(f: Ps2Frame): { canvas: HTMLCanvasElement } {
 
 /** Where an actor's face is (for the camera): the middle of the head, world units. */
 export const PS2_HEAD_Y = 1.79;
+
+// Three minutes without a render: give this module's graphics memory back (src/render/kit/gpuIdle.ts).
+onGpuIdle('ps2', () => {
+  if (!stage) return;
+  stage.renderer.dispose();
+  stage.renderer.forceContextLoss();
+  stage = null;
+});

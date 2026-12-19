@@ -6,7 +6,7 @@
 // Apps with only a window (Claude Desktop, ChatGPT desktop, Windsurf, VS Code's
 // own chat) are not here: another program cannot hand them a message and read the answer.
 
-export type KipEngineId = 'claude' | 'codex' | 'gemini' | 'cursor' | 'copilot' | 'opencode';
+export type KipEngineId = 'claude' | 'codex' | 'gemini' | 'cursor' | 'copilot' | 'opencode' | 'krypt-code';
 
 export interface KipServer {
   command: string;
@@ -24,7 +24,10 @@ export type KipEvent =
   | { t: 'error'; text: string }
   /** The whole answer again at the end: shown only when nothing was said before it. */
   | { t: 'final'; text: string }
-  | { t: 'usage'; model: string; input: number; output: number; cached: number };
+  /** What this message used. `input` is the plain (uncached) input; cache reads and cache writes are counted apart. */
+  | { t: 'usage'; model: string; input: number; output: number; cached: number; cacheWrite?: number }
+  /** How big the conversation is now, in tokens (what the next message starts from). */
+  | { t: 'context'; tokens: number };
 
 export interface KipLaunchInput {
   /** Kip's own folder: the program is started in it. */
@@ -37,6 +40,8 @@ export interface KipLaunchInput {
   /** Who Kip is and how he works. */
   system: string;
   servers: Record<string, KipServer>;
+  /** Claude Code only: this computer's version takes --tools and --disable-slash-commands (asked of its --help). */
+  cc?: { tools: boolean; slash: boolean };
 }
 
 export interface KipLaunch {
@@ -103,6 +108,32 @@ export function resultOf(content: unknown): { text: string; images: Array<{ data
 const json = (v: unknown): string => JSON.stringify(v);
 
 // ── Claude Code ─────────────────────────────────────────────────────────────
+/**
+ * The built-in tools Kip keeps (--tools; the MCP tools stay): looking up tools, the web, reading a file, and helpers
+ * (Agent: he has a helper score a story draft). No shell and no file edits: he should not use them anyway.
+ */
+export const KIP_CC_TOOLS = ['ToolSearch', 'WebSearch', 'WebFetch', 'Read', 'Agent'];
+/**
+ * The settings every Claude Code run gets (autopilot.ts CC_ENV), and a 150k compact window: helpers cannot start
+ * helpers, no auto-memory diary, no workflows or cron tools.
+ */
+export const KIP_CC_ENV: Record<string, string> = {
+  CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '1',
+  CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+  CLAUDE_CODE_DISABLE_WORKFLOWS: '1',
+  CLAUDE_CODE_DISABLE_CRON: '1',
+  CLAUDE_CODE_AUTO_COMPACT_WINDOW: '150000',
+};
+
+/** One API call's tokens, as Claude Code prints them on an assistant line. */
+interface CcCall {
+  model: string;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
 const claude: KipEngine = {
   id: 'claude',
   name: 'Claude Code',
@@ -113,16 +144,31 @@ const claude: KipEngine = {
     const cfg = `${i.dir}/tools.mcp.json`;
     const allowed = [...Object.keys(i.servers).map((n) => `mcp__${n}`), 'WebSearch', 'WebFetch'].join(',');
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--strict-mcp-config', '--mcp-config', cfg, '--allowedTools', allowed, '--append-system-prompt', i.system];
+    // The same trims as the runs, only when this Claude Code knows the flags (an older one would refuse to start).
+    if (i.cc?.tools) args.push('--tools', KIP_CC_TOOLS.join(','));
+    if (i.cc?.slash) args.push('--disable-slash-commands');
     if (i.session) args.push('--resume', i.session);
     if (i.model) args.push('--model', i.model);
-    return { args, files: [{ file: 'tools.mcp.json', text: json({ mcpServers: i.servers }) }] };
+    return { args, env: { ...KIP_CC_ENV }, files: [{ file: 'tools.mcp.json', text: json({ mcpServers: i.servers }) }] };
   },
-  parse(j) {
+  parse(j, mem) {
     const out: KipEvent[] = [];
     const msg = obj(j.message);
     const content = Array.isArray(msg.content) ? (msg.content as unknown[]).map(obj) : [];
     if (j.type === 'system' && j.subtype === 'init' && typeof j.session_id === 'string') out.push({ t: 'session', id: j.session_id });
     else if (j.type === 'assistant') {
+      // This message's own tokens. The result line's modelUsage is the whole conversation's total after --resume, so
+      // each API call is counted here once (one call can print several lines with the same message id).
+      const u = obj(msg.usage);
+      const callId = str(msg.id);
+      if (callId && Object.keys(u).length) {
+        const calls = (mem.calls ??= new Map<string, CcCall>()) as Map<string, CcCall>;
+        const was = calls.get(callId);
+        const call: CcCall = { model: str(msg.model) || 'Claude', input: num(u.input_tokens), output: Math.max(num(u.output_tokens), was?.output ?? 0), cacheRead: num(u.cache_read_input_tokens), cacheWrite: num(u.cache_creation_input_tokens) };
+        calls.set(callId, call);
+        // Kip's own calls (not a helper's): the last one is how big his conversation is now.
+        if (!str(j.parent_tool_use_id)) mem.ctx = call.input + call.cacheRead + call.cacheWrite + call.output;
+      }
       for (const b of content) {
         if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) out.push({ t: 'text', text: b.text, key: `${str(msg.id)}|${b.text}` });
         // (ToolSearch is Claude Code looking up its own tool list: not something the user asked for.)
@@ -141,10 +187,19 @@ const claude: KipEngine = {
       if (typeof j.session_id === 'string') out.push({ t: 'session', id: j.session_id });
       if (j.is_error) out.push({ t: 'error', text: str(j.result) || 'Claude Code stopped with an error.' });
       else if (str(j.result).trim()) out.push({ t: 'final', text: str(j.result) });
-      for (const [name, raw] of Object.entries(obj(j.modelUsage))) {
-        const u = obj(raw);
-        out.push({ t: 'usage', model: name, input: num(u.inputTokens) + num(u.cacheCreationInputTokens), output: num(u.outputTokens), cached: num(u.cacheReadInputTokens) });
+      // This message's calls added up per model (helpers' too), not modelUsage (see above).
+      const byModel = new Map<string, CcCall>();
+      for (const c of ((mem.calls as Map<string, CcCall> | undefined) ?? new Map<string, CcCall>()).values()) {
+        const m = byModel.get(c.model) ?? { model: c.model, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+        m.input += c.input;
+        m.output += c.output;
+        m.cacheRead += c.cacheRead;
+        m.cacheWrite += c.cacheWrite;
+        byModel.set(c.model, m);
       }
+      for (const m of byModel.values()) if (m.input + m.output + m.cacheRead + m.cacheWrite > 0) out.push({ t: 'usage', model: m.model, input: m.input, output: m.output, cached: m.cacheRead, cacheWrite: m.cacheWrite });
+      mem.calls = new Map<string, CcCall>();
+      if (num(mem.ctx) > 0) out.push({ t: 'context', tokens: num(mem.ctx) });
     }
     return out;
   },
@@ -337,7 +392,7 @@ const cursor: KipEngine = {
       if (j.is_error === true) out.push({ t: 'error', text: str(j.result) || 'Cursor stopped with an error.' });
       else if (str(j.result).trim()) out.push({ t: 'final', text: str(j.result) });
       const u = obj(j.usage);
-      if (num(u.inputTokens) || num(u.outputTokens)) out.push({ t: 'usage', model: 'Cursor', input: num(u.inputTokens) + num(u.cacheWriteTokens), output: num(u.outputTokens), cached: num(u.cacheReadTokens) });
+      if (num(u.inputTokens) || num(u.outputTokens)) out.push({ t: 'usage', model: 'Cursor', input: num(u.inputTokens), output: num(u.outputTokens), cached: num(u.cacheReadTokens), cacheWrite: num(u.cacheWriteTokens) });
     }
     return out;
   },
@@ -384,7 +439,7 @@ const copilot: KipEngine = {
       const failed = d.success === false;
       out.push({ t: 'toolEnd', id: d.toolCallId, ok: !failed, text: failed ? str(obj(d.error).message) || 'The tool was refused or failed.' : str(res.content) || str(res.detailedContent) });
     } else if (type === 'assistant.usage') {
-      out.push({ t: 'usage', model: str(d.model) || str(mem.model) || 'Copilot', input: num(d.inputTokens) + num(d.cacheWriteTokens), output: num(d.outputTokens), cached: num(d.cacheReadTokens) });
+      out.push({ t: 'usage', model: str(d.model) || str(mem.model) || 'Copilot', input: num(d.inputTokens), output: num(d.outputTokens), cached: num(d.cacheReadTokens), cacheWrite: num(d.cacheWriteTokens) });
     } else if (type === 'session.error') {
       if (str(d.message)) out.push({ t: 'error', text: str(d.message) });
     } else if (type === 'result') {
@@ -463,7 +518,11 @@ const opencode: KipEngine = {
     } else if (type === 'step_finish') {
       const tk = obj(part.tokens);
       const cache = obj(tk.cache);
-      if (num(tk.input) || num(tk.output)) out.push({ t: 'usage', model: 'OpenCode', input: num(tk.input) + num(cache.write), output: num(tk.output) + num(tk.reasoning), cached: num(cache.read) });
+      if (num(tk.input) || num(tk.output)) {
+        out.push({ t: 'usage', model: 'OpenCode', input: num(tk.input), output: num(tk.output) + num(tk.reasoning), cached: num(cache.read), cacheWrite: num(cache.write) });
+        // One step is one call: what it read plus what it wrote is the conversation's size now.
+        out.push({ t: 'context', tokens: num(tk.input) + num(cache.read) + num(cache.write) + num(tk.output) + num(tk.reasoning) });
+      }
     } else if (type === 'error') {
       // 1.x: { name, data: { message } }. 2.x: { type, message }.
       const e = obj(j.error);
@@ -473,7 +532,58 @@ const opencode: KipEngine = {
   },
 };
 
+// ── Krypt Code ──────────────────────────────────────────────────────────────
+// Krypt's own fork of OpenCode (krypt.cc/code; user, 2026-12-15). Seen on 1.3.1 with Marketo: `krypt run --format json`
+// reads the message from stdin and prints opencode's lines; it reads krypt.json and AGENTS.md from the folder it starts in;
+// its models come with the user's Krypt plan (signed in with /connect). Settings are OpenCode's newer form: servers
+// under mcp.servers, and permissions as a list of rules, the last one that matches wins.
+
+/**
+ * A tool server as Krypt Code's settings hold it. Its tools are called directly (codemode off): with code mode on,
+ * Krypt Code hands the AI one "execute" tool that scripts the others, and pictures a tool returns are not seen through it.
+ * codemode true leaves its default on: for the user's own sessions (Connect), where every tool listed directly would add
+ * about 27k tokens to the start of every session, coding ones too (measured 2026-12-15: 34k vs 7k on the first request).
+ */
+export const kryptCodeServer = (s: KipServer, codemode = false): Record<string, unknown> => ({ type: 'local', command: [s.command, ...s.args], environment: s.env ?? {}, ...(codemode ? {} : { codemode: false }), timeout: OPENCODE_TOOL_MS });
+
+/**
+ * Only the tool servers' tools: everything else (shell, file edits, its own automations, sub-agents) is refused. Seen
+ * on 1.3.1: a run asked to run a command, write a file and make an automation did none of them.
+ */
+export const kryptCodeRules = (servers: string[]): Array<{ action: string; resource: string; effect: 'allow' | 'deny' }> => [{ action: '*', resource: '*', effect: 'deny' }, ...servers.map((n) => ({ action: `${n}_*`, resource: '*', effect: 'allow' as const }))];
+
+/** Krypt Code's settings for a folder: these tool servers and nothing else, and its own model unless one is given. */
+export const kryptCodeSettings = (servers: Record<string, KipServer>, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+  mcp: { servers: Object.fromEntries(Object.entries(servers).map(([n, s]) => [n, kryptCodeServer(s)])) },
+  permissions: kryptCodeRules(Object.keys(servers)),
+  ...extra,
+});
+
+const kryptCode: KipEngine = {
+  id: 'krypt-code',
+  name: 'Krypt Code',
+  // Its own installer puts krypt on the PATH; its desktop app carries krypt-cli.
+  bins: ['krypt-cli', 'krypt'],
+  signIn: 'Open Krypt Code, sign in with your Krypt account (type /connect and pick Krypt), then ask again.',
+  launch(i) {
+    return {
+      // --archived keeps Kip's chats out of the session list in Krypt Code itself (they still continue by id).
+      // --standalone gives each message its own private server, a child of krypt-cli: without it the session runs in
+      // Krypt Code's background service, so Stop could not end it and krypt.json changes might not be read.
+      args: ['run', '--standalone', '--format', 'json', '--archived', ...(i.session ? ['--session', i.session] : [])],
+      files: [
+        { file: 'krypt.json', text: json(kryptCodeSettings(i.servers)) },
+        { file: 'AGENTS.md', text: i.system },
+      ],
+      lead: true,
+    };
+  },
+  parse(j, mem) {
+    return opencode.parse(j, mem).map((e) => (e.t === 'usage' ? { ...e, model: 'Krypt Code' } : e));
+  },
+};
+
 /** In the order Kip tries them when the user has not picked one. */
-export const KIP_ENGINES: KipEngine[] = [claude, codex, gemini, cursor, copilot, opencode];
+export const KIP_ENGINES: KipEngine[] = [claude, codex, gemini, cursor, copilot, opencode, kryptCode];
 
 export const kipEngine = (id: string): KipEngine | undefined => KIP_ENGINES.find((e) => e.id === id);

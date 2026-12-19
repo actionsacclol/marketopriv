@@ -235,7 +235,8 @@ async function renderNow(reel: Reel, onProgress: RenderProgress, shape: RenderSh
       }
       turn = true;
     }
-    if (perfNow().lowPriorityRender) void window.marketo.perf?.rendering(true).catch(() => {});
+    // Main hears of every render (its memory safety net waits for it); it lowers the priority only with Low-priority rendering on.
+    void window.marketo.perf?.rendering(true).catch(() => {});
     // The final render is when paid voices (ElevenLabs) are bought (previews have no narration); if they can't be, it stops here.
     reel = await ensureVoiceover(
       reel,

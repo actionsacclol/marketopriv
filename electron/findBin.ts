@@ -22,6 +22,9 @@ export const UNIX_BIN_DIRS = [
   path.join(home, '.volta', 'bin'),
   // opencode's own installer.
   path.join(home, '.opencode', 'bin'),
+  // Krypt Code: its shell installer, and the command-line program its Mac app carries (that one a guess, not seen).
+  path.join(home, '.krypt', 'bin'),
+  '/Applications/Krypt.app/Contents/MacOS',
   path.join(home, 'bin'),
 ];
 
@@ -99,6 +102,9 @@ function winBinDirs(): string[] {
     path.join(local, 'cursor-agent'),
     // opencode's own installer.
     path.join(home, '.opencode', 'bin'),
+    // Krypt Code: its own installer (krypt), and its desktop app, which carries the command-line program (krypt-cli).
+    path.join(home, '.krypt', 'bin'),
+    path.join(local, 'Programs', 'ai.krypt.desktop'),
     path.join(e.ProgramData ?? 'C:\\ProgramData', 'chocolatey', 'bin'),
   ];
 }

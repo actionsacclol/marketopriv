@@ -6,10 +6,12 @@ const SILENT_NOTE = ' WARNING: this reel has no sound at all (no voice, no music
 import { reelById, renderReel, useApp } from '../state/store';
 import { renderStills, stillNote } from './export';
 import { ensureVoiceover, takeVoiceNotes } from './voice';
+import { takeSoundNotes } from './media';
 import { addReferenceVideo } from './refAnalyze';
 import { addDocument } from './fileImport';
 import { profileLine } from '@shared/refStyle';
 import { CLIP_ORIGIN_LABEL } from '@shared/clipping';
+import { longClipWarning } from '@shared/lengths';
 import { saveClip } from './clipSave';
 import { findFaces, steadyFace, type Face } from './face';
 import { renderThumbnail } from './thumbnail';
@@ -43,6 +45,7 @@ export async function runAgentTool(call: McpToolCall, progress: (fraction: numbe
     return {
       ok: true,
       text: [
+        ...[longClipWarning(r.seconds)].filter(Boolean),
         ...(r.repeats.length ? [`SAME MOMENT: ${r.repeats.join('; ')}. Do not make a second reel of it: find_clips and save_clip another moment, unless the user asked for this one.`] : []),
         `Saved "${r.title || 'clip'}" by ${r.channel} on ${CLIP_ORIGIN_LABEL[r.site]} (${r.seconds.toFixed(1)}s, ${r.size.w}x${r.size.h}) → ${r.path}`,
         r.site === 'youtube' ? `Source: ${r.url} (the file starts at that point of the video)` : `Source: ${r.url}`,
@@ -214,10 +217,13 @@ export async function runAgentTool(call: McpToolCall, progress: (fraction: numbe
   if (call.tool === 'render_reel') {
     if (call.client !== 'Kip') useApp.getState().go('studio', reel.id);
     const t0 = performance.now();
+    // Only this render's sound notes (a render from the hub's own buttons left its notes there).
+    takeSoundNotes();
     const r = await renderReel(reel, (ratio, phase) => progress(ratio, `Rendering${args.shape === 'square' ? ' the square version' : ''} (${phase})`), args.shape === 'square' ? 'square' : 'vertical');
     const voiceNotes = takeVoiceNotes();
+    const soundNotes = takeSoundNotes();
     const mute = hasSound(reel.preset, reel.fields) ? '' : SILENT_NOTE;
-    return { ok: true, text: `Rendered ${args.shape === 'square' ? 'the square (X) version of ' : ''}"${reel.title}" → ${r.path} (${r.seconds.toFixed(1)}s, ${(r.bytes / 1e6).toFixed(1)} MB, took ${((performance.now() - t0) / 1000).toFixed(1)}s).${voiceNotes.length ? `\nVoice: ${voiceNotes.join(' ')}` : ''}${mute}${await stillNote(reelById(reel.id) ?? reel)}` };
+    return { ok: true, text: `Rendered ${args.shape === 'square' ? 'the square (X) version of ' : ''}"${reel.title}" → ${r.path} (${r.seconds.toFixed(1)}s, ${(r.bytes / 1e6).toFixed(1)} MB, took ${((performance.now() - t0) / 1000).toFixed(1)}s).${voiceNotes.length ? `\nVoice: ${voiceNotes.join(' ')}` : ''}${soundNotes.length ? `\nSOUND: ${soundNotes.join(' ')}` : ''}${mute}${await stillNote(reelById(reel.id) ?? reel)}` };
   }
 
   return { ok: false, text: `The renderer doesn't handle ${call.tool}.` };

@@ -1,8 +1,8 @@
 import { useBoostSetting } from '../shared/boost';
 import { useTagHealth } from '../shared/kryptTag';
-import type { UsageTier } from '../shared/aiUsage';
+import type { EffortLevel, UsageTier } from '../shared/aiUsage';
 import { languageOf } from '../shared/languages';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, shell, webContents } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, powerMonitor, shell, webContents } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AccountInput, AgentConfig, Brand, DcSourceInput, DocInput, WebhookInput, LibrarySort, ProxyInput, Reel, RefVideoInput, Settings, Site, StyleInput, SubmissionStatus, UiFocus } from '../shared/types';
@@ -25,6 +25,7 @@ import { writeLlmsTxt } from './llmsTxt';
 import * as approvals from './approvals';
 import * as agent from './agent';
 import * as kip from './kip';
+import * as userClosed from './userClosed';
 import * as research from './research';
 import * as refs from './refs';
 import * as docs from './docs';
@@ -42,12 +43,12 @@ import * as longVideo from './longVideo';
 import * as editor from './editor';
 import type { VoiceTune } from '../shared/voice';
 import { SITES, linkOn } from '../shared/warmup';
-import { runHubTool, startAgentHost } from './mcp/host';
+import { runHubTool, startAgentHost, windowTools } from './mcp/host';
 import * as autoClips from './autoClips';
 import * as notices from './notices';
 import * as runClock from './runClock';
 import * as disk from './disk';
-import { tierOf } from '../shared/aiUsage';
+import { isEffort, saverLevel, tierOf } from '../shared/aiUsage';
 import { EXTRA_RUN_MIN, isExtraReport } from '../shared/extraRuns';
 import { TOOLS, profileSwitchBy } from './mcp/tools';
 import { isLongform } from '../shared/longform';
@@ -172,6 +173,12 @@ function pushDb(d: unknown): void {
 const windowTitle = (): string => (instance.MULTI ? `Krypt Marketo · ${profiles.active().name}` : 'Krypt Marketo');
 
 let quitting = false;
+/** Windows is signing out or shutting down: windows closing then were not closed by the user. */
+let sessionEnding = false;
+/** Page + graphics memory past which an idle hub window is loaded again (see the memory safety net). */
+// Memory in use (working set), not reserved: a fresh hub uses about 2 GB, and its graphics process reserves over 2 GB
+// more from the start, so counting what is reserved would reload a healthy window every half hour.
+const MEMORY_LIMIT_MB = 4096;
 let lastPrune = 0;
 
 /**
@@ -199,6 +206,7 @@ function quitAfterOwnRun(): void {
   app.quit();
 }
 app.on('before-quit', () => {
+  if (!quitting) log('info', 'quitting');
   quitting = true;
   perf.renderDone();
   // Counts a batched save was still holding.
@@ -235,8 +243,18 @@ function showMainWindow(): BrowserWindow {
   });
   win.on('show', () => instance.setHidden(false));
   // A background profile's window goes back to the background when closed (Stop on the Multi run page quits it).
+  win.on('session-end', () => {
+    sessionEnding = true;
+  });
   win.on('close', (e) => {
-    if (quitting || !instance.INSTANCE || !profiles.list().find((p) => p.active)?.background) return;
+    if (quitting || !instance.INSTANCE || !profiles.list().find((p) => p.active)?.background) {
+      // Closed by hand (not a quit from code, not Windows signing out): AI apps do not reopen it (electron/userClosed.ts).
+      if (!quitting && !sessionEnding) {
+        userClosed.markClosedByUser();
+        log('info', 'closed by the user: AI apps will not reopen it until it is opened again (scheduled runs still can)');
+      }
+      return;
+    }
     e.preventDefault();
     win.hide();
     instance.setHidden(true);
@@ -297,6 +315,31 @@ function showMainWindow(): BrowserWindow {
     const src = String(e.sourceId ?? args[4] ?? '').split(/[\\/]/).pop() ?? '';
     log('warn', `[page] ${message}${src ? ` (${src}:${String(e.lineNumber ?? args[3] ?? '')})` : ''}`);
   });
+  // Memory safety net (2026-12-16: a hub open for three days held 3.3 GB in its graphics process and 3 GB in its page).
+  // Every five minutes: when the page and the graphics process together hold more than MEMORY_LIMIT_MB and nothing is
+  // going on (no run, no tool, no render, Kip quiet, the user away for ten minutes or the window minimized), the page is
+  // loaded again, which gives all of it back. At most once every 30 minutes. Everything the hub keeps is on disk.
+  let refreshedAt = 0;
+  const memoryCheck = setInterval(() => {
+    if (quitting || win.isDestroyed() || Date.now() - refreshedAt < 30 * 60_000) return;
+    let kb = 0;
+    try {
+      const page = win.webContents.getOSProcessId();
+      for (const m of app.getAppMetrics()) if (m.type === 'GPU' || m.pid === page) kb += m.memory.workingSetSize;
+    } catch {
+      return;
+    }
+    const mb = Math.round(kb / 1024);
+    if (mb < MEMORY_LIMIT_MB) return;
+    const tools = windowTools();
+    const away = powerMonitor.getSystemIdleTime() >= 600 || win.isMinimized();
+    const quiet = !autopilot.currentReport() && !tools.running && Date.now() - tools.last > 10 * 60_000 && !perf.isRendering() && !kip.working();
+    if (!away || !quiet) return;
+    refreshedAt = Date.now();
+    log('info', `the hub window held ${mb} MB with nothing going on: loading it again to give the memory back`);
+    win.webContents.reload();
+  }, 5 * 60_000);
+  win.on('closed', () => clearInterval(memoryCheck));
   let died: number[] = [];
   win.webContents.on('render-process-gone', (_e, d) => {
     if (quitting || d.reason === 'clean-exit') return;
@@ -470,6 +513,12 @@ function registerIpc(): void {
       if (!instance.MULTI) throw new Error('Only in multi-instance mode.');
       if (p.active) throw new Error('This is the window you are in: close it instead.');
       if (!p.running) return;
+      // Stopped by the user here: AI apps leave it stopped, the same as a closed window (audit 2026-12-19).
+      try {
+        fs.writeFileSync(userClosed.stampFile(p.id), new Date().toISOString());
+      } catch {
+        /* only the reopen guard is lost */
+      }
       instance.requestStop(p.id);
       log('info', `profile "${p.name}" asked to stop`);
       // It quits within a couple of seconds: wait so the list shows it stopped.
@@ -900,7 +949,13 @@ function registerIpc(): void {
   ipcMain.handle('autopilot:status', () => autopilot.status());
   ipcMain.handle('autopilot:enable', (_e, input: { ai: AutopilotAi; times: string[]; model?: string }) => apRun(() => autopilot.enable({ ai: AUTOPILOT_AIS.includes(input.ai) ? input.ai : 'claude', times: input.times, model: typeof input.model === 'string' ? input.model : undefined })));
   ipcMain.handle('autopilot:setModel', (_e, model: string) => apRun(() => autopilot.setModel(String(model ?? ''))));
-  ipcMain.handle('autopilot:setSaver', (_e, on: boolean) => apRun(() => autopilot.setSaver(on === true)));
+  ipcMain.handle('autopilot:setSaver', (_e, level: unknown) => apRun(() => autopilot.setSaver(saverLevel(level))));
+  ipcMain.handle('autopilot:setEffort', (_e, input: { main?: unknown; helpers?: unknown }) =>
+    apRun(() => {
+      const pick = (v: unknown): EffortLevel | '' | undefined => (v === '' ? '' : isEffort(v) ? v : undefined);
+      return autopilot.setEffort({ main: pick(input?.main), helpers: pick(input?.helpers) });
+    }),
+  );
   ipcMain.handle('autopilot:setEndpoint', (_e, input: { endpoint: AutopilotEndpoint | null; key?: string }) => apRun(() => autopilot.setEndpoint(input ?? { endpoint: null })));
   ipcMain.handle('autopilot:endpointModels', (_e, input: { baseUrl: string; key?: string }) => endpointModels(String(input?.baseUrl ?? ''), typeof input?.key === 'string' ? input.key : undefined));
   ipcMain.handle('autopilot:setLimitModel', (_e, model: string) => apRun(() => autopilot.setLimitModel(String(model ?? ''))));
@@ -1041,7 +1096,7 @@ function registerIpc(): void {
     // Claude Code says when it resets ("resets 11pm"); without that the hub only guesses an hour.
     const said = /resets/i.test(r.limit.line);
     const resets = said ? `It resets ${when}.` : `It did not say when it resets: the hub tries again after ${when}.`;
-    notices.add({ id: 'ai-limit', text: `${what} is used up (a run hit it). ${resets} ${until}`, fix: s.limitModel ? undefined : 'To keep posting meanwhile, pick a backup model on the Autopilot page (When the limit runs out).', page: 'autopilot' });
+    notices.add({ id: 'ai-limit', text: `${what} is used up (a run hit it). ${resets} ${until}`, fix: s.limitModel || (r.limit.ai ?? 'claude') !== 'claude' ? undefined : 'To keep posting meanwhile, pick a backup model on the Autopilot page (When the limit runs out).', page: 'autopilot' });
     webhook.say(`**AI limit reached**: ${what.charAt(0).toLowerCase() + what.slice(1)} is used up, ${said ? `resets ${when}` : `reset time unknown, trying again after ${when}`}. ${until}`);
   };
   setTimeout(checkAiLimit, 45_000);
@@ -1406,6 +1461,8 @@ async function bootstrap(): Promise<void> {
   });
   instance.publish({ chromeDirs: chromeDirsNow() });
   app.on('will-quit', () => instance.unpublish());
+  // Kip's AI app must not outlive the hub: a tool call it made after the close would open the hub again.
+  app.on('will-quit', () => kip.stop());
   instance.watchStop(() => {
     log('info', 'asked to stop from another window');
     app.quit();
@@ -1414,7 +1471,9 @@ async function bootstrap(): Promise<void> {
   // Setup > Performance, background profiles only for their run: they are not all started with Main; each run's
   // AI connection starts its profile's window, and that window closes after its run.
   if (instance.MULTI && !instance.INSTANCE && !perf.values().bgOnDemand) setTimeout(startBackgroundProfiles, 3000);
-  log('info', `Krypt Marketo ${shortVersion(app.getVersion())} ready (profile "${profiles.active().name}"${instance.MULTI ? ', in its own window' : ''}, db ${store.dbPath()})`);
+  const wasClosed = userClosed.clearStamp();
+  log('info', `Krypt Marketo ${shortVersion(app.getVersion())} ready (profile "${profiles.active().name}"${instance.MULTI ? ', in its own window' : ''}, db ${store.dbPath()}); ${userClosed.startReason()}${wasClosed ? ', after the user had closed it' : ''}`);
+  void userClosed.parentNames().then((p) => p && log('info', `started from: ${p}`));
   // Any profile's run blocks an install: the installer force-closes every Marketo window (release audit).
   startUpdateCheck(log, () => autopilot.anyRunning());
 }

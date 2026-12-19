@@ -1,4 +1,4 @@
-// Autopilot: the user's own AI app (Claude Code, Codex, OpenCode, Gemini CLI, Cursor or Copilot) started by Windows Task Scheduler a few
+// Autopilot: the user's own AI app (Claude Code, Codex, OpenCode, Krypt Code, Gemini CLI, Cursor or Copilot) started by Windows Task Scheduler a few
 // times a day, headless, to run the day's plan through Marketo's tools. Each run is a fresh session
 // that can use only Marketo's MCP tools; its report lands in userData/autopilot/logs.
 //
@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { app } from 'electron';
-import { MODEL_NAME, OLD_TIER_MODEL, SAVER_WINDOW, USAGE_TIERS, parseLimit, planMeterIn, readRunOutput, type UsageTier } from '../shared/aiUsage';
+import { MODEL_NAME, OLD_TIER_MODEL, SAVER_WINDOW, USAGE_TIERS, isEffort, parseLimit, planMeterIn, readRunOutput, runEfforts, saverLevel, type EffortLevel, type SaverLevel, type UsageTier } from '../shared/aiUsage';
 import * as usage from './usage';
 import type { AutopilotAi, AutopilotEndpoint, AutopilotReport, AutopilotSettings, AutopilotStatus, Settings } from '../shared/types';
 import { checkEndpoint, cleanBase, endpointKey, opencodeEndpoint } from './apEndpoint';
@@ -25,7 +25,7 @@ import { SITE_LABEL } from '../shared/warmup';
 import { entry as editorEntry } from './editor';
 import { EDITOR_SERVER, isLongform } from '../shared/longform';
 import { TOOL_TIMEOUT_SEC, clientsWith } from './mcp/clients';
-import { OPENCODE_TOOLS_ONLY, type KipServer } from './kipEngines';
+import { OPENCODE_TOOLS_ONLY, kryptCodeSettings, type KipServer } from './kipEngines';
 
 const home = os.homedir();
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -106,9 +106,7 @@ export const PROMPT = `This is a scheduled, unattended Krypt Marketo run. Nobody
 6. Only open web pages to research; never sign in, fill forms or download anything on the web. (Content Rewards links are submitted through browser_open site "rewards", as get_today says.)
 6b. When get_today has a LONG-FORM CHANNEL part, that is the main job of this run: follow it and the steps list_long_videos gives, using the krypt-editor tools to make the video (they open Krypt Editor themselves). If those tools are missing, do the Marketo parts and put NEEDS YOU: install Krypt Editor and connect it to this AI in the report. If they are there but build_longform is not one of them, that Krypt Editor is too old: put NEEDS YOU: update Krypt Editor to the newest version instead.
 7. Keep the whole run within the time get_today's USAGE TIER line gives (never more than about 60 minutes). That line also says how many platforms, new reels and web searches this run gets: it overrides anything above that asks for more. It is what keeps the user's AI plan from running out.
-8. Learn, before the report: record_reel_metrics for every reel get_today lists as due (each platform separately, platform set), record_account_stats for each platform, then get_performance. Go by the lift numbers get_performance gives (each post against its own account's usual at the same age), never raw views across accounts or ages. Only when a pattern holds on at least 5 measured posts a side on one platform (a hook type, format, topic, length, music, or one platform liking something another doesn't) add_learning with the lift numbers, the counts and the platform. Read the learnings that are there: delete_learning any that newer numbers contradict, and any that is a note about how the hub works rather than about what the audience does. Never save a guess as a learning. The next runs read these before they make anything.
-
-Last step: browser_close for each account (no site) so the tabs this run opened are closed.
+8. Learn, before the report: record_reel_metrics for every reel get_today lists as due (each platform separately, platform set), record_account_stats for each platform, then get_performance with detail: true. Go by the lift numbers get_performance gives (each post against its own account's usual at the same age), never raw views across accounts or ages. Only when a pattern holds on at least 5 measured posts a side on one platform (a hook type, format, topic, length, music, or one platform liking something another doesn't) add_learning with the lift numbers, the counts and the platform. Read the learnings that are there: delete_learning any that newer numbers contradict, and any that is a note about how the hub works rather than about what the audience does. Never save a guess as a learning. The next runs read these before they make anything.
 
 End with a short report, plain text, one line per platform: what was posted (with links), how many likes/follows/comments/replies/DMs, and anything that needs the user (start that line with NEEDS YOU). Then one line starting with NEXT RUN: what the next run should do first. The next run reads this report.
 `;
@@ -122,17 +120,18 @@ End with a short report, plain text, one line per platform: what was posted (wit
 export const helpersOn = (s: AutopilotSettings = settings()): boolean => s.ai === 'claude' && s.helpers !== false;
 
 function helperStep(model?: string): string {
-  return `3. Engagement and posting go to helpers, one platform at a time, so this session stays small (every step re-reads all of it). For each platform in get_today's plan, start one helper with the Agent tool (subagent_type "general-purpose"${model ? `, model "${model}"` : ''}) and wait for it to finish before the next one. Write its prompt yourself, complete, because it sees nothing of this conversation:
-   - the account handle and the platform (its site name for the browser_* tools), and how many minutes it has (share the run's time between the platforms, about 5-12 minutes each);
-   - that platform's lines from get_today copied word for word: the THIS RUN engagement goal, the post owed there (reel id, which file or text to post, the caption and hashtags you wrote), comments and replies to answer, ONE-TIME, KRYPT REPOST and REPOST A WINNER lines, the OUTLIER WATCH line (it saves outliers with save_outlier while it scrolls), its Metrics due entries and follower stats to record;
-   - these orders: "This is part of an unattended Krypt Marketo run. First call get_overview with for set to this platform: its rules are binding. Work only on this platform. Do the engagement goal first (watch before you like, comments must read as typed by a real person, the hub refuses past the day's limits: a refusal is final), post last (then mark_posted for a hub reel or log_posts for anything else), then answer new comments on the account's own posts. Anything only the user can do (a sign-in, a check, a passcode): stop and say so. A posting flow that fails twice: stop and give the exact error. End with browser_close for this site, then answer in at most 5 lines: what was posted (links), the counts (likes, follows, comments, replies, DMs), and any NEEDS YOU."
-   THIS SESSION NEVER CALLS browser_* ITSELF (each call here re-reads this whole long conversation; a helper's is a fraction of it): uploads, metrics and stats reading and Content Rewards submissions all go to the helper of that platform. Make the reels (step 2) before the helpers that post them. The ONE-TIME, KRYPT VISIT, KRYPT BOOST and KRYPT REPOST lines (3b) go to the helper of that platform. Keep each helper's report for your own report. If the Agent tool is not available to you, do this step yourself instead, platform by platform. Engagement is half the job: every platform in the plan gets its helper, before the run's time is gone.`;
+  return `3. Engagement and posting go to helpers, one platform at a time, so this session stays small (every step re-reads all of it). For each platform in get_today's plan, start one helper with the Agent tool (subagent_type "general-purpose"${model ? `, model "${model}"` : ''}) and wait for it to finish before the next one. The hub writes each helper's brief (its part of today's plan, its orders and the rules), so the prompt is one line: Call get_overview with for "<site>" and handle "<handle>", and do what it says. After that line, add a short note only for what the hub cannot know: its minutes (share the run's time between the platforms, about 5-12 each), the post you picked for it (a reel id, or a text post's words; put a reel's caption and hashtags on the reel with update_reel first), and anything in the user's instructions for this run that is about that platform. Never copy get_today lines or rules into it: the brief has them.
+   THIS SESSION NEVER CALLS browser_* ITSELF (each call here re-reads this whole long conversation; a helper's is a fraction of it): uploads, metrics and stats reading and Content Rewards submissions all go to the helper of that platform (its brief lists them). Make the reels (step 2) before the helpers that post them. The ONE-TIME and KRYPT lines (3b) are in that helper's brief. Keep each helper's report for your own report. If the Agent tool is not available to you, do this step yourself instead, platform by platform, each one starting with that same get_overview call. Engagement is half the job: every platform in the plan gets its helper, before the run's time is gone. The one exception: a platform whose get_today line says THE HUB DOES THIS ONE gets no helper. Call hub_watch as that line says (one call: the hub watches there itself and answers when it is done) and keep its answer for your report.`;
 }
 
 /** The scheduled run's prompt: with helpers, step 3 hands each platform to one. */
 export function runPrompt(s: AutopilotSettings = settings()): string {
   if (!helpersOn(s)) return PROMPT;
-  return PROMPT.replace(/^3\. Engagement is half the job[^\n]*\n/m, `${helperStep(s.helperModel)}\n`);
+  // The helpers read the metrics due and the stats (their briefs list them): the learning step starts from the numbers.
+  return PROMPT.replace(/^3\. Engagement is half the job[^\n]*\n/m, `${helperStep(s.helperModel)}\n`).replace(
+    'record_reel_metrics for every reel get_today lists as due (each platform separately, platform set), record_account_stats for each platform, then get_performance',
+    'the helpers recorded the metrics due and the stats (anything they could not read goes in the report), then get_performance',
+  );
 }
 
 /** What a run for one profile starts with, when the hub has more than one. */
@@ -183,6 +182,8 @@ const codexServer = (name: string): string[] => ['-c', `mcp_servers.${name}.defa
 interface AiApp {
   name: string;
   bin: string;
+  /** Another name its program goes by, looked for when bin is not found. */
+  alt?: string;
   /** Found files that are not the program (VS Code puts a stand-in for Copilot's on the PATH). */
   skip?: RegExp;
   args: string[];
@@ -192,6 +193,10 @@ interface AiApp {
   json?: boolean;
   /** The option that picks the model. */
   modelFlag?: string;
+  /** Put before the picked name on the start line (Krypt Code's plan models are krypt/<name>). */
+  modelPrefix?: string;
+  /** It can run on the user's own endpoint instead (its settings in the run folder then name the model). */
+  endpoint?: boolean;
   /** The setting that makes it summarise a long conversation earlier (the token saver). */
   saverEnv?: string;
   /**
@@ -199,8 +204,8 @@ interface AiApp {
    * Connect: the servers it gets, the files, and the options that come after `args`.
    */
   own?: {
-    /** Krypt Editor's tools too (Cursor and Copilot take at most 128 tools a request: Marketo's alone fit). */
-    editor: boolean;
+    /** Krypt Editor's tools too (Cursor and Copilot take at most 128 tools a request: Marketo's alone fit); 'longform': only in long-form mode. */
+    editor: boolean | 'longform';
     files(servers: Record<string, KipServer>): Array<{ file: string; text: string }>;
     args(names: string[]): string[];
   };
@@ -216,7 +221,29 @@ const AIS: Record<AutopilotAi, AiApp> = {
   codex: { name: 'Codex', bin: 'codex', args: ['exec', '--skip-git-repo-check', '-'], client: 'codex', note: 'Not tested with Marketo yet.', modelFlag: '--model' },
   // `run` reads the prompt from its input and refuses anything that would ask a person (no --auto). It uses the model set
   // in opencode itself (its model names are provider/model, which the model picker here does not offer).
-  opencode: { name: 'OpenCode', bin: 'opencode', args: ['run'], client: 'opencode', note: 'Not tested with Marketo yet. Uses the model picked in opencode itself.' },
+  opencode: { name: 'OpenCode', bin: 'opencode', args: ['run'], client: 'opencode', note: 'Not tested with Marketo yet. Uses the model picked in opencode itself.', endpoint: true },
+  // Krypt Code, Krypt's own OpenCode fork (user, 2026-12-15). Seen on 1.3.1: `run` reads the instructions from its input,
+  // the tools come from krypt.json in the run folder (written here: only the tool servers are allowed, no shell, no
+  // file edits), --archived keeps the runs out of its session list, and -m krypt/<name> picks a model of the Krypt plan.
+  'krypt-code': {
+    name: 'Krypt Code',
+    bin: 'krypt-cli',
+    alt: 'krypt',
+    // --standalone: a private server that is a child of krypt-cli, so the watchdog's taskkill ends the whole run and
+    // krypt.json is read fresh (the default background service outlives the run).
+    args: ['run', '--standalone', '--archived'],
+    client: 'krypt-code',
+    note: 'Runs on the models of your Krypt plan: sign in once in Krypt Code (type /connect, pick Krypt).',
+    modelFlag: '-m',
+    modelPrefix: 'krypt/',
+    endpoint: true,
+    own: {
+      // Krypt Editor's tools only for long-form mode: each tool's description is sent with every request.
+      editor: 'longform',
+      files: (servers) => [{ file: 'krypt.json', text: JSON.stringify(kryptCodeSettings(servers, opencodeEndpoint(dir(), settings().endpoint)), null, 2) }],
+      args: () => [],
+    },
+  },
   // Read from its input like Claude Code's. Its tool servers are trusted in this folder's settings, so their tools run
   // without a person saying yes; anything else that would ask (shell commands, writing files) is refused with no window.
   gemini: {
@@ -271,7 +298,7 @@ function ownServers(ai: AutopilotAi): Record<string, KipServer> {
   if (!own) return {};
   const b = deps.bridge?.();
   if (!b) throw new Error('The AI connection is still starting. Try again in a moment.');
-  const ed = own.editor ? editorEntry(AIS[ai].client) : null;
+  const ed = own.editor === true || (own.editor === 'longform' && isLongform(store.get().settings)) ? editorEntry(AIS[ai].client) : null;
   return {
     marketo: { command: b.exe, args: [b.shim, '--client', AIS[ai].client, '--config', path.join(instance.ROOT, 'mcp.json')], env: { ELECTRON_RUN_AS_NODE: '1' } },
     ...(ed ? { [EDITOR_SERVER]: ed } : {}),
@@ -279,7 +306,14 @@ function ownServers(ai: AutopilotAi): Record<string, KipServer> {
 }
 
 /** Where an app's program is (null: not installed). */
-const whereAi = (ai: AutopilotAi): Promise<string | null> => findBin(AIS[ai].bin, AIS[ai].skip);
+const whereAi = async (ai: AutopilotAi): Promise<string | null> => (await findBin(AIS[ai].bin, AIS[ai].skip)) ?? (AIS[ai].alt ? findBin(AIS[ai].alt!, AIS[ai].skip) : null);
+
+/** The model on a run's start line: none when the app runs on the user's own endpoint (its settings name the model then). */
+function modelPick(ai: AutopilotAi, model: string | undefined): string[] {
+  const a = AIS[ai];
+  if (!model || !a.modelFlag || !MODEL_NAME.test(model) || (a.endpoint && settings().endpoint)) return [];
+  return [a.modelFlag, `${a.modelPrefix ?? ''}${model}`];
+}
 
 /**
  * How a run starts the program. One that takes its instructions as an argument is started directly, never through
@@ -301,6 +335,11 @@ const shInput = (ai: AutopilotAi, prompt: string): string => (AIS[ai].argPrompt 
  * own settings, where Connect put Marketo's.)
  */
 function writeAiSettings(ai: AutopilotAi): void {
+  fs.mkdirSync(dir(), { recursive: true });
+  // The endpoint key file stays only while an app that can use it is picked, and one app's settings never sit beside
+  // another's (Krypt Code may read opencode.json too, as the program it was made from).
+  if (!AIS[ai].endpoint) opencodeEndpoint(dir(), undefined);
+  for (const [id, file] of [['opencode', 'opencode.json'], ['krypt-code', 'krypt.json']] as const) if (id !== ai) fs.rmSync(path.join(dir(), file), { force: true });
   const own = AIS[ai].own;
   if (own) {
     for (const f of own.files(ownServers(ai))) {
@@ -310,12 +349,8 @@ function writeAiSettings(ai: AutopilotAi): void {
     }
     return;
   }
-  if (ai !== 'opencode') {
-    opencodeEndpoint(dir(), undefined);
-    return;
-  }
+  if (ai !== 'opencode') return;
   // With the user's own endpoint on, OpenCode runs on it (provider + model); otherwise on the model set in OpenCode itself.
-  fs.mkdirSync(dir(), { recursive: true });
   const ep = opencodeEndpoint(dir(), settings().endpoint);
   fs.writeFileSync(path.join(dir(), 'opencode.json'), `${JSON.stringify({ $schema: 'https://opencode.ai/config.json', permission: OPENCODE_TOOLS_ONLY, ...ep }, null, 2)}\n`, 'utf8');
 }
@@ -323,9 +358,12 @@ function writeAiSettings(ai: AutopilotAi): void {
 // Token cuts for Claude Code runs (token swarm, 2026-12-12: about 16k tokens off every helper call and 19k off every
 // main call). Only the built-in tools a run uses are loaded (--tools; the MCP tools stay), and no skills list
 // (--disable-slash-commands). Both flags are asked of this computer's Claude Code (--help) before they go into a script:
-// an older version would refuse them and the run would not start.
-const RUN_TOOLS = ['Read', 'Grep', 'ToolSearch', 'WebSearch', 'WebFetch'];
-let ccFlags = { tools: false, slash: false, at: 0 };
+// an older version would refuse them and the run would not start. No Grep (2026-12-18): main used it 3 times in 8 runs,
+// helpers never, and its schema rode along on every call.
+const RUN_TOOLS = ['Read', 'ToolSearch', 'WebSearch', 'WebFetch'];
+// --effort (2026-12-18): the run's thinking level is pinned instead of taken from the user's own Claude Code setting
+// (an effortLevel there, or Fable's own default, reached every run without anyone choosing it). Probed the same way.
+let ccFlags = { tools: false, slash: false, effort: false, at: 0 };
 async function probeClaude(bin: string, pre: string[]): Promise<void> {
   if (Date.now() - ccFlags.at < 6 * 3_600_000) return;
   // Never throws: a failed probe only leaves the flags off. An npm install is a .cmd shim that execFile refuses without
@@ -341,9 +379,9 @@ async function probeClaude(bin: string, pre: string[]): Promise<void> {
       }
     });
     const tools = /--tools\b/.test(help);
-    ccFlags = { tools, slash: /--disable-slash-commands\b/.test(help), at: tools ? Date.now() : 0 };
+    ccFlags = { tools, slash: /--disable-slash-commands\b/.test(help), effort: /--effort\b/.test(help), at: tools ? Date.now() : 0 };
   } catch {
-    ccFlags = { tools: false, slash: false, at: 0 };
+    ccFlags = { tools: false, slash: false, effort: false, at: 0 };
   }
 }
 /** Settings every Claude Code run gets: helpers cannot start helpers of their own (the main run still can), no
@@ -354,6 +392,20 @@ const CC_ENV: Array<[string, string]> = [
   ['CLAUDE_CODE_DISABLE_WORKFLOWS', '1'],
   ['CLAUDE_CODE_DISABLE_CRON', '1'],
 ];
+/** What a script being written now is for, when it is written before the settings are saved (enableNow). */
+let pending: Pick<AutopilotSettings, 'saver' | 'tier' | 'effort' | 'helperEffort'> | undefined;
+const effortSettings = (): AutopilotSettings => ({ ...settings(), ...pending });
+/**
+ * CC_ENV plus the effort settings. Helpers think at their own level (CLAUDE_CODE_SUBAGENT_EFFORT, Claude Code 2.1.315
+ * and later; an older one ignores it). With --effort on the start line, a CLAUDE_CODE_EFFORT_LEVEL the user set is
+ * taken away for the run: it would override --effort and the helpers' level both (null = removed).
+ */
+function ccEnv(): Array<[string, string | null]> {
+  const e = runEfforts(effortSettings());
+  return [...CC_ENV, ['CLAUDE_CODE_SUBAGENT_EFFORT', e.helpers], ...(ccFlags.effort ? [['CLAUDE_CODE_EFFORT_LEVEL', null] as [string, null]] : [])];
+}
+const ccEnvPs = (): string[] => ccEnv().map(([k, v]) => (v === null ? `$env:${k}=$null` : `$env:${k}='${v}'`));
+const ccEnvSh = (): string[] => ccEnv().map(([k, v]) => (v === null ? `unset ${k}` : `export ${k}=${v}`));
 
 /** Everything after the program on a run's start line. Codex gets its unattended settings, and Krypt Editor's when it is connected there. */
 function runArgs(ai: AutopilotAi, pick: string[], pinned: string[]): string[] {
@@ -364,7 +416,9 @@ function runArgs(ai: AutopilotAi, pick: string[], pinned: string[]): string[] {
   const helpers = helpersOn({ ...settings(), ai });
   const args = ai === 'claude' && helpers ? AIS[ai].args.map((x, i, all) => (all[i - 1] === '--allowedTools' ? `${x},Agent,Task` : x)) : AIS[ai].args;
   const trim = ai === 'claude' ? [...(ccFlags.tools ? ['--tools', [...(helpers ? ['Agent'] : []), ...RUN_TOOLS].join(',')] : []), ...(ccFlags.slash ? ['--disable-slash-commands'] : [])] : [];
-  return [...args, ...trim, ...codex, ...pick, ...pinned, ...own];
+  // The run's own thinking level (usage tier, the user's pick, the token saver): Claude Code only, when it has --effort.
+  const effort = ai === 'claude' && ccFlags.effort ? ['--effort', runEfforts(effortSettings()).main] : [];
+  return [...args, ...trim, ...effort, ...codex, ...pick, ...pinned, ...own];
 }
 
 const where = (name: string): Promise<string | null> => findBin(name);
@@ -394,7 +448,7 @@ const psQuote = (s: string): string => `'${s.replace(/['\u2018\u2019\u201A\u201B
 /** The schedule belongs to the app, not to one profile: each profile only says whether the runs work on it. */
 export function settings(): AutopilotSettings {
   const s = profiles.autopilot();
-  return { on: !!s?.on, ai: s?.ai ?? 'claude', times: s?.times?.length ? s.times : DEFAULT_TIMES, picked: s?.picked, pickedOn: s?.pickedOn, model: s?.model && MODEL_NAME.test(s.model) ? s.model : undefined, saver: !!s?.saver, ...(s?.tier && USAGE_TIERS[s.tier] ? { tier: s.tier } : {}), ...(typeof s?.extraRuns === 'number' && s.extraRuns >= 0 ? { extraRuns: Math.round(s.extraRuns) } : {}), ...(s?.limitModel && MODEL_NAME.test(s.limitModel) ? { limitModel: s.limitModel } : {}), ...(s?.helpers === false ? { helpers: false } : {}), ...(s?.helperModel && MODEL_NAME.test(s.helperModel) ? { helperModel: s.helperModel } : {}), ...(s?.endpoint?.baseUrl && s.endpoint.model ? { endpoint: s.endpoint } : {}) };
+  return { on: !!s?.on, ai: s?.ai ?? 'claude', times: s?.times?.length ? s.times : DEFAULT_TIMES, picked: s?.picked, pickedOn: s?.pickedOn, model: s?.model && MODEL_NAME.test(s.model) ? s.model : undefined, ...(saverLevel(s?.saver) !== 'off' ? { saver: saverLevel(s?.saver) as 'lean' | 'strong' } : {}), ...(isEffort(s?.effort) ? { effort: s.effort } : {}), ...(isEffort(s?.helperEffort) ? { helperEffort: s.helperEffort } : {}), ...(s?.tier && USAGE_TIERS[s.tier] ? { tier: s.tier } : {}), ...(typeof s?.extraRuns === 'number' && s.extraRuns >= 0 ? { extraRuns: Math.round(s.extraRuns) } : {}), ...((s?.ai ?? 'claude') === 'claude' && s?.limitModel && MODEL_NAME.test(s.limitModel) ? { limitModel: s.limitModel } : {}), ...(s?.helpers === false ? { helpers: false } : {}), ...(s?.helperModel && MODEL_NAME.test(s.helperModel) ? { helperModel: s.helperModel } : {}), ...(s?.endpoint?.baseUrl && s.endpoint.model ? { endpoint: s.endpoint } : {}) };
 }
 
 const toMin = (t: string): number => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
@@ -464,7 +518,7 @@ function winAiLine(ai: AutopilotAi, bin: string, args: string[], prompt: string,
   const argv = args.map(winArg).join(' ');
   // The plan's usage limit (ai-limit.txt, written by the hub): skip the run, or start it on the backup model.
   const flag = AIS[ai].modelFlag;
-  const fbModel = flag ? backup : undefined;
+  const fbModel = flag && backup ? `${AIS[ai].modelPrefix ?? ''}${backup}` : undefined;
   // An npm launcher (.cmd) goes through cmd.exe; /s keeps the quotes inside as they are.
   const viaCmd = /\.(cmd|bat)$/i.test(bin);
   const file = viaCmd ? `"$env:SystemRoot\\System32\\cmd.exe"` : psQuote(bin);
@@ -479,10 +533,11 @@ function winAiLine(ai: AutopilotAi, bin: string, args: string[], prompt: string,
     // Claude Code in print mode stops the run's helper agents 10 minutes after its own last turn: a run that hands a
     // platform to a helper and waits for it then lost that work (2026-12-12: a Short went up and was never logged).
     `$env:CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS='${BG_WAIT_MS}'`,
-    ...(ai === 'claude' ? CC_ENV.map(([k, v]) => `$env:${k}='${v}'`) : []),
+    ...(ai === 'claude' ? ccEnvPs() : []),
     `$ArgLine=${psQuote(line)}`,
     `$log=$env:LOG.Trim('"');$err="$log.err";$out=${json ? `$env:OUT.Trim('"')` : '"$log.out"'};$stop='';$code=1`,
-    `$u=0;try{$u=[int64](Get-Content -LiteralPath ${psQuote(limitFile())} -TotalCount 1)}catch{}`,
+    // Only a limit this AI app hit counts (its id is line 5; a file written before that has none and was Claude Code's).
+    `$u=0;try{$l=@(Get-Content -LiteralPath ${psQuote(limitFile())} -TotalCount 5);$a='claude';if($l.Count -ge 5 -and $l[4].Trim()){$a=$l[4].Trim()};if($a -eq '${ai}'){$u=[int64]$l[0]}}catch{}`,
     ...(fbModel
       ? [
           `$fb=1;function Fb{$script:fb=0;$script:ArgLine=${viaCmd ? `$ArgLine -replace ' ${flag} [^\\s\\x22]+','' -replace '"$',' ${flag} ${fbModel}"'` : `($ArgLine -replace ' ${flag} [^\\s\\x22]+','')+' ${flag} ${fbModel}'`}}`,
@@ -525,10 +580,13 @@ function winAiLine(ai: AutopilotAi, bin: string, args: string[], prompt: string,
   return out;
 }
 
-/** The model a run switches to once the plan's limit is used up (the user's pick; none = skip the run). */
+/**
+ * The model a run switches to once the plan's limit is used up (the user's pick; none = skip the run). Claude Code
+ * only: the pick is a Claude model, and another app (Krypt Code: krypt/<name>) would be started on a model it lacks.
+ */
 function backupModel(ai: AutopilotAi): string | undefined {
   const m = settings().limitModel;
-  return m && AIS[ai].modelFlag && MODEL_NAME.test(m) ? m : undefined;
+  return ai === 'claude' && m && AIS[ai].modelFlag && MODEL_NAME.test(m) ? m : undefined;
 }
 
 /** A plain-text note of how the AI is started (its start line itself is encoded): older scripts are found by it. */
@@ -559,9 +617,9 @@ function scriptsInUse(): boolean {
 }
 
 /** Write the prompt and the script the scheduled task starts. */
-async function writeFiles(ai: AutopilotAi, model?: string, saver?: boolean): Promise<string> {
+async function writeFiles(ai: AutopilotAi, model?: string, saver?: AutopilotSettings['saver'] | SaverLevel): Promise<string> {
   // The model name goes into a script: only a plain name gets there.
-  const pick = model && AIS[ai].modelFlag && MODEL_NAME.test(model) ? [AIS[ai].modelFlag!, model] : [];
+  const pick = modelPick(ai, model);
   const found = await whereAi(ai);
   if (!found) throw new Error(`${AIS[ai].name} is not installed on this computer (or not on PATH).`);
   const { bin, pre } = await startOf(ai, found);
@@ -585,7 +643,8 @@ async function writeFiles(ai: AutopilotAi, model?: string, saver?: boolean): Pro
   rewriteLater = false;
   // Prompts written for profiles that no longer take part.
   for (const f of fs.readdirSync(dir())) if (/^run-(prompt|mcp|part)-[a-z0-9_]+\.(md|json|cmd)$/.test(f) && !(multi && targets.some((p) => f === `run-prompt-${p.id}.md` || (sideBySide(ai) && (f === `run-mcp-${p.id}.json` || f === `run-part-${p.id}.cmd`))))) fs.rmSync(path.join(dir(), f), { force: true });
-  const prompt = runPrompt();
+  // The app being written for, not the saved one: it is saved after the files are (audit 2026-12-19).
+  const prompt = runPrompt({ ...settings(), ai });
   for (const p of targets) fs.writeFileSync(promptFile(multi, p.id), multi ? `${profileHeader(p.id, p.name, sideBySide(ai))}${prompt}` : prompt, 'utf8');
   if (process.platform === 'darwin') return writeShScript(ai, bin, pre, pick, saver, multi, targets, chrome);
   const q = (s: string): string => `"${s.replace(/%/g, '%%')}"`;
@@ -614,8 +673,8 @@ async function writeFiles(ai: AutopilotAi, model?: string, saver?: boolean): Pro
       `echo Run started %DATE% %TIME% with ${AIS[ai].name}${multi ? ` for profile ${shown}` : ''} > %LOG%`,
       // An app that answers in JSON writes it to its own file beside the report (the hub reads both); anything it says on the side still lands in the report.
       ...(AIS[ai].json ? [`set OUT=${q(logsDir()).slice(0, -1)}\\run-%STAMP%${multi ? `--${p.id}` : ''}.json"`] : []),
-      // Token saver: the app summarises its conversation at this size instead of letting it grow.
-      ...(saver && AIS[ai].saverEnv ? [`set ${AIS[ai].saverEnv}=${SAVER_WINDOW}`] : []),
+      // Token saver (Lean and Strong): the app summarises its conversation at this size at the latest (a safety net).
+      ...(saverLevel(saver) !== 'off' && AIS[ai].saverEnv ? [`set ${AIS[ai].saverEnv}=${SAVER_WINDOW}`] : []),
       winAiNote(ai),
       winAiLine(ai, bin, [...pre, ...runArgs(ai, pick, pinned)], prompt, LIMIT_MIN),
       `echo ${AIS[ai].name} exited with code %ERRORLEVEL% >> %LOG%`,
@@ -698,7 +757,8 @@ const shq = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
  */
 function shRunLines(ai: AutopilotAi, bin: string, pre: string[], pick: string[], pinned: string[], input: string, out: string, limitMin: number): string[] {
   const flag = AIS[ai].modelFlag;
-  const fb = backupModel(ai);
+  const fb0 = backupModel(ai);
+  const fb = fb0 ? `${AIS[ai].modelPrefix ?? ''}${fb0}` : undefined;
   const cmd = (p: string[]): string => `${shq(bin)} ${[...pre, ...runArgs(ai, p, pinned)].map(shq).join(' ')} ${input} ${out} &`;
   const start = [
     'T0=$(date +%s)',
@@ -714,7 +774,8 @@ function shRunLines(ai: AutopilotAi, bin: string, pre: string[], pick: string[],
   ];
   const outFile = AIS[ai].json ? '"$OUT"' : '"$LOG"';
   return [
-    `LIMIT_UNTIL=$(head -n 1 ${shq(limitFile())} 2>/dev/null | tr -cd 0-9); RUNWITH=main; CODE=0`,
+    // Only a limit this AI app hit counts (its id is line 5; a file written before that has none and was Claude Code's).
+    `LIMIT_UNTIL=$(head -n 1 ${shq(limitFile())} 2>/dev/null | tr -cd 0-9); LIMIT_APP=$(sed -n 5p ${shq(limitFile())} 2>/dev/null | tr -cd a-z-); [ -n "$LIMIT_APP" ] || LIMIT_APP=claude; [ "$LIMIT_APP" = ${ai} ] || LIMIT_UNTIL=; RUNWITH=main; CODE=0`,
     `if [ -n "$LIMIT_UNTIL" ] && [ "$(date +%s)000" -lt "$LIMIT_UNTIL" ]; then ${fb ? `RUNWITH=fb; echo "The AI plan's limit is still used up: this run uses ${fb} until it resets." >> "$LOG"` : `RUNWITH=skip; echo "Skipped: the AI plan's limit is still used up. Runs start again when it resets (Home says when)." >> "$LOG"`}; fi`,
     'if [ "$RUNWITH" != skip ]; then',
     'while :; do',
@@ -732,14 +793,14 @@ function shRunLines(ai: AutopilotAi, bin: string, pre: string[], pick: string[],
   ];
 }
 
-function writeShScript(ai: AutopilotAi, bin: string, pre: string[], pick: string[], saver: boolean | undefined, multi: boolean, targets: Array<{ id: string; name: string }>, chrome: boolean): string {
+function writeShScript(ai: AutopilotAi, bin: string, pre: string[], pick: string[], saver: AutopilotSettings['saver'] | SaverLevel, multi: boolean, targets: Array<{ id: string; name: string }>, chrome: boolean): string {
   const lines = [
     '#!/bin/bash',
     '# Krypt Marketo autopilot: one unattended run. Written by Krypt Marketo (Autopilot page); turning autopilot on again rewrites it.',
     `cd ${shq(dir())} || exit 1`,
     `export PATH=${shq(unixPath(bin))}`,
     `export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=${BG_WAIT_MS}`,
-    ...(ai === 'claude' ? CC_ENV.map(([k, v]) => `export ${k}=${v}`) : []),
+    ...(ai === 'claude' ? ccEnvSh() : []),
     `touch ${shq(SCHED_FLAG)}`,
     ...SH_WAIT_EXTRA,
     'STAMP=$(date +%Y-%m-%d_%H%M)',
@@ -759,7 +820,7 @@ function writeShScript(ai: AutopilotAi, bin: string, pre: string[], pick: string
       `LOG=${shq(base)}"$STAMP"${shq(`${suffix}.txt`)}`,
       `echo "Run started $(date) with ${AIS[ai].name}${multi ? ` for profile ${shown}` : ''}" > "$LOG"`,
       ...(AIS[ai].json ? [`OUT=${shq(base)}"$STAMP"${shq(`${suffix}.json`)}`] : []),
-      ...(saver && AIS[ai].saverEnv ? [`export ${AIS[ai].saverEnv}=${SAVER_WINDOW}`] : []),
+      ...(saverLevel(saver) !== 'off' && AIS[ai].saverEnv ? [`export ${AIS[ai].saverEnv}=${SAVER_WINDOW}`] : []),
       // In the background with a watchdog: a run is stopped after LIMIT_MIN, like the Windows task's time limit.
       ...shRunLines(ai, bin, pre, pick, pinnedArgs(ai, p.id), shInput(ai, promptFile(multi, p.id)), out, LIMIT_MIN),
       `echo "${AIS[ai].name} exited with code $CODE" >> "$LOG"`,
@@ -930,7 +991,7 @@ function warnLongChain(times: string[], tier?: UsageTier): void {
   if (n * each > gap) deps.log(`autopilot: warning: ${n} profiles run one after another (about ${n * each} min in all), longer than the ${gap} min between two start times, so the next start is skipped while the chain is still going. Each profile in its own window, fewer profiles in the runs or fewer start times avoid it.`);
 }
 
-async function enableNow(input: { ai: AutopilotAi; times: string[]; keepMinutes?: boolean; /** '' = the AI app's own setting; left out = as it was. */ model?: string; /** Left out = as it was. */ saver?: boolean; /** Left out = as it was. */ tier?: UsageTier }): Promise<AutopilotStatus> {
+async function enableNow(input: { ai: AutopilotAi; times: string[]; keepMinutes?: boolean; /** '' = the AI app's own setting; left out = as it was. */ model?: string; /** Left out = as it was. */ saver?: SaverLevel; /** Left out = as it was. */ tier?: UsageTier; /** The user's effort picks go: the tier's levels apply (a new tier was picked). */ tierEfforts?: boolean }): Promise<AutopilotStatus> {
   if (!SUPPORTED) throw new Error('Autopilot runs on Windows and macOS only for now.');
   const times =[...new Set(input.times.map((t) => t.trim()).filter((t) => TIME.test(t)))].sort();
   if (!times.length) throw new Error('Pick at least one time (HH:MM).');
@@ -938,18 +999,26 @@ async function enableNow(input: { ai: AutopilotAi; times: string[]; keepMinutes?
   const prev = settings();
   // A model name belongs to one AI app: switching apps goes back to the new app's own setting.
   const model = input.model === undefined ? (input.ai === prev.ai ? prev.model : undefined) : input.model.trim() || undefined;
-  const saver = input.saver === undefined ? !!prev.saver : input.saver;
+  const saver = input.saver === undefined ? saverLevel(prev.saver) : input.saver;
   const tier = input.tier ?? prev.tier;
+  const efforts: { effort?: EffortLevel; helperEffort?: EffortLevel } = input.tierEfforts ? {} : { ...(prev.effort ? { effort: prev.effort } : {}), ...(prev.helperEffort ? { helperEffort: prev.helperEffort } : {}) };
   if (model && !MODEL_NAME.test(model)) throw new Error('That is not a model name: letters, digits, dots and dashes only.');
-  const cmd = await writeFiles(input.ai, model, saver);
+  // The script is written before the settings are saved: its effort levels come from the new ones.
+  pending = { saver: saver === 'off' ? undefined : saver, tier, effort: efforts.effort, helperEffort: efforts.helperEffort };
+  let cmd: string;
+  try {
+    cmd = await writeFiles(input.ai, model, saver);
+  } finally {
+    pending = undefined;
+  }
   warnLongChain(times, tier);
   // A profile change rewrites the run but leaves today's start minutes where they are.
   const same = input.keepMinutes && prev.picked?.length === times.length && prev.times.join() === times.join() && prev.pickedOn === todayStr();
   const picked = same ? prev.picked! : pickMinutes(times, prev.on ? prev : undefined);
   if (MAC) {
     await scheduleMac(cmd, picked);
-    profiles.setAutopilot({ on: true, ai: input.ai, times, picked, pickedOn: todayStr(), ...(model ? { model } : {}), ...(saver ? { saver: true } : {}), ...(tier ? { tier } : {}), ...(prev.extraRuns !== undefined ? { extraRuns: prev.extraRuns } : {}), ...(prev.limitModel ? { limitModel: prev.limitModel } : {}), ...(prev.helpers === false ? { helpers: false } : {}), ...(prev.helperModel ? { helperModel: prev.helperModel } : {}), ...(prev.endpoint ? { endpoint: prev.endpoint } : {}) });
-    deps.log(`autopilot on (launchd): ${input.ai}${model ? ` (${model})` : ''}${saver ? ' (token saver)' : ''}${tier ? ` (${tier} tier)` : ''} at ${times.join(', ')} (today's minutes ${picked.join(', ')})`);
+    profiles.setAutopilot({ on: true, ai: input.ai, times, picked, pickedOn: todayStr(), ...(model ? { model } : {}), ...(saver !== 'off' ? { saver } : {}), ...(tier ? { tier } : {}), ...efforts, ...(prev.extraRuns !== undefined ? { extraRuns: prev.extraRuns } : {}), ...(prev.limitModel ? { limitModel: prev.limitModel } : {}), ...(prev.helpers === false ? { helpers: false } : {}), ...(prev.helperModel ? { helperModel: prev.helperModel } : {}), ...(prev.endpoint ? { endpoint: prev.endpoint } : {}) });
+    deps.log(`autopilot on (launchd): ${input.ai}${model ? ` (${model})` : ''}${saver !== 'off' ? ` (token saver ${saver})` : ''}${tier ? ` (${tier} tier)` : ''} at ${times.join(', ')} (today's minutes ${picked.join(', ')})`);
     return status();
   }
   const user =`${process.env.USERDOMAIN ?? os.hostname()}\\${process.env.USERNAME ?? os.userInfo().username}`;
@@ -963,8 +1032,8 @@ async function enableNow(input: { ai: AutopilotAi; times: string[]; keepMinutes?
   ].join('\n');
   const r = await powershell(script);
   if (!r.ok || !/ok\s*$/.test(r.out)) throw new Error(`Windows did not accept the scheduled task: ${r.out.slice(0, 300)}`);
-  profiles.setAutopilot({ on: true, ai: input.ai, times, picked, pickedOn: todayStr(), ...(model ? { model } : {}), ...(saver ? { saver: true } : {}), ...(tier ? { tier } : {}), ...(prev.extraRuns !== undefined ? { extraRuns: prev.extraRuns } : {}), ...(prev.limitModel ? { limitModel: prev.limitModel } : {}), ...(prev.helpers === false ? { helpers: false } : {}), ...(prev.helperModel ? { helperModel: prev.helperModel } : {}), ...(prev.endpoint ? { endpoint: prev.endpoint } : {}) });
-  deps.log(`autopilot on: ${input.ai}${model ? ` (${model})` : ''}${saver ? ' (token saver)' : ''}${tier ? ` (${tier} tier)` : ''} at ${times.join(', ')} (today's minutes ${picked.join(', ')})`);
+  profiles.setAutopilot({ on: true, ai: input.ai, times, picked, pickedOn: todayStr(), ...(model ? { model } : {}), ...(saver !== 'off' ? { saver } : {}), ...(tier ? { tier } : {}), ...efforts, ...(prev.extraRuns !== undefined ? { extraRuns: prev.extraRuns } : {}), ...(prev.limitModel ? { limitModel: prev.limitModel } : {}), ...(prev.helpers === false ? { helpers: false } : {}), ...(prev.helperModel ? { helperModel: prev.helperModel } : {}), ...(prev.endpoint ? { endpoint: prev.endpoint } : {}) });
+  deps.log(`autopilot on: ${input.ai}${model ? ` (${model})` : ''}${saver !== 'off' ? ` (token saver ${saver})` : ''}${tier ? ` (${tier} tier)` : ''} at ${times.join(', ')} (today's minutes ${picked.join(', ')})`);
   return status();
 }
 
@@ -992,7 +1061,7 @@ export const enable = (input: Parameters<typeof enableNow>[0]): Promise<Autopilo
 export const disable = (): Promise<AutopilotStatus> => oneAtATime(disableNow);
 export const setModel = (model: string): Promise<AutopilotStatus> => oneAtATime(() => setModelNow(model));
 
-/** OpenCode on the user's own endpoint, or back on OpenCode's own model (null). A key of '' keeps the saved one. */
+/** OpenCode or Krypt Code on the user's own endpoint, or back on the app's own model (null). A key of '' keeps the saved one. */
 export const setEndpoint = (input: { endpoint: AutopilotEndpoint | null; key?: string }): Promise<AutopilotStatus> =>
   oneAtATime(async () => {
     const e = input.endpoint ? { ...input.endpoint, baseUrl: cleanBase(input.endpoint.baseUrl), model: String(input.endpoint.model ?? '').trim() } : null;
@@ -1005,17 +1074,40 @@ export const setEndpoint = (input: { endpoint: AutopilotEndpoint | null; key?: s
     await endpointKey.load();
     const { endpoint: _old, ...rest } = settings();
     profiles.setAutopilot({ ...rest, ...(e ? { endpoint: { ...(e.provider ? { provider: e.provider } : {}), ...(e.name ? { name: e.name } : {}), baseUrl: e.baseUrl, model: e.model } } : {}) });
-    // The run folder's OpenCode settings follow at once (a scheduled run reads them from there).
-    if (fs.existsSync(dir())) writeAiSettings(settings().ai);
+    // The run folder's settings follow at once (a scheduled run reads them from there). Krypt Code's start line names
+    // the picked model, which the endpoint replaces: its script is written again.
+    const now = settings();
+    if (now.on && SUPPORTED && AIS[now.ai].endpoint && now.model) await enableNow({ ai: now.ai, times: now.times, keepMinutes: true });
+    else if (fs.existsSync(dir())) writeAiSettings(now.ai);
     deps.log(e ? `autopilot endpoint: ${e.baseUrl} ${e.model}` : 'autopilot endpoint off');
     return status();
   });
-/** Token saver on or off. Saved either way; with autopilot on, the run is rewritten now. */
-export const setSaver = (on: boolean): Promise<AutopilotStatus> =>
+/** Token saver level (Off, Lean, Strong; true = Lean for older callers). Saved either way; with autopilot on, the run is rewritten now. */
+export const setSaver = (level: SaverLevel | boolean): Promise<AutopilotStatus> =>
   oneAtATime(async () => {
+    const lvl = typeof level === 'boolean' ? (level ? 'lean' : 'off') : saverLevel(level);
     const s = settings();
-    if (s.on && SUPPORTED) return enableNow({ ai: s.ai, times: s.times, keepMinutes: true, saver: !!on });
-    profiles.setAutopilot({ ...s, saver: !!on });
+    if (s.on && SUPPORTED) return enableNow({ ai: s.ai, times: s.times, keepMinutes: true, saver: lvl });
+    const { saver: _old, ...rest } = s;
+    profiles.setAutopilot({ ...rest, ...(lvl !== 'off' ? { saver: lvl } : {}) });
+    deps.log(`token saver: ${lvl}`);
+    return status();
+  });
+
+/**
+ * Claude Code: how hard the run itself and its helpers think ('' = the usage tier's level; left out = as it is). The
+ * token saver still holds them at medium (runEfforts). With autopilot on, the run is rewritten now.
+ */
+export const setEffort = (input: { main?: EffortLevel | ''; helpers?: EffortLevel | '' }): Promise<AutopilotStatus> =>
+  oneAtATime(async () => {
+    const cur = settings();
+    const { effort: _e, helperEffort: _h, ...rest } = cur;
+    const main = input.main === undefined ? cur.effort : input.main || undefined;
+    const helpers = input.helpers === undefined ? cur.helperEffort : input.helpers || undefined;
+    profiles.setAutopilot({ ...rest, ...(main ? { effort: main } : {}), ...(helpers ? { helperEffort: helpers } : {}) });
+    deps.log(`effort: run ${main ?? 'tier'}, helpers ${helpers ?? 'tier'}`);
+    const s = settings();
+    if (s.on && SUPPORTED) return enableNow({ ai: s.ai, times: s.times, keepMinutes: true });
     return status();
   });
 
@@ -1047,8 +1139,8 @@ export const setLimitModel = (model: string): Promise<AutopilotStatus> =>
   });
 
 /**
- * Pick a usage tier: it sets the model (Claude Code only; another app keeps its own), the run times and the token
- * saver to the tier's, and from then on get_today sizes each run to it. With autopilot on, the run is rewritten now.
+ * Pick a usage tier: it sets the model (Claude Code only; another app keeps its own), the run times, the token saver
+ * and the effort levels to the tier's, and from then on get_today sizes each run to it. With autopilot on, the run is rewritten now.
  */
 export const setTier = (tier: UsageTier): Promise<AutopilotStatus> =>
   oneAtATime(async () => {
@@ -1056,9 +1148,10 @@ export const setTier = (tier: UsageTier): Promise<AutopilotStatus> =>
     if (!t) throw new Error(`No usage tier "${tier}".`);
     const s = settings();
     const model = s.ai === 'claude' ? t.model : s.model;
-    if (s.on && SUPPORTED) return enableNow({ ai: s.ai, times: t.times, model: model ?? '', saver: t.saver, tier });
-    const { model: _old, ...rest } = s;
-    profiles.setAutopilot({ ...rest, times: t.times, saver: t.saver, tier, ...(model ? { model } : {}) });
+    // The tier's effort levels too: the user's own picks go (like the model).
+    if (s.on && SUPPORTED) return enableNow({ ai: s.ai, times: t.times, model: model ?? '', saver: t.saver, tier, tierEfforts: true });
+    const { model: _old, saver: _sv, effort: _e, helperEffort: _h, ...rest } = s;
+    profiles.setAutopilot({ ...rest, times: t.times, ...(t.saver !== 'off' ? { saver: t.saver } : {}), tier, ...(model ? { model } : {}) });
     deps.log(`usage tier: ${tier}`);
     return status();
   });
@@ -1153,14 +1246,28 @@ export async function runNow(want?: AutopilotAi): Promise<AutopilotStatus> {
 // ── Goal-driven extra runs ─────────────────────────────────────────────────
 // Between the scheduled runs, a short run starts by itself when posts are still owed today and a platform's spacing
 // allows one now (shared/extraRuns.ts). It posts and answers comments on those platforms, nothing else, and only
-// while the hub is open (each run opens it). Off with the token saver on, and never more a day than the user's number.
+// while the hub is open (each run opens it). Off on the Strong token saver (saverStopsExtras), and never more a day
+// than the user's number.
+
+/**
+ * Why the token saver keeps extra runs off now, or ''. Lean leaves them alone (the user, 2026-12-18). Strong stops
+ * them: it is the level for a plan that runs out, and an extra run is a whole session of its own (about $0.6 at API
+ * prices, most of it the fresh start's cache write) for one post, the same trade as Strong's fewer platforms a run.
+ * The Low and Medium tiers keep them off with any level on, as they had them before levels (a $20 plan).
+ */
+function saverStopsExtras(s: AutopilotSettings): string {
+  const lvl = saverLevel(s.saver);
+  if (lvl === 'strong') return 'Off on the Strong token saver (each extra run is a whole run of its own on your AI plan).';
+  if (lvl === 'lean' && (s.tier === 'low' || s.tier === 'medium')) return `Off on the ${USAGE_TIERS[s.tier].label} usage tier while the token saver is on (extra runs use more of your AI plan).`;
+  return '';
+}
 
 export const EXTRA_PROMPT = `This is a short goal-driven extra run of Krypt Marketo, between the scheduled runs. Nobody is watching. It started because posts are still owed today and a platform's spacing between posts allows one now.
 
-1. get_overview, then get_today. Its EXTRA RUN line is the plan: post on the platforms marked THIS RUN (one post on each), then answer new comments and replies on the account's own posts there. Nothing else: no inbox sweep, no engagement goal, no metrics, no learning step, no Krypt follow or repost.
-2. Post what is ready first (get_today lists the ready reels and what went where). On X and Threads a text post works: one sharp take or a stat, checked against its source on the web (WebSearch and WebFetch, or your app's own web search). Make at most one new reel, only when a platform needs a video and nothing ready fits, researched and checked like any reel. Never post the same thing twice on a platform.
+1. get_today first. Its EXTRA RUN line is the plan: post on the platforms marked THIS RUN (one post on each), then answer new comments and replies on the account's own posts there. Nothing else: no inbox sweep, no engagement goal, no metrics, no learning step, no Krypt follow or repost. Then get_overview with for set to the first platform marked THIS RUN: in an extra run its answer has the rules for posting on every platform of this run, and they are binding.
+2. Post what is ready first (get_today lists the ready reels and what went where). On X and Threads a text post works: one sharp take or a stat, checked against its source on the web (WebSearch and WebFetch, or your app's own web search). Make at most one new reel, only when a platform needs a video and nothing ready fits, researched and checked like any reel: before create_reel, call get_overview once more without for (it has the rules for making one) and list_formats with the style get_today names. Never post the same thing twice on a platform.
 3. Anything only the user can do (a sign-in, a security check, a passcode, an approval card that is still waiting): skip that platform and put it in the report. A posting flow that fails twice: stop on that platform and put the exact error in the report.
-4. Stop within about ${EXTRA_RUN_MIN} minutes (the run is stopped at ${EXTRA_KILL_MIN}). Last step: browser_close for each account (no site).
+4. Stop within about ${EXTRA_RUN_MIN} minutes (the run is stopped at ${EXTRA_KILL_MIN}). The hub closes the run's tabs itself when it ends.
 
 End with a short report, plain text: one line per platform you posted on (with the link), anything that needs the user (start that line with NEEDS YOU).
 `;
@@ -1172,7 +1279,7 @@ const extraPromptFile = (multi: boolean, id: string): string => path.join(dir(),
 async function writeExtra(): Promise<string> {
   const s = settings();
   const ai = s.ai;
-  const pick = s.model && AIS[ai].modelFlag && MODEL_NAME.test(s.model) ? [AIS[ai].modelFlag!, s.model] : [];
+  const pick = modelPick(ai, s.model);
   const found = await whereAi(ai);
   if (!found) throw new Error(`${AIS[ai].name} is not installed on this computer (or not on PATH).`);
   const { bin, pre } = await startOf(ai, found);
@@ -1198,7 +1305,7 @@ async function writeExtra(): Promise<string> {
       `cd ${shq(dir())} || exit 1`,
       `export PATH=${shq(unixPath(bin))}`,
       `export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=${BG_WAIT_MS}`,
-      ...(ai === 'claude' ? CC_ENV.map(([k, v]) => `export ${k}=${v}`) : []),
+      ...(ai === 'claude' ? ccEnvSh() : []),
       `touch ${shq(flag)}`,
       // The path has spaces on a Mac (Application Support): quoted inside the trap's own quotes.
       `trap ${shq(`rm -f ${shq(flag)}`)} EXIT`,
@@ -1277,7 +1384,8 @@ export function extraPlan(now = Date.now()): { max: number; today: number; note:
   const today = Math.max(extrasToday().length, started.day === todayStr() ? started.n : 0);
   const base = { max, today, due: [] as PostOwed[] };
   if (!s.on) return { ...base, note: 'Autopilot is off.' };
-  if (s.saver) return { ...base, note: 'Off while the token saver is on (extra runs use more of your AI plan).' };
+  const blocked = saverStopsExtras(s);
+  if (blocked) return { ...base, note: blocked };
   if (max <= 0) return { ...base, note: 'Off (0 a day).' };
   if (profiles.count() > 1 && !profiles.autopilotList().some((p) => p.id === profiles.activeId())) return { ...base, note: 'This profile is not in the runs (Multi run page).' };
   if (tries.day !== todayStr()) tries = { day: todayStr(), by: new Map() };
@@ -1311,7 +1419,7 @@ export function extraPlan(now = Date.now()): { max: number; today: number; note:
 
 /**
  * Whether a run will be going between two times today (posting time, shared/postTime.ts): a scheduled run that
- * starts in it, or an extra run that can still start in it (autopilot on, no token saver, extras left today, and
+ * starts in it, or an extra run that can still start in it (autopilot on, no token saver that stops them, extras left today, and
  * the window between the day's first run and the extra-run cutoff).
  */
 export function runsBetween(from: number, to: number): { scheduled?: string; extra: boolean } {
@@ -1329,7 +1437,7 @@ export function runsBetween(from: number, to: number): { scheduled?: string; ext
   const sched = starts.find((m) => m >= a && m < b);
   const max = s.extraRuns ?? EXTRA_RUNS_DEFAULT;
   const used = Math.max(extrasToday().length, started.day === todayStr() ? started.n : 0);
-  const extra = !s.saver && max > 0 && used < max && !!starts.length && b > starts[0] && a <= Math.min(starts[starts.length - 1] + EXTRA_AFTER_LAST_MIN, 23 * 60 + 30);
+  const extra = !saverStopsExtras(s) && max > 0 && used < max && !!starts.length && b > starts[0] && a <= Math.min(starts[starts.length - 1] + EXTRA_AFTER_LAST_MIN, 23 * 60 + 30);
   return { ...(sched !== undefined ? { scheduled: toTime(sched) } : {}), extra };
 }
 
@@ -1517,7 +1625,9 @@ function sideOutput(side: string): RunOutput {
 
 function reportOf(file: string): AutopilotReport {
   const full = path.join(logsDir(), file);
-  const log = fs.readFileSync(full, 'utf8');
+  // Colour codes an app prints to a terminal (OpenCode and Krypt Code do, even into a file) are taken out.
+  // eslint-disable-next-line no-control-regex
+  const log = fs.readFileSync(full, 'utf8').replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '');
   const st = fs.statSync(full);
   const ended = /^Run ended/m.test(log);
   const running = !ended && Date.now() - st.mtimeMs < LIVE_MIN * 60_000;
@@ -1635,6 +1745,7 @@ export function reportRunning(file: string): boolean {
 // A run that hits the plan's limit ends at once ("You've hit your Fable limit · resets Dec 11, 6am"). The hub keeps
 // until when in ai-limit.txt (ms since 1970 on the first line): the run scripts read it before starting the AI and
 // skip the run, or start it on the model the user picked for this (Autopilot page). Gone once that time is past.
+// The limit is the plan of the AI app that hit it (its id on line 5): runs of another app go on as usual.
 
 const limitFile = (): string => path.join(dir(), 'ai-limit.txt');
 /** The runs already counted for a limit: once one resets, the same run is never read as a new hit (it was, every hour). */
@@ -1673,7 +1784,28 @@ function endedOnLimit(file: string): boolean {
     return true;
   }
 }
-type LimitState = { until: number; line: string; model?: string; report: string };
+type LimitState = { until: number; line: string; model?: string; report: string; ai: AutopilotAi };
+
+/** The AI app a run report was made with (its first line names it); Claude Code when it cannot be told. */
+function reportAi(file: string): AutopilotAi {
+  // Read from the file itself: a long report's text is cut from the front.
+  let first = '';
+  try {
+    // The report list gives full paths (endedOnLimit opens them as they are): joined to logsDir they never opened,
+    // so every limit was put down to Claude Code (audit 2026-12-19).
+    const fd = fs.openSync(path.isAbsolute(file) ? file : path.join(logsDir(), file), 'r');
+    try {
+      const buf = Buffer.alloc(400);
+      first = buf.toString('utf8', 0, fs.readSync(fd, buf, 0, 400, 0)).split(/\r?\n/, 1)[0] ?? '';
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    /* Claude Code, as before */
+  }
+  const hit = (Object.entries(AIS) as Array<[AutopilotAi, AiApp]>).find(([, a]) => `${first} `.includes(` with ${a.name} `));
+  return hit ? hit[0] : 'claude';
+}
 
 /** The limit message at the start of the AI app's final JSON result (group 1 is the message). */
 const LIMIT_RESULT_RE = '"result"\\s*:\\s*"((?:You(?:\'|\\\\u2019|\\u2019)ve hit your|You have hit your|Claude AI usage limit reached|(?:5-hour|session|weekly|usage) limit reached)[^"\\r\\n]{0,150})';
@@ -1682,9 +1814,11 @@ const LIMIT_LINE_RE = '(?m)^\\s*((?:You(?:\'|\\u2019)ve hit your|You have hit yo
 
 function readLimit(): LimitState | null {
   try {
-    const [until, report, model, ...line] = fs.readFileSync(limitFile(), 'utf8').split(/\r?\n/);
+    // Line 5 is the AI app; a file written before it was kept has none, and only Claude Code's runs wrote one then.
+    const [until, report, model, line, app] = fs.readFileSync(limitFile(), 'utf8').split(/\r?\n/);
     const u = Number(until);
-    return Number.isFinite(u) && u > 0 ? { until: u, report: report ?? '', model: model || undefined, line: line.join(' ').trim() } : null;
+    const ai = app && app.trim() in AIS ? (app.trim() as AutopilotAi) : 'claude';
+    return Number.isFinite(u) && u > 0 ? { until: u, report: report ?? '', model: model || undefined, line: (line ?? '').trim(), ai } : null;
   } catch {
     return null;
   }
@@ -1696,10 +1830,15 @@ export function limitNow(): LimitState | null {
   return l && l.until > Date.now() ? l : null;
 }
 
-function limitView(): NonNullable<AutopilotStatus['limit']> {
-  const l = limitNow()!;
-  const fb = settings().limitModel;
-  return { until: new Date(l.until).toISOString(), line: l.line, ...(l.model ? { model: l.model } : {}), ...(fb && AIS[settings().ai].modelFlag ? { fallback: fb } : {}) };
+/** The limit while it holds for this AI app's runs (another app's plan does not stop them). */
+const limitFor = (ai: AutopilotAi): LimitState | null => {
+  const l = limitNow();
+  return l && l.ai === ai ? l : null;
+};
+
+function limitView(l: LimitState): NonNullable<AutopilotStatus['limit']> {
+  const fb = backupModel(l.ai);
+  return { until: new Date(l.until).toISOString(), line: l.line, ...(l.model ? { model: l.model } : {}), ...(fb ? { fallback: fb } : {}) };
 }
 
 /**
@@ -1732,9 +1871,9 @@ export function checkLimit(): { change: 'new' | 'over' | null; limit: LimitState
     markLimitSeen(r.file);
     // A restart on the backup model already shows the first try ended on the limit (its output was overwritten by the backup's).
     if (!/^Started again with /m.test(r.text) && !endedOnLimit(r.file)) continue;
-    const next: LimitState = { until: hit.until, line: hit.line, model: hit.model, report: r.file };
+    const next: LimitState = { until: hit.until, line: hit.line, model: hit.model, report: r.file, ai: reportAi(r.file) };
     try {
-      fs.writeFileSync(limitFile(), `${next.until}\n${next.report}\n${next.model ?? ''}\n${next.line.replace(/\s+/g, ' ')}\n`, 'utf8');
+      fs.writeFileSync(limitFile(), `${next.until}\n${next.report}\n${next.model ?? ''}\n${next.line.replace(/\s+/g, ' ')}\n${next.ai}\n`, 'utf8');
     } catch {
       /* the scripts then just run and hit it again */
     }
@@ -1745,7 +1884,7 @@ export function checkLimit(): { change: 'new' | 'over' | null; limit: LimitState
 }
 
 /** An extra run would only hit the limit again: none starts until it resets, unless a backup model is picked. */
-const limitBlocks = (): boolean => !!limitNow() && !(settings().limitModel && AIS[settings().ai].modelFlag);
+const limitBlocks = (): boolean => !!limitFor(settings().ai) && !backupModel(settings().ai);
 
 export function newestRun(): AutopilotReport | null {
   try {
@@ -1930,6 +2069,38 @@ export async function signIn(ai: AutopilotAi): Promise<string> {
   return file;
 }
 
+/**
+ * The models of the user's Krypt plan, as Krypt Code lists them ("krypt models": one provider/model a line), asked at
+ * most every 6 hours and never waited for: the page shows the last list and the next status has the new one.
+ */
+let kryptSeen: { at: number; bin: string; list: string[] } | null = null;
+function kryptModels(bin: string): string[] {
+  if (kryptSeen && kryptSeen.bin === bin && Date.now() - kryptSeen.at < 6 * 3_600_000) return kryptSeen.list;
+  const seen = { at: Date.now(), bin, list: kryptSeen?.bin === bin ? kryptSeen.list : [] };
+  kryptSeen = seen;
+  // Nothing listed (not signed in, no plan, or it could not be started): asked again in a few minutes.
+  const retry = (): void => void (seen.at = Date.now() - 6 * 3_600_000 + 5 * 60_000);
+  // Never throws: a .cmd or .bat launcher is refused by execFile without a shell (spawn EINVAL, thrown at once), so it is
+  // started the way probeClaude starts one, and anything else that goes wrong only leaves the last list.
+  void (async () => {
+    try {
+      const st = await launcher(bin);
+      const [cmd, args] = st.viaCmd ? [process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `""${bin}" models"`]] : [st.cmd, [...st.pre, 'models']];
+      execFile(cmd, args, { windowsHide: true, timeout: 60_000, windowsVerbatimArguments: !!st.viaCmd, env: binEnv(bin, st.env), cwd: os.tmpdir() }, (_err, out) => {
+        const list = String(out ?? '')
+          .split(/\r?\n/)
+          .map((l) => /^krypt\/(\S+)$/.exec(l.trim())?.[1] ?? '')
+          .filter((m) => MODEL_NAME.test(m));
+        if (list.length) seen.list = list;
+        else retry();
+      });
+    } catch {
+      retry();
+    }
+  })();
+  return seen.list;
+}
+
 type TaskInfo = { registered: boolean; nextRun?: string; lastRun?: string; lastResult?: number; state?: string };
 /** The scheduled task's state as last asked (status() is polled every 15-60 s all day). */
 let taskSeen: { at: number; task: TaskInfo } | null = null;
@@ -1944,7 +2115,10 @@ export async function status(): Promise<AutopilotStatus> {
       const p = await whereAi(id);
       // Only the one that is used is asked whether it is signed in (asking starts the program).
       const signedIn = id === 'claude' && p && s.ai === 'claude' ? await claudeSignedIn(p) : null;
-      return { id, name: AIS[id].name, found: !!p, path: p ?? undefined, client: AIS[id].client, note: AIS[id].note, ...(AIS[id].own ? { selfConnects: true } : {}), ...(signedIn === null ? {} : { signedIn }) };
+      // Krypt Code's models only while it is the saved app (its model picker works only then): asking starts the 270 MB
+      // krypt-cli, which every user who merely has Krypt Code installed paid for once a minute.
+      const models = id === 'krypt-code' && p ? (s.ai === 'krypt-code' ? kryptModels(p) : kryptSeen?.bin === p ? kryptSeen.list : undefined) : undefined;
+      return { id, name: AIS[id].name, found: !!p, path: p ?? undefined, client: AIS[id].client, note: AIS[id].note, ...(AIS[id].own ? { selfConnects: true } : {}), ...(AIS[id].endpoint ? { endpoint: true } : {}), ...(models?.length ? { models } : {}), ...(signedIn === null ? {} : { signedIn }) };
     }),
   );
   let task: TaskInfo = { registered: false };
@@ -1965,9 +2139,11 @@ export async function status(): Promise<AutopilotStatus> {
   if (task !== taskSeen?.task) taskSeen = { at: Date.now(), task };
   const rs = reports();
   // Every finished run goes into the usage ledger once.
-  for (const r of rs) if (r.ended && r.usage) usage.addRun({ ...r.usage, ...(s.saver && AIS[s.ai].saverEnv ? { saver: true } : {}), ...(s.tier ? { tier: s.tier } : {}) });
+  // With the saver level and the effort levels it ran on, so a level's effect can be measured later.
+  const eff = runEfforts(s);
+  for (const r of rs) if (r.ended && r.usage) usage.addRun({ ...r.usage, ...(s.saver && AIS[s.ai].saverEnv ? { saver: saverLevel(s.saver) as 'lean' | 'strong' } : {}), ...(s.tier ? { tier: s.tier } : {}), ...(s.ai === 'claude' ? { ...(ccFlags.effort ? { effort: eff.main } : {}), helperEffort: eff.helpers } : {}) });
   await endpointKey.load();
-  return { supported, ...s, endpointKey: !!endpointKey.get(), on: s.on && task.registered, ais: ais.map((a) => ({ ...a, picksModel: !!AIS[a.id].modelFlag, measured: !!AIS[a.id].json, saves: !!AIS[a.id].saverEnv })), task, running: rs.some((r) => r.running), reports: rs, usage: usage.recent(30), folder: dir(), prompt: runPrompt(s), ...(limitNow() ? { limit: limitView() } : {}), extra: (({ max, today, note }) => ({ max, today, note }))(extraPlan()), profiles: profiles.count() > 1 ? profiles.autopilotList().map((p) => p.name) : undefined };
+  return { supported, ...s, endpointKey: !!endpointKey.get(), on: s.on && task.registered, ais: ais.map((a) => ({ ...a, picksModel: !!AIS[a.id].modelFlag, measured: !!AIS[a.id].json, saves: !!AIS[a.id].saverEnv })), task, running: rs.some((r) => r.running), reports: rs, usage: usage.recent(30), folder: dir(), prompt: runPrompt(s), ...(limitFor(s.ai) ? { limit: limitView(limitFor(s.ai)!) } : {}), extra: (({ max, today, note }) => ({ max, today, note }))(extraPlan()), profiles: profiles.count() > 1 ? profiles.autopilotList().map((p) => p.name) : undefined };
 }
 
 /**

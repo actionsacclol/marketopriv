@@ -773,20 +773,32 @@ export function reviewPack(id: string, fields: Record<string, unknown>, past: St
   const last = past[past.length - 1];
   const flow = townFlowNotes(fields);
   return [
-    past.length < REVIEW_ROUNDS ? `WRITERS' ROOM for ${id}: round ${past.length + 1} of at most ${REVIEW_ROUNDS}.` : `WRITERS' ROOM for ${id}: extra round ${past.length + 1} (after ${REVIEW_ROUNDS} rounds the story may render anyway; this one is only to make it better).`,
-    'If you can start a helper agent (the Agent or Task tool), give everything below this line to a fresh one and use its answer; otherwise read it yourself as someone who has never seen it.',
-    '---',
+    `${reviewRound(id, past)} You are the fresh reader: read it as someone who has never seen it.`,
     EDITOR_BRIEF,
     last ? `The last review asked for: ${last.fixes.join(' | ') || '(nothing)'}. Check that the rewrite did it.` : '',
     flow.length ? `What the hub counted (warnings to weigh, not orders): ${flow.join(' ')}` : '',
     `THE STORY (${n} sentences, ${words} words; [place] = where it happens):`,
     lines.join('\n'),
-    `Answer with: the ${REVIEW_KEYS.length} scores (${REVIEW_KEYS.join(', ')}), the fixes, and the verdict.`,
-    '---',
-    `Then review_story again with id "${id}", verdict, scores and fixes. On rewrite: make the fixes (update_reel), then review_story for the next round.`,
+    `Then save your review: review_story with id "${id}", verdict, the ${REVIEW_KEYS.length} scores (${REVIEW_KEYS.join(', ')}) and the fixes. Answer in a few lines: the verdict and the fixes.`,
   ]
     .filter(Boolean)
     .join('\n');
+}
+
+const reviewRound = (id: string, past: StoryReview[]): string =>
+  past.length < REVIEW_ROUNDS ? `WRITERS' ROOM for ${id}: round ${past.length + 1} of at most ${REVIEW_ROUNDS}.` : `WRITERS' ROOM for ${id}: extra round ${past.length + 1} (after ${REVIEW_ROUNDS} rounds the story may render anyway; this one is only to make it better).`;
+
+/**
+ * The writer's call (review_story with no verdict): who reads the story. A fresh helper gets a one-line prompt and
+ * fetches the pack itself, so the writer never copies the whole story and the editor's brief into it (token plan B2).
+ */
+export function reviewStart(id: string, past: StoryReview[]): string {
+  return [
+    reviewRound(id, past),
+    `If you can start a helper agent (the Agent or Task tool), start a fresh one whose whole prompt is: Call review_story with id "${id}" and reader: true, and do what it says. Its answer gives the verdict and the fixes (it saves the review itself).`,
+    `Otherwise call review_story with id "${id}" and reader: true yourself, and read it as someone who has never seen it.`,
+    'On rewrite: make the fixes (update_reel), then review_story for the next round.',
+  ].join('\n');
 }
 
 /** Why a town reel cannot render yet in the writers' room, or '' when it can. */

@@ -4,6 +4,7 @@ import type { Action } from '@shared/character';
 import type { DuoSet } from '@shared/duo';
 import { perfNow } from '../lib/perf';
 import { applyPose, buildRig, makeRenderer, poseAt, type Rig } from './char3d';
+import { gpuUsed, onGpuIdle } from './kit/gpuIdle';
 
 // The room duo reels play in: a person (the asker, left) and the AI character (right) behind a desk, low-poly and
 // lit like a small set. Three rooms share the desk and the characters and differ in the back wall, the colours and
@@ -371,6 +372,7 @@ function dress(rig: Rig, color: string): void {
 export function renderDuo(f: DuoFrame): DuoOut {
   const fast = perfNow().fast3d;
   const key = `${f.skin}|${fast}`;
+  gpuUsed();
   if (stage && stage.key !== key) {
     stage.renderer.dispose();
     stage.renderer.forceContextLoss();
@@ -439,3 +441,11 @@ export function renderDuo(f: DuoFrame): DuoOut {
   };
   return { canvas: st.renderer.domElement, a: head(st.a), b: head(st.b) };
 }
+
+// Three minutes without a render: give this module's graphics memory back (src/render/kit/gpuIdle.ts).
+onGpuIdle('duo', () => {
+  if (!stage) return;
+  stage.renderer.dispose();
+  stage.renderer.forceContextLoss();
+  stage = null;
+});

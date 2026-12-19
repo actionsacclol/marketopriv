@@ -3,6 +3,7 @@ import { languageOf } from '../shared/languages';
 import * as profiles from './profiles';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { ChatStep, KipState } from '../shared/types';
 import * as usage from './usage';
@@ -15,7 +16,7 @@ import * as agent from './agent';
 // Kip: the hub's own manager, the small purple character from its videos. The
 // user chats with him on the Kip page; he works through the same Marketo tools
 // any connected AI gets. His brain is one of the user's own AI apps (Claude Code,
-// Codex, Gemini CLI, Cursor's or GitHub Copilot's command-line agent, opencode: kipEngines.ts), started
+// Codex, Gemini CLI, Cursor's or GitHub Copilot's command-line agent, opencode, Krypt Code: kipEngines.ts), started
 // without a window for each message and resumed by session id, so he remembers
 // the conversation and runs on the user's plan: no API key. He is given
 // Marketo's tools (plus Krypt Editor's and the web). With none of those apps, he
@@ -114,6 +115,14 @@ let found: { at: number; bins: Record<string, string | null> } = { at: 0, bins: 
 let pick = 'auto';
 /** The AI app the saved conversation was held in. */
 let sessionEngine = '';
+/** How big that conversation was after its last message, in tokens (0 = not known). */
+let ctx = 0;
+/** When its last message ended (ms; 0 = not known). */
+let lastAt = 0;
+/** The model it was held on ('' = the app's own default; undefined = not known, from before this was saved). */
+let sessionModel: string | undefined;
+/** A recap made for a new conversation that has not started yet (kept until the program gives it an id). */
+let carry = '';
 const SESSION_ID = /^[\w-]{8,80}$/;
 let n = 0;
 /** Goes up with every new conversation, so a message stopped by one cannot write into the next. */
@@ -136,8 +145,11 @@ const file = (): string => path.join(deps.dir(), 'chat.json');
 
 function load(): void {
   try {
-    const j = JSON.parse(fs.readFileSync(file(), 'utf8')) as { session?: string; steps?: ChatStep[]; pick?: string; engine?: string; keyMsgs?: agent.LoopMessage[] };
+    const j = JSON.parse(fs.readFileSync(file(), 'utf8')) as { session?: string; steps?: ChatStep[]; pick?: string; engine?: string; keyMsgs?: agent.LoopMessage[]; ctx?: number; lastAt?: number; model?: string };
     session = typeof j.session === 'string' && SESSION_ID.test(j.session) ? j.session : null;
+    ctx = typeof j.ctx === 'number' && j.ctx > 0 ? j.ctx : 0;
+    lastAt = typeof j.lastAt === 'number' && j.lastAt > 0 ? j.lastAt : 0;
+    sessionModel = typeof j.model === 'string' ? j.model : undefined;
     pick = validPick(j.pick) ? j.pick : 'auto';
     // (Chats saved before he could use other AI apps were all held in Claude Code.)
     sessionEngine = typeof j.engine === 'string' && (j.engine === KEY_ID || kipEngine(j.engine)) ? j.engine : 'claude';
@@ -154,7 +166,7 @@ function save(): void {
   try {
     fs.mkdirSync(deps.dir(), { recursive: true });
     // Pictures stay out of the file: they are large, and the tools can show them again.
-    fs.writeFileSync(file(), JSON.stringify({ pick, engine: sessionEngine, session, keyMsgs: keptKeyMsgs(), steps: steps.slice(-MAX_STEPS).map(({ images: _images, ...s }) => s) }));
+    fs.writeFileSync(file(), JSON.stringify({ pick, engine: sessionEngine, session, ctx, lastAt, ...(sessionModel !== undefined ? { model: sessionModel } : {}), keyMsgs: keptKeyMsgs(), steps: steps.slice(-MAX_STEPS).map(({ images: _images, ...s }) => s) }));
   } catch (e) {
     deps.log('warn', `kip: could not save the chat (${String((e as Error).message)})`);
   }
@@ -187,6 +199,9 @@ function brain(): { id: string; name: string; cli?: KipEngine } | null {
   if (c) return { id: c.id, name: c.name, cli: c };
   return pick === 'auto' && agent.keyModel() ? { id: KEY_ID, name: keyName() } : null;
 }
+
+/** Kip is answering a message right now. */
+export const working = (): boolean => busy;
 
 export function state(): KipState {
   const bridge = deps.bridge();
@@ -317,6 +332,139 @@ function brief(input: unknown): string {
   }
 }
 
+// ── Token cuts for Claude Code (token report 2026-12-18, E3 + E4) ──────────
+
+/**
+ * This computer's Claude Code takes --tools and --disable-slash-commands: asked of its --help the way the runs ask
+ * (autopilot.ts probeClaude), because an older version would refuse the flags and not start. Kept 6 hours when found,
+ * 10 minutes when not (so an old version is not asked on every message).
+ */
+let ccFlags = { tools: false, slash: false, at: 0, bin: '' };
+async function probeClaude(bin: string): Promise<{ tools: boolean; slash: boolean }> {
+  if (ccFlags.bin === bin && Date.now() - ccFlags.at < (ccFlags.tools ? 6 * 3_600_000 : 10 * 60_000)) return ccFlags;
+  // Never throws: a failed probe only leaves the flags off. A .cmd launcher goes through cmd.exe, as the message does.
+  try {
+    const st = await launcher(bin);
+    const [cmd, args] = st.viaCmd ? [process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `""${bin}" --help"`]] : [st.cmd, [...st.pre, '--help']];
+    const help = await new Promise<string>((resolve) => {
+      try {
+        execFile(cmd, args, { windowsHide: true, timeout: 20_000, windowsVerbatimArguments: !!st.viaCmd, env: binEnv(bin, st.env) }, (_err, stdout, stderr) => resolve(`${stdout ?? ''}${stderr ?? ''}`));
+      } catch {
+        resolve('');
+      }
+    });
+    ccFlags = { tools: /--tools\b/.test(help), slash: /--disable-slash-commands\b/.test(help), at: Date.now(), bin };
+  } catch {
+    ccFlags = { tools: false, slash: false, at: Date.now(), bin };
+  }
+  return ccFlags;
+}
+
+/** A long pause: Claude Code's cache of the conversation is gone, so the next message would write all of it again. */
+const IDLE_MS = 55 * 60_000;
+/** Only a conversation this big (tokens) is worth starting over after a pause; a small one costs little to carry on. */
+const BIG_CTX = 60_000;
+/** The recap a new conversation starts with: about this many of the last messages, and at most about 3k tokens. */
+const RECAP_MESSAGES = 14;
+const RECAP_CHARS = 11_000;
+/** The note in the chat when he starts over (a tool-style line, as the chat shows its other steps). */
+const FRESH_TOOL = 'New chat';
+const REEL_ID = /\breel_[0-9a-z]{6,}\b/gi;
+
+/**
+ * For a chat saved before its size was kept: the size and time of Kip's last own call in Claude Code's file for the
+ * conversation (<config>/projects/<Kip's folder with every other sign a dash>/<id>.jsonl). Null when it is not there.
+ */
+function ccSessionSize(sid: string): { tokens: number; at: number } | null {
+  try {
+    const base = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+    const f = path.join(base, 'projects', deps.dir().replace(/[^a-zA-Z0-9]/g, '-'), `${sid}.jsonl`);
+    const st = fs.statSync(f);
+    // The end of the file is enough (tool results with pictures make it large).
+    const len = Math.min(st.size, 2_000_000);
+    const buf = Buffer.alloc(len);
+    const fd = fs.openSync(f, 'r');
+    try {
+      fs.readSync(fd, buf, 0, len, st.size - len);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const lines = buf.toString('utf8').split('\n');
+    // (The first line may be cut in half when only the end was read.)
+    for (let i = lines.length - 1; i >= (len < st.size ? 1 : 0); i--) {
+      if (!lines[i].includes('"assistant"')) continue;
+      let j: { type?: string; isSidechain?: boolean; message?: { usage?: Record<string, unknown> } };
+      try {
+        j = JSON.parse(lines[i]) as typeof j;
+      } catch {
+        continue;
+      }
+      const u = j.type === 'assistant' && !j.isSidechain ? j.message?.usage : undefined;
+      if (!u) continue;
+      const v = (k: string): number => (typeof u[k] === 'number' ? (u[k] as number) : 0);
+      return { tokens: v('input_tokens') + v('cache_read_input_tokens') + v('cache_creation_input_tokens') + v('output_tokens'), at: st.mtimeMs };
+    }
+  } catch {
+    /* no file: nothing known */
+  }
+  return null;
+}
+
+/**
+ * The end of the chat so far, for a new conversation's first message: the last messages (oldest first), tool calls in
+ * between as one short line each run of them, with the reel ids they named. About 3k tokens at most.
+ */
+function recapOf(before: ChatStep[]): string {
+  const out: string[] = [];
+  let size = 0;
+  let said = 0;
+  let toolNames: string[] = [];
+  const reels = new Set<string>();
+  const cut = (t: string, max: number): string => {
+    const s = t.replace(/\s+/g, ' ').trim();
+    return s.length > max ? `${s.slice(0, max)}…` : s;
+  };
+  const add = (line: string): boolean => {
+    if (size + line.length > RECAP_CHARS) return false;
+    out.push(line);
+    size += line.length + 1;
+    return true;
+  };
+  const flush = (): boolean => {
+    if (!toolNames.length && !reels.size) return true;
+    const counts = new Map<string, number>();
+    for (const t of toolNames) counts.set(t, (counts.get(t) ?? 0) + 1);
+    const list = [...counts].reverse().map(([t, k]) => (k > 1 ? `${t} x${k}` : t)).join(', ');
+    const ok = add(`(tools: ${list}${reels.size ? `; reels: ${[...reels].slice(0, 8).join(', ')}` : ''})`);
+    toolNames = [];
+    reels.clear();
+    return ok;
+  };
+  for (let i = before.length - 1; i >= 0 && said < RECAP_MESSAGES; i--) {
+    const s = before[i];
+    if (s.role === 'tool') {
+      if (s.tool === FRESH_TOOL) continue;
+      toolNames.push(s.tool ?? 'tool');
+      for (const m of s.text.match(REEL_ID) ?? []) reels.add(m);
+      continue;
+    }
+    if (!flush()) break;
+    const line = s.role === 'user' ? `User: ${cut(s.text, 1200)}` : s.role === 'assistant' ? `Kip: ${cut(s.text, 900)}` : `(error: ${cut(s.text, 200)})`;
+    if (!add(line)) break;
+    if (s.role !== 'error') said++;
+  }
+  flush();
+  return out.reverse().join('\n');
+}
+
+/** The local time, for Claude Code without its shell (it used to ask the shell). */
+function localTime(): string {
+  const d = new Date();
+  const p = (v: number): string => String(v).padStart(2, '0');
+  const off = -d.getTimezoneOffset();
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())} (UTC${off >= 0 ? '+' : '-'}${p(Math.floor(Math.abs(off) / 60))}:${p(Math.abs(off) % 60)})`;
+}
+
 export async function send(text: string): Promise<void> {
   const said = String(text ?? '').trim();
   if (!said || busy) return;
@@ -334,10 +482,41 @@ export async function send(text: string): Promise<void> {
   busy = true;
   stopped = false;
   const mine = talk;
+  const before = steps.slice();
   push({ role: 'user', text: said });
   // A conversation belongs to the program it was held in: another one starts its own.
-  if (sessionEngine !== eng.id) session = null;
+  if (sessionEngine !== eng.id) {
+    session = null;
+    ctx = 0;
+  }
   sessionEngine = eng.id;
+  const model = eng.takesModel ? deps.model() : undefined;
+  // A new conversation with a short recap instead of carrying on: after a long pause with a big conversation (its cache
+  // is gone, so carrying on writes all of it again), or when the model changed (the new model has no cache of it either).
+  // His standing rules are in the hub's playbook, so they come along anyway.
+  let recap = '';
+  if (session) {
+    if (!ctx && eng.id === 'claude') {
+      const was = ccSessionSize(session);
+      if (was) {
+        ctx = was.tokens;
+        lastAt ||= was.at;
+      }
+    }
+    const newModel = !!eng.takesModel && sessionModel !== undefined && sessionModel !== (model ?? '');
+    const idle = !!lastAt && Date.now() - lastAt > IDLE_MS && ctx > BIG_CTX;
+    if (newModel || idle) {
+      deps.log('info', `kip: starting a new ${eng.name} conversation with a recap (${newModel ? `model ${sessionModel || 'default'} -> ${model || 'default'}` : `${Math.round((Date.now() - lastAt) / 60_000)} min idle, about ${Math.round(ctx / 1000)}k tokens`})`);
+      recap = recapOf(before);
+      session = null;
+      ctx = 0;
+      push({ role: 'tool', tool: FRESH_TOOL, text: newModel ? 'Started a fresh chat for the new model; recap kept' : 'Started a fresh chat to save tokens; recap kept', state: 'ok' });
+    }
+  }
+  // The new conversation never got going (an error before it had an id): the next message carries the recap instead.
+  if (!recap && !session && carry) recap = carry;
+  carry = recap;
+  const recapNote = recap ? `(From the hub, not the user: this is a new conversation, started to save tokens. Your standing rules are in the hub's playbook as always. The end of the earlier conversation, oldest first:\n${recap}\n)\n\n` : '';
   const tools = new Map<string, ChatStep>();
   const seenText = new Set<string>();
   const mem: Record<string, unknown> = {};
@@ -352,7 +531,10 @@ export async function send(text: string): Promise<void> {
   };
   const onEvent = (ev: KipEvent): void => {
     if (ev.t === 'session') {
-      if (SESSION_ID.test(ev.id)) session = ev.id;
+      if (SESSION_ID.test(ev.id)) {
+        session = ev.id;
+        carry = '';
+      }
     } else if (ev.t === 'text') {
       if (ev.delta) {
         answered = true;
@@ -385,7 +567,8 @@ export async function send(text: string): Promise<void> {
     } else if (ev.t === 'error') errText = ev.text;
     else if (ev.t === 'final') {
       if (!answered) say(ev.text);
-    } else if (ev.t === 'usage') usage.addChat(ev.model, ev.input, ev.output, ev.cached); // What this message used, for the Usage page.
+    } else if (ev.t === 'usage') usage.addKip(ev.model, { input: ev.input, output: ev.output, cacheRead: ev.cached, cacheWrite: ev.cacheWrite ?? 0 }); // What this message used, for the Usage page.
+    else if (ev.t === 'context') ctx = ev.tokens;
   };
   try {
     const dir = deps.dir();
@@ -414,14 +597,17 @@ export async function send(text: string): Promise<void> {
     const during = [deps.runGoing() ? DURING_RUN : '', edNote].filter(Boolean).join(' ');
     const flat = (parts: string[]): string => parts.filter(Boolean).join('\n').replace(/\s*\n\s*/g, ' ');
     const fresh = !session;
-    const L = eng.launch({ dir, session, fresh: randomUUID(), model: eng.takesModel ? deps.model() : undefined, system: eng.id === 'claude' ? flat([WHO, langLine(), during]) : flat([WHO, langLine(), NO_WINDOW]), servers });
+    const cc = eng.id === 'claude' ? await probeClaude(bin) : undefined;
+    const L = eng.launch({ dir, session, fresh: randomUUID(), model, system: eng.id === 'claude' ? flat([WHO, langLine(), during]) : flat([WHO, langLine(), NO_WINDOW]), servers, ...(cc ? { cc } : {}) });
     for (const f of L.files ?? []) {
       const p = path.join(dir, f.file);
       fs.mkdirSync(path.dirname(p), { recursive: true });
       fs.writeFileSync(p, f.text);
     }
     // Programs with no place for standing instructions get them in front of a conversation's first message.
-    const prompt = L.lead ? [fresh ? `${flat([WHO, langLine(), NO_WINDOW])}\n\n` : '', during ? `(From the hub, not the user: ${during})\n\n` : '', fresh ? `The user says:\n${said}` : said].join('') : said;
+    // (Claude Code without its shell gets the local time from the hub: he used to ask the shell for it.)
+    const clock = cc?.tools ? `(From the hub, not the user: local time ${localTime()}.)\n\n` : '';
+    const prompt = L.lead ? [fresh ? `${flat([WHO, langLine(), NO_WINDOW])}\n\n` : '', recapNote, during ? `(From the hub, not the user: ${during})\n\n` : '', fresh ? `The user says:\n${said}` : said].join('') : `${recapNote}${clock}${said}`;
     if (L.session) session = L.session;
     // A message as an argument is safe only when the program is started directly: never through cmd.exe.
     if (L.argPrompt && start.viaCmd) throw new Error(`Kip could not start ${eng.name}: he found only its .cmd launcher (${path.basename(bin)}) and not the program behind it. Install ${eng.name} again with its own installer.`);
@@ -490,11 +676,19 @@ export async function send(text: string): Promise<void> {
     child = null;
     busy = false;
     for (const t of tools.values()) if (t.state === 'running') t.state = stopped ? 'ok' : 'error';
+    // When this message ended, and on which model: the next one may start a new conversation (see above).
+    if (mine === talk) {
+      lastAt = Date.now();
+      sessionModel = model ?? '';
+    }
     if (mine === talk && stopped) steps.push({ id: id(), role: 'error', text: 'Stopped.' });
     else if (mine === talk && errText) {
       // A conversation the program no longer has: start a new one next time instead of failing again.
       const gone = /(session|thread|conversation|rollout|chat)\b.{0,40}(not found|does not exist|no longer|invalid)|no (saved |previous )?(session|conversation|rollout|thread|chat)s? found|invalid session/i.test(errText);
-      if (gone) session = null;
+      if (gone) {
+        session = null;
+        ctx = 0;
+      }
       // In the log too (Export logs): the chat is the only other place a failed message shows.
       deps.log('warn', `kip: ${eng.name} did not answer: ${errText.replace(/\s+/g, ' ').slice(0, 300)}`);
       const signedOut = /not logged in|\/login|log ?in required|sign.?in|unauthori[sz]ed|not authenticated|authentication (is )?required|set an auth method|\b401\b/i.test(errText);
@@ -603,6 +797,10 @@ export function reset(): void {
   if (child) kill(child);
   keyAbort?.abort();
   session = null;
+  ctx = 0;
+  lastAt = 0;
+  sessionModel = undefined;
+  carry = '';
   keyMsgs = [];
   steps = [];
   save();

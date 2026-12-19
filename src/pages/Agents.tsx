@@ -1,11 +1,20 @@
 import { loc } from '../i18n';
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, FolderOpen, MessageSquare, Plug, RefreshCw } from 'lucide-react';
+import { Check, Copy, ExternalLink, FolderOpen, MessageSquare, Plug, RefreshCw, Zap } from 'lucide-react';
 import type { ClientInfo } from '@shared/types';
 import { KEY_CAN, canOf, type AppCan } from '@shared/aiApps';
 import { Card, GhostButton, Page, PrimaryButton, Section, Toggle } from '../components/ui';
 import { useApp } from '../state/store';
 import { cls } from '../lib/format';
+
+/** Krypt's own AI apps (electron/mcp/clients.ts ids), shown first: the app, then the command line. */
+export const KRYPT_APPS = ['krypt-desktop', 'krypt-code'];
+
+/** The order AI apps are listed in: Krypt's own first, then connected, then installed. */
+export const appOrder = (a: ClientInfo, b: ClientInfo): number => {
+  const k = (c: ClientInfo): number => (KRYPT_APPS.includes(c.id) ? KRYPT_APPS.indexOf(c.id) : KRYPT_APPS.length);
+  return k(a) - k(b) || Number(b.connected) - Number(a.connected) || Number(b.detected) - Number(a.detected);
+};
 
 /** What an AI app does with Marketo: three small marks (you chat with it, Kip, autopilot) and what to use instead. */
 export function AppCanLine({ can }: { can: AppCan | undefined }) {
@@ -100,6 +109,38 @@ export default function Agents() {
             </Card>
           </Section>
 
+          {/* Krypt's own apps first (user, 2026-12-15: "like claude desktop and claude code, we have krypt code GUI and CLI.
+              towards the top"), then Krypt Agent for saving tokens in everyday AI use. No "Coming soon" (user, 2026-12-18). */}
+          <Section
+            title="Krypt"
+            description="Krypt Code, as an app or in the terminal, set up in one click. Both run on one Krypt plan with every model."
+            actions={
+              <GhostButton small onClick={() => void window.marketo.app.openExternal('https://krypt.cc/code')}>
+                <ExternalLink className="h-3.5 w-3.5" /> krypt.cc/code
+              </GhostButton>
+            }
+          >
+            <Card padded={false} className="divide-y divide-white/5">
+              {KRYPT_APPS.map((id) => clients.find((c) => c.id === id))
+                .filter((c): c is ClientInfo => !!c)
+                .map((c) => (
+                  <ClientRow key={c.id} c={c} onChanged={refresh} />
+                ))}
+              <div className="flex items-center gap-3 px-4 py-3">
+                <Zap className="h-4 w-4 shrink-0 text-krypt-purple" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-start gap-2 text-sm">
+                    <span className="font-medium">Krypt Agent</span>
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-krypt-muted">Get more out of your AI plan: Krypt's agent harness uses 50-60% fewer tokens for the same work. Same models, a smaller bill. Your own keys, local models or a Krypt Code plan.</div>
+                </div>
+                <GhostButton small onClick={() => void window.marketo.app.openExternal('https://krypt.cc/agent')}>
+                  <ExternalLink className="h-3.5 w-3.5" /> krypt.cc/agent
+                </GhostButton>
+              </div>
+            </Card>
+          </Section>
+
           <Section
             title="AI apps"
             description="Connect adds Krypt Marketo to the app's MCP settings (a backup of the file is kept next to it)."
@@ -110,7 +151,7 @@ export default function Agents() {
             }
           >
             <Card padded={false} className="divide-y divide-white/5">
-              {[...clients].sort((a, b) => Number(b.connected) - Number(a.connected) || Number(b.detected) - Number(a.detected)).map((c) => (
+              {[...clients].filter((c) => !KRYPT_APPS.includes(c.id)).sort((a, b) => Number(b.connected) - Number(a.connected) || Number(b.detected) - Number(a.detected)).map((c) => (
                 <ClientRow key={c.id} c={c} onChanged={refresh} />
               ))}
             </Card>

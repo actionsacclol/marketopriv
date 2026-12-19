@@ -14,12 +14,19 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { GRADE_SHADER } from './scene3d/stage';
 import { SKY_LOOKS, makeSky, type Sky } from './kit/sky';
 import { makeHills } from './kit/land';
+import { landmark } from './kit/landmarks';
+import { periodWear3d } from './kit/periodWear3d';
+import type { Era } from '@shared/eras';
+import { footRect, landmarkFoot } from './kit/footprint';
+import { histObject } from './kit/histObjects';
+import { histHeld } from './kit/histHeld';
+import { HIST_HELD, HIST_OBJECTS, type HistHeld, type HistObject } from '@shared/town';
 import { skipCutoutsInAO } from './kit/ao';
 import { setWaterFrame } from './kit/water';
 import { airFor, makeAir, type Air, type AirKind } from './kit/air';
 import { makeGrass, makeTree, setWind, type TreeKind } from './kit/foliage';
 import type { BloxMove } from '@shared/blox';
-import { DOOR_KNOCKS, THROW_RELEASE, TOWN_CROWD_MAX, TOWN_INDOORS, type TownForm, type TownTurn, townAutoLook, townLook, type TownFace, type TownHeld, type TownLook, type TownMood, type TownMove, type TownObject, type TownAnimal, isTownAnimal, type TownPlace, type TownThing, type TownThingMove } from '@shared/town';
+import { DOOR_KNOCKS, THROW_RELEASE, TOWN_CROWD_MAX, TOWN_MOVE_TOOL, TOWN_INDOORS, type TownForm, type TownTurn, townAutoLook, townLook, type TownFace, type TownHeld, type TownLook, type TownMood, type TownMove, type TownObject, type TownAnimal, isTownAnimal, type TownLandmark, type TownPlace, type TownThing, type TownThingMove } from '@shared/town';
 import { perfNow } from '../lib/perf';
 import { makeRenderer } from './char3d';
 import { WORLDS, WORLD_ENV, worldMood, type World, type WorldKit } from './townWorlds';
@@ -31,6 +38,7 @@ const isMadeSlot = (p: string): p is MadeSlot => (MADE_SLOTS as readonly string[
 import { cardFor, dropCard, flatLight, flatTint, paintFlat, type FlatCard, type FlatFace } from './flatPeople';
 import { animalCard, animalCollar, animalSize, animalSpec, herdSpots, paintAnimal, type AnimalCard } from './flatAnimals';
 import { KEYS, act, buildAvatar, canvasTex, faceTexture, full, hash, snap, type Act, type Avatar, type Eyes, type FaceExtra, type Kit, type Mouth } from './blox3d';
+import { gpuUsed, onGpuIdle } from './kit/gpuIdle';
 
 // The town: one small map with named places (a street of houses, the main character's front yard, a shop row, the
 // square with its town hall and clock tower, the school, a park, a hill over the town, the woods, and three rooms),
@@ -98,6 +106,14 @@ export const TOWN_SPOT: Record<TownPlace, { x: number; z: number }> = {
   diner: { x: 440, z: 300 },
   living: { x: 480, z: 300 },
   drive: { x: 520, z: 300 },
+  // The old rooms (2026-12-14).
+  tavern: { x: 560, z: 300 },
+  temple: { x: 600, z: 300 },
+  library: { x: 640, z: 300 },
+  hut: { x: 680, z: 300 },
+  smithy: { x: 720, z: 300 },
+  cabin: { x: 760, z: 300 },
+  warcamp: { x: 800, z: 300 },
 };
 
 /** A real seat in a place: where (from its spot), which way the one in it faces, and how high its top is (0 = the
@@ -110,6 +126,8 @@ export interface TownSeat {
 }
 /** The seats of the places that have them, best first (2026-12-13): whoever sits takes the next free one. */
 export const TOWN_SEATS: Partial<Record<TownPlace, TownSeat[]>> = {
+  // The six desk chairs, facing the board (2026-12-14: a class with nowhere to sit stood in a corner).
+  classroom: [-1.6, 0.8, -4].flatMap((x) => [-0.7, -2.2].map((z) => ({ x, z, yaw: 180, top: 0.64 }))),
   cinema: [
     ...[-0.62, 0.62, -1.87, 1.87].map((x) => ({ x, z: 1.0, yaw: 0, top: 0.5 })),
     ...[-0.62, 0.62, -1.87, 1.87].map((x) => ({ x, z: -0.9, yaw: 0, top: 0.85 })),
@@ -136,11 +154,44 @@ export const TOWN_SEATS: Partial<Record<TownPlace, TownSeat[]>> = {
     { x: 0.7, z: -1.5, yaw: 0, top: 0.7 },
     { x: -0.7, z: -1.5, yaw: 0, top: 0.7 },
   ],
+  // The old rooms (2026-12-14): the bench behind the long table, then the stools at its ends.
+  tavern: [
+    { x: -0.5, z: -2.2, yaw: 0, top: 0.5 },
+    { x: -1.6, z: -2.2, yaw: 0, top: 0.5 },
+    { x: 0.6, z: -2.2, yaw: 0, top: 0.5 },
+    { x: -2.75, z: -1.3, yaw: 70, top: 0.5 },
+    { x: 1.75, z: -1.3, yaw: -70, top: 0.5 },
+  ],
+  library: [
+    { x: 0, z: -3.35, yaw: 0, top: 0.6 },
+    { x: -1.8, z: -2.4, yaw: 70, top: 0.5 },
+  ],
+  hut: [
+    { x: 2.6, z: -3.05, yaw: 0, top: 0.48 },
+    { x: 1.3, z: -2.1, yaw: 70, top: 0.48 },
+    { x: 3.9, z: -2.1, yaw: -70, top: 0.48 },
+    { x: -4.15, z: -1.4, yaw: 35, top: 0.55 },
+  ],
+  cabin: [
+    { x: 0, z: -3.35, yaw: 0, top: 0.55 },
+    { x: -1.6, z: -2.3, yaw: 70, top: 0.5 },
+    { x: -2.4, z: -4.1, yaw: 0, top: 0.58 },
+    { x: 2.4, z: -4.1, yaw: 0, top: 0.58 },
+  ],
+  warcamp: [
+    { x: 0, z: -3.65, yaw: 0, top: 0.5 },
+    { x: -1.75, z: -2.5, yaw: 70, top: 0.5 },
+    { x: -4.3, z: -1.6, yaw: 40, top: 0.55 },
+  ],
 };
 /** The road under the car (the drive place): it runs by a little every frame. */
 let driveRoad: THREE.CanvasTexture | null = null;
+/** The fires, candles and lanterns of the old rooms (2026-12-14): their light flickers a little every frame. */
+const roomFires: THREE.PointLight[] = [];
+/** The sun shafts through the temple windows: not at night. */
+const roomShafts: THREE.Object3D[] = [];
 /** What a room adds to the usual indoor light: how dim it is, and a light that is on at any hour. */
-const ROOM_LIGHT: Partial<Record<TownPlace, { dim: number; lamp: number }>> = { cinema: { dim: 0.5, lamp: 16 }, cell: { dim: 0.72, lamp: 10 }, basement: { dim: 0.42, lamp: 30 }, throne: { dim: 0.8, lamp: 18 } };
+const ROOM_LIGHT: Partial<Record<TownPlace, { dim: number; lamp: number }>> = { cinema: { dim: 0.5, lamp: 16 }, cell: { dim: 0.72, lamp: 10 }, basement: { dim: 0.42, lamp: 30 }, throne: { dim: 0.8, lamp: 18 }, tavern: { dim: 0.72, lamp: 20 }, temple: { dim: 0.72, lamp: 12 }, library: { dim: 0.72, lamp: 16 }, hut: { dim: 0.6, lamp: 12 }, smithy: { dim: 0.55, lamp: 12 }, cabin: { dim: 0.82, lamp: 16 }, warcamp: { dim: 0.85, lamp: 14 } };
 /** Where the street lamp of a place stands, from its spot (null = none: the hill and the woods are dark at night). */
 const LAMP: Record<TownPlace, [number, number] | null> = {
   hall: null,
@@ -183,6 +234,13 @@ const LAMP: Record<TownPlace, [number, number] | null> = {
   diner: null,
   living: null,
   drive: null,
+  tavern: null,
+  temple: null,
+  library: null,
+  hut: null,
+  smithy: null,
+  cabin: null,
+  warcamp: null,
   street: [-4.2, -1.3],
   home: [2.6, -2.4],
   shops: [-4.2, -1.5],
@@ -227,6 +285,8 @@ export interface TownActor {
   cry?: boolean;
   /** On a phone call (call=): the phone at the ear, whatever else they do. */
   onPhone?: boolean;
+  /** Walking or running somewhere: how fast they cover the ground (units a second), so their feet keep up with it. */
+  pace?: number;
 }
 
 /** Somebody who belongs to the place (a walker, a shopper, a guard): one of the townsfolk the crowd is made of. */
@@ -238,6 +298,8 @@ export interface TownLocal {
   yaw: number;
   move: TownMove;
   held: TownHeld | '';
+  /** Walking along the place: how fast (units a second), for their steps. */
+  pace?: number;
 }
 /** How many of the townsfolk the places share out between them. */
 export const TOWN_LOCAL_POOL = 24;
@@ -261,9 +323,11 @@ export interface TownFrame {
   /** A near shot: blur what is behind the subject. */
   dof?: boolean;
   actors: TownActor[];
-  crowd: { n: number; form?: TownForm; turn?: TownTurn | ''; move: TownMove; face: TownFace | ''; held: TownHeld | ''; x: number; z: number; seed: number; /** Seconds since the crowd began this move (climbers go up with it). */ local?: number; /** The wall they climb: its face and its height. */ climb?: { z: number; top: number; x: number } } | null;
+  crowd: { n: number; form?: TownForm; turn?: TownTurn | ''; move: TownMove; face: TownFace | ''; held: TownHeld | ''; x: number; z: number; seed: number; /** Seconds since the crowd began this move (climbers go up with it). */ local?: number; /** The wall they climb: its face and its height. */ climb?: { z: number; top: number; x: number }; /** How far behind z there is room to walk (a fence, a house front); unset = open. */ back?: number } | null;
   thing: { kind: Exclude<TownThing, 'none'>; move: TownThingMove; local: number; dur: number; x: number; z: number; yaw: number; /** Below the ground (standing in the sea, in a chasm). */ y?: number } | null;
-  objects: Array<{ kind: TownObject | TownAnimal; text: string; x: number; z: number; /** How far a pile or crack has grown (rows, 0 up). */ grow?: number; /** A door: how far open (0 shut, 1 wide) and how hard it shakes. */ open?: number; jolt?: number; /** An animal on a leash: whose hand (index in actors) and which way it faces along x (+1 / -1). */ lead?: number; face?: number }>;
+  objects: Array<{ kind: TownObject | TownAnimal; text: string; x: number; z: number; /** How far a pile or crack has grown (rows, 0 up). */ grow?: number; /** A door: how far open (0 shut, 1 wide) and how hard it shakes. */ open?: number; jolt?: number; /** An animal on a leash: whose hand (index in actors) and which way it faces along x (+1 / -1). */ lead?: number; face?: number; /** An animal's owner: its look follows them from row to row. */ owner?: string }>;
+  /** Landmarks of the place (a torii, a pagoda, the pyramids): copy i of each kind, where, which way (degrees). */
+  landmarks?: Array<{ kind: TownLandmark; i: number; x: number; y?: number; z: number; yaw: number }>;
   /** Things in the air: thrown, flying across (where, and how far round they have spun). */
   flying?: Array<{ held: TownHeld; x: number; y: number; z: number; spin: number }>;
   /** What thrown things left on the floor: a splash and pieces, food, money, the thing itself. */
@@ -503,6 +567,9 @@ function wrapWords(text: string, max: number): string[] {
 /** Scenery is collected here and merged into one mesh a material, so a whole place costs a handful of draws. */
 export class Batch {
   private parts = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  /** Each piece's own box, by material: the merged mesh's one box spans everything (2026-12-15: two street lamps 22
+   *  apart made one invisible wall along the pavement, and everyone walking there froze). */
+  private boxes = new Map<THREE.Material, THREE.Box3[]>();
   private objs: THREE.Object3D[] = [];
   private m4 = new THREE.Matrix4();
   /** A whole object that goes into the group as it is (a water surface, which moves in its shader). */
@@ -521,6 +588,10 @@ export class Batch {
     const list = this.parts.get(m);
     if (list) list.push(g);
     else this.parts.set(m, [g]);
+    g.computeBoundingBox();
+    const bl = this.boxes.get(m);
+    if (bl) bl.push(g.boundingBox!.clone());
+    else this.boxes.set(m, [g.boundingBox!.clone()]);
   }
   box(w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0): void {
     this.add(new THREE.BoxGeometry(w, h, d), m, x, y, z, rx, ry, rz);
@@ -544,10 +615,12 @@ export class Batch {
       const mesh = new THREE.Mesh(geo, m);
       mesh.castShadow = cast;
       mesh.receiveShadow = true;
+      mesh.userData.pieces = this.boxes.get(m) ?? [];
       out.add(mesh);
       for (const g of list) g.dispose();
     }
     this.parts.clear();
+    this.boxes.clear();
     if (this.objs.length) out.add(...this.objs);
     this.objs = [];
     return out;
@@ -627,6 +700,22 @@ const OWN: Partial<Record<TownMove, (u: number) => Act>> = {
   lookback: (u) => ({ p: { twist: 36, hy: 74 + 3 * s(u * 1.1), hp: -3, la: -5, ra: 5, lo: 4, ro: 4 }, eyes: 'wide', mouth: 'tiny' }),
   peek: (u) => ({ p: { x: 0.28, tilt: -15 + 2 * s(u * 1.8), hr: -8, lo: 18, ro: 4, hy: -10 }, eyes: 'side', mouth: 'tiny' }),
   carry: (u) => ({ p: { la: 72, ra: 72, lo: -4, ro: -4, lean: -4, y: 0.01 * s(u * 3) }, eyes: 'open', mouth: 'flat' }),
+  // Work (2026-12-14): both hands on the handle, the whole body in it.
+  sweep: (u) => {
+    const w = s(u * 3.2);
+    return { p: { ra: 48, la: 40, ro: -22 + 8 * w, lo: -18 - 8 * w, lean: 14, hp: 16, twist: 16 * w, tilt: 2 * w }, eyes: 'half', mouth: 'flat' };
+  },
+  dig: (u) => {
+    const c = 0.5 + 0.5 * s(u * 2.6);
+    return { p: { ra: 40 + 50 * c, la: 30 + 45 * c, ro: -14, lo: -10, lean: 10 + 22 * (1 - c), hp: 12, ll: 10 * (1 - c), y: -0.04 * (1 - c) }, eyes: 'open', mouth: 'tiny' };
+  },
+  hammer: (u) => {
+    const c = Math.max(0, s(u * 6));
+    return { p: { ra: 70 + 80 * c, ro: -8, la: 42, lo: -16, lean: 14, hp: 18 }, eyes: 'open', mouth: 'tiny' };
+  },
+  read: (u) => ({ p: { la: 58, ra: 58, lo: -24, ro: -24, hp: 22 + 2 * s(u * 0.7), lean: 4, hy: 6 * s(u * 0.5) }, eyes: 'half', mouth: 'flat' }),
+  write: (u) => ({ p: { la: 52, lo: -30, ra: 56 + 5 * s(u * 11), ro: -22 + 4 * s(u * 7), hp: 26, lean: 10 }, eyes: 'half', mouth: 'tiny' }),
+  lift: (u) => ({ p: { la: 168, ra: 168, lo: -12, ro: -12, lean: -5 + 2 * s(u * 2), y: 0.02 * s(u * 2) }, eyes: 'wide', mouth: 'open' }),
   // Stopped dead in the middle of a step: nothing moves at all.
   frozen: () => ({ p: { ll: 30, rl: -26, la: -34, ra: 38, lean: 7, hp: -4 }, eyes: 'wide', mouth: 'tiny' }),
   // Hand over hand up a wall, and heaving on a rope with the whole body.
@@ -780,11 +869,14 @@ interface Stage {
   hangRopes: THREE.Mesh[];
   leashes: THREE.Mesh[];
   flyers: Map<string, THREE.Object3D>;
+  landmarks: Map<string, THREE.Group>;
+  /** What stands on the ground at body height, by world ('town' for the town itself): nobody is drawn inside it. */
+  solids: Map<string, Solid[]>;
   messes: Map<string, THREE.Group>;
   crowd: Body[];
   things: Partial<Record<Exclude<TownThing, 'none'>, Thing>>;
   /** The animals, painted on cards (one list per kind, as many as the biggest herd so far). */
-  animals: Map<TownAnimal, AnimalCard[]>;
+  animals: Map<string, AnimalCard[]>;
   objects: Map<TownObject, TownObj>;
   blobGeo: THREE.CircleGeometry;
   blobMat: THREE.MeshBasicMaterial;
@@ -795,6 +887,8 @@ interface Stage {
 let stage: Stage | null = null;
 
 function build(fast: boolean): Stage {
+  // A stage built again (after the idle release or a fast-setting change) counts its pines again.
+  extraSolids.length = 0;
   const renderer = makeRenderer(RW, RH, !fast);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = fast ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
@@ -923,6 +1017,8 @@ function build(fast: boolean): Stage {
     b.obj(t);
   };
   const pine = (b: Batch, x: number, z: number, k: number): void => {
+    // Merged with the rest of the place, so the solids check would not see it: counted here (2026-12-14).
+    extraSolids.push({ x0: x - 1.3 * k, x1: x + 1.3 * k, z0: z - 1.3 * k, z1: z + 1.3 * k, y0: 0, y1: 6.6 * k });
     b.tbox(0.45 * k, 2 * k, 0.45 * k, TRUNK, PER.bark, x, k, z);
     const dark = [mat('#1F5A34', 0.95), mat('#26683C', 0.95), mat('#2E7A45', 0.95)];
     for (let i = 0; i < 3; i++) b.add(new THREE.ConeGeometry((1.9 - i * 0.45) * k, (2.4 - i * 0.2) * k, 7), dark[i], x, (2.6 + i * 1.5) * k, z, 0, hash(x + i) * 2);
@@ -1031,7 +1127,7 @@ function build(fast: boolean): Stage {
     b.tbox(len, 0.04, 2.7, tmat('concrete', '#D5D2CA'), PER.concrete, x, 0.01, -0.35);
     b.box(len, 0.1, 0.26, mat('#C9C9CF', 0.9), x, 0.05, 1.13);
     b.tbox(len, 0.03, 8.4, tmat('asphalt', '#3D4048'), PER.asphalt, x, 0.005, 5.5);
-    for (let i = 0; i < Math.floor(len / 4); i++) b.box(2, 0.036, 0.2, mat('#F2D34A', 0.9), x - len / 2 + 2 + i * 4, 0.012, 5.5);
+    for (let i = 0; i < Math.floor(len / 4); i++) b.box(2, 0.036, 0.2, mat('#F2D34A', 0.9), x - len / 2 + 2 + i * 4, 0.022, 5.5);
     b.box(len, 0.1, 0.26, mat('#C9C9CF', 0.9), x, 0.05, 9.85);
   };
   /** Far hills and a line of trees behind a place. */
@@ -1306,7 +1402,7 @@ function build(fast: boolean): Stage {
   const WX = TOWN_SPOT.woods.x;
   place((b, flat) => {
     flat.tbox(74, 0.03, 60, tmat('grass', '#3F6B3A'), PER.grass, WX, 0.008, -20);
-    flat.tbox(2.8, 0.03, 54, tmat('concrete', '#8B6B4A'), PER.concrete, WX, 0.014, -16);
+    flat.tbox(2.8, 0.03, 54, tmat('concrete', '#8B6B4A'), PER.concrete, WX, 0.024, -16);
     for (let i = 0; i < 96; i++) {
       const x = -34 + hash(i * 1.3) * 68;
       const z = -2.6 - hash(i * 2.9 + 4) * 42;
@@ -1445,7 +1541,7 @@ function build(fast: boolean): Stage {
     }
   });
   const board = new THREE.Mesh(new THREE.PlaneGeometry(6, 2.1), new THREE.MeshStandardMaterial({ map: chalk, roughness: 0.95 }));
-  board.position.set(TOWN_SPOT.classroom.x - 1.2, 2.95, TOWN_SPOT.classroom.z - 4.43);
+  board.position.set(TOWN_SPOT.classroom.x - 1.2, 2.95, TOWN_SPOT.classroom.z - 4.405);
   room(
     'classroom',
     '#DCE7D0',
@@ -1509,7 +1605,7 @@ function build(fast: boolean): Stage {
 
   // The office of whoever is in charge.
   room('office', '#D9D0BE', tmat('planks', '#8A6A47'), PER.planks, -1.2, '#2F4F3A', (b, x, z) => {
-    b.tbox(12.3, 1.25, 0.08, DARKWOOD, PER.planks, x, 0.625, z - 4.46);
+    b.tbox(12.3, 1.25, 0.1, DARKWOOD, PER.planks, x, 0.625, z - 4.44);
     b.tbox(3.6, 1.05, 1.5, DARKWOOD, PER.planks, x + 2.4, 0.525, z - 2.5);
     b.tbox(3.9, 0.1, 1.8, WOOD, PER.planks, x + 2.4, 1.1, z - 2.5);
     b.box(1.1, 0.14, 1, mat('#7A1F1A', 0.6), x + 2.4, 0.7, z - 3.9);
@@ -1535,8 +1631,8 @@ function build(fast: boolean): Stage {
     b.box(1, 0.6, 0.03, mat('#17141D', 0.8), x + 2.4, 3.4, z - 4.39);
     b.cyl(0.05, 0.05, 3.6, 6, METAL, x + 5.3, 1.8, z - 4);
     b.box(1.2, 0.8, 0.04, RED, x + 4.7, 3.1, z - 4);
-    b.box(5, 0.03, 3.2, mat('#7A2E2E', 0.95), x + 0.5, 0.016, z - 0.2);
-    b.box(4.4, 0.035, 2.6, mat('#C9A46A', 0.95), x + 0.5, 0.018, z - 0.2);
+    b.box(5, 0.03, 3.2, mat('#7A2E2E', 0.95), x + 0.5, 0.019, z - 0.2);
+    b.box(4.4, 0.03, 2.6, mat('#C9A46A', 0.95), x + 0.5, 0.033, z - 0.2);
   });
 
   // A stone cell: a bunk on chains, a bucket, the days scratched into the wall.
@@ -1589,8 +1685,9 @@ function build(fast: boolean): Stage {
 
   // The throne room.
   room('throne', '#9A958C', tmat('cobble', '#B5AFA4'), PER.cobble, 0, '', (b, x, z) => {
-    b.box(2.9, 0.028, 13, GOLD, x, 0.014, z + 2);
-    b.box(2.6, 0.03, 13, RED, x, 0.016, z + 2);
+    // Layers on the floor well apart (2026-12-14: 0.003 apart they flickered).
+    b.box(2.9, 0.03, 13, GOLD, x, 0.019, z + 2);
+    b.box(2.6, 0.03, 13, RED, x, 0.033, z + 2);
     for (let i = 0; i < 2; i++) b.tbox(5.4 - i * 1.2, 0.3, 2.6 - i * 0.6, STONE, PER.concrete, x, 0.15 + i * 0.3, z - 3.2 - i * 0.3);
     b.box(1.7, 0.6, 1.3, RED, x, 0.9, z - 3.6);
     b.box(1.9, 3.6, 0.3, GOLD, x, 2.4, z - 4.2);
@@ -1783,8 +1880,8 @@ function build(fast: boolean): Stage {
     b.box(1.0, 0.2, 0.9, SOFA, x + 2.95, 0.5, z - 0.3, 0, -0.96);
     b.box(1.1, 0.8, 0.26, SOFA2, x + 3.33, 0.85, z - 0.55, 0, -0.96);
     // The rug, a low table to the side, the TV on its stand on the left.
-    b.box(5, 0.02, 3, mat('#B9854F', 0.95), x, 0.012, z - 0.5);
-    b.box(4.4, 0.022, 2.4, mat('#D9B07A', 0.95), x, 0.014, z - 0.5);
+    b.box(5, 0.03, 3, mat('#B9854F', 0.95), x, 0.019, z - 0.5);
+    b.box(4.4, 0.03, 2.4, mat('#D9B07A', 0.95), x, 0.033, z - 0.5);
     b.box(1.6, 0.6, 0.6, DARKWOOD, x - 4.6, 0.3, z - 0.9, 0, 0.9);
     b.box(1.9, 1.1, 0.08, mat('#15171C', 0.3), x - 4.55, 1.2, z - 0.95, 0, 0.9);
     b.box(1.75, 0.96, 0.02, new THREE.MeshBasicMaterial({ color: '#3B5C8F' }), x - 4.5, 1.2, z - 0.9, 0, 0.9);
@@ -1860,7 +1957,7 @@ function build(fast: boolean): Stage {
     driveRoad.repeat.set(1, 10);
     const road = new THREE.Mesh(new THREE.PlaneGeometry(36, 140), new THREE.MeshStandardMaterial({ map: driveRoad, roughness: 0.95 }));
     road.rotation.x = -Math.PI / 2;
-    road.position.set(x, 0.0, z - 50);
+    road.position.set(x, 0.03, z - 50); // above the lawn, not on it (2026-12-14: the two flickered)
     const far = canvasTex(1024, 256, (g) => {
       const sky = g.createLinearGradient(0, 0, 0, 256);
       sky.addColorStop(0, '#5E9BE0');
@@ -1884,6 +1981,831 @@ function build(fast: boolean): Stage {
     g.visible = false;
     rooms.drive = g;
     scene.add(g);
+  }
+
+  // ── The old rooms (2026-12-14): an inn, a temple, a library, a cottage, a smithy, a ship's cabin, a commander's tent
+  // (warcamp). Warm and lived in, made to be seen from the front: the floor where people stand (x -3..3, z -2..1) is
+  // kept clear but for the tables and seats they use. What hangs in the roof goes in `top`, which casts no shadow (beams
+  // striped the floor), and each room has exactly one light of its own (a fire, candles, a lantern), like the cinema and
+  // the car, so they all share the same shaders.
+  {
+    roomFires.length = 0;
+    roomShafts.length = 0;
+    const UP = new THREE.Vector3(0, 1, 0);
+    const glowTex = canvasTex(64, 64, (g) => {
+      const r = g.createRadialGradient(32, 32, 1, 32, 32, 31);
+      r.addColorStop(0, 'rgba(255,255,255,1)');
+      r.addColorStop(0.3, 'rgba(255,255,255,0.45)');
+      r.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = r;
+      g.fillRect(0, 0, 64, 64);
+    });
+    /** A soft glow round a flame: no shadow, and left out of the contact shadow (its alpha test). */
+    const glow = (color: string, size: number, px: number, py: number, pz: number, opacity = 0.5, flat = false): THREE.Mesh => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.MeshBasicMaterial({ map: glowTex, color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, alphaTest: 0.001 }));
+      m.position.set(px, py, pz);
+      if (flat) m.rotation.x = -Math.PI / 2;
+      return m;
+    };
+    /** The room's one light: a fire, candles or a lantern, flickering a little (renderTown). */
+    const flameLight = (color: string, power: number, px: number, py: number, pz: number, reach = 11): THREE.PointLight => {
+      const l = new THREE.PointLight(color, power, reach, 1.5);
+      l.position.set(px, py, pz);
+      l.userData.base = power;
+      roomFires.push(l);
+      return l;
+    };
+    const oldRoom = (id: TownPlace, wall: string, floor: THREE.Material, per: number, fill: (b: Batch, top: Batch, x: number, z: number, extra: THREE.Object3D[]) => void): void => {
+      const top = new Batch();
+      const extra: THREE.Object3D[] = [];
+      room(id, wall, floor, per, 0, '', (b, x, z) => fill(b, top, x, z, extra));
+      rooms[id]!.add(top.done(false), ...extra);
+    };
+    /** A pole or beam from one point to another (seg 4 = square). */
+    const pole = (b: Batch, m: THREE.Material, r: number, a: V3, c: V3, seg = 6): void => {
+      const d = new THREE.Vector3(c[0] - a[0], c[1] - a[1], c[2] - a[2]);
+      const len = d.length();
+      const e = new THREE.Euler().setFromQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, d.normalize()), 'YXZ');
+      const geo = new THREE.CylinderGeometry(r, r, len, seg);
+      if (seg === 4) geo.rotateY(Math.PI / 4);
+      b.add(geo, m, (a[0] + c[0]) / 2, (a[1] + c[1]) / 2, (a[2] + c[2]) / 2, e.x, e.y, e.z);
+    };
+    const WAX = mat('#EFE3C4', 0.8);
+    const IRON = mat('#2A2A2E', 0.55, 0.3);
+    const STONE2 = tmat('stone', '#9C9284');
+    const BARREL = tmat('planks', '#8A5A32');
+    const LOG = tmat('bark', '#5A3E28');
+    const MUG = mat('#7A5232', 0.8);
+    const PEWTER = mat('#8E8C86', 0.45, 0.3);
+    const PLATE = mat('#D8CDB4', 0.6);
+    const BREAD = mat('#C98A3C', 0.9);
+    const PARCH = mat('#E6D3A3', 0.9);
+    const PAGES = mat('#F1E8D0', 0.9);
+    const CLAY = mat('#9A6A42', 0.85);
+    const ROPE = mat('#9A8058', 0.95);
+    const candle = (b: Batch, cx: number, cy: number, cz: number, h = 0.24): void => {
+      b.cyl(0.035, 0.04, h, 8, WAX, cx, cy + h / 2, cz);
+      b.add(new THREE.ConeGeometry(0.028, 0.09, 6), WARM, cx, cy + h + 0.05, cz);
+    };
+    /** A lantern; rope > 0 hangs it from that much rope. */
+    const lantern = (b: Batch, lx: number, ly: number, lz: number, rope: number): void => {
+      if (rope > 0) b.box(0.025, rope, 0.025, IRON, lx, ly + 0.28 + rope / 2, lz);
+      b.add(new THREE.ConeGeometry(0.21, 0.2, 4), IRON, lx, ly + 0.2, lz, 0, Math.PI / 4);
+      b.box(0.28, 0.05, 0.28, IRON, lx, ly - 0.19, lz);
+      b.box(0.2, 0.32, 0.2, WARM, lx, ly, lz);
+      for (const [dx, dz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) b.box(0.035, 0.36, 0.035, IRON, lx + dx * 0.115, ly, lz + dz * 0.115);
+    };
+    /** A barrel standing up, or lying with its end to the camera. */
+    const barrel = (b: Batch, bx: number, by: number, bz: number, r: number, h: number, lying = false): void => {
+      const rx = lying ? Math.PI / 2 : 0;
+      const put = (r0: number, r1: number, hh: number, m: THREE.Material, d: number): void => b.cyl(r0, r1, hh, 14, m, bx, lying ? by : by + d, lying ? bz + d : bz, rx);
+      put(r, r, h * 0.5, BARREL, 0);
+      put(r * 0.86, r, h * 0.25, BARREL, h * 0.375);
+      put(r, r * 0.86, h * 0.25, BARREL, -h * 0.375);
+      for (const d of [-0.3, 0.3]) put(r + 0.012, r + 0.012, 0.05, IRON, h * d);
+      for (const d of [-0.47, 0.47]) put(r * 0.89, r * 0.89, 0.04, IRON, h * d);
+    };
+    const mug = (b: Batch, mx: number, my: number, mz: number, m: THREE.Material = MUG): void => {
+      b.cyl(0.07, 0.065, 0.15, 10, m, mx, my + 0.075, mz);
+      b.box(0.03, 0.09, 0.05, m, mx + 0.085, my + 0.08, mz);
+    };
+    const plate = (b: Batch, px: number, py: number, pz: number): void => b.cyl(0.17, 0.14, 0.025, 14, PLATE, px, py + 0.013, pz);
+    const loaf = (b: Batch, lx: number, ly: number, lz: number): void => b.add(new THREE.SphereGeometry(0.1, 10, 7), BREAD, lx, ly + 0.05, lz, 0, 0.4, 0, 1.5, 0.7, 1);
+    const stool = (b: Batch, sx: number, sz: number, top: number): void => {
+      b.cyl(0.24, 0.22, 0.07, 12, WOOD, sx, top - 0.035, sz);
+      for (let k = 0; k < 3; k++) b.box(0.05, top - 0.07, 0.05, DARKWOOD, sx + Math.cos(k * 2.094 + 0.5) * 0.15, (top - 0.07) / 2, sz + Math.sin(k * 2.094 + 0.5) * 0.15);
+    };
+    const bench = (b: Batch, bx: number, bz: number, len: number, top: number): void => {
+      b.tbox(len, 0.08, 0.38, WOOD, PER.planks, bx, top - 0.04, bz);
+      for (const dx of [-(len / 2 - 0.25), len / 2 - 0.25]) b.box(0.08, top - 0.08, 0.32, DARKWOOD, bx + dx, (top - 0.08) / 2, bz);
+      b.box(len - 0.5, 0.06, 0.06, DARKWOOD, bx, 0.15, bz);
+    };
+    const table = (b: Batch, tx: number, tz: number, w: number, d: number, top: number): void => {
+      b.tbox(w, 0.09, d, WOOD, PER.planks, tx, top - 0.045, tz);
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.box(0.1, top - 0.09, 0.1, DARKWOOD, tx + sx * (w / 2 - 0.15), (top - 0.09) / 2, tz + sz * (d / 2 - 0.12));
+      b.box(w - 0.3, 0.07, 0.07, DARKWOOD, tx, 0.18, tz);
+    };
+    /** Logs in `b`; the coals and flames in `top` (a flame casts no shadow). */
+    const fire = (b: Batch, top: Batch, fx: number, fy: number, fz: number, s: number): void => {
+      for (let k = 0; k < 3; k++) b.cyl(0.07 * s, 0.07 * s, 0.8 * s, 7, LOG, fx, fy + 0.08 * s, fz, 0, k * 1.05 + 0.3, Math.PI / 2);
+      top.box(0.7 * s, 0.05 * s, 0.45 * s, EMBER, fx, fy + 0.03 * s, fz);
+      top.add(new THREE.ConeGeometry(0.26 * s, 0.75 * s, 7), EMBER, fx, fy + 0.5 * s, fz);
+      top.add(new THREE.ConeGeometry(0.15 * s, 0.55 * s, 6), WARM, fx + 0.13 * s, fy + 0.4 * s, fz + 0.07 * s);
+      top.add(new THREE.ConeGeometry(0.13 * s, 0.45 * s, 6), WARM, fx - 0.15 * s, fy + 0.35 * s, fz + 0.05 * s);
+      top.add(new THREE.ConeGeometry(0.1 * s, 0.35 * s, 6), WARM, fx, fy + 0.3 * s, fz + 0.12 * s);
+    };
+    const seaChest = (b: Batch, cx: number, cz: number): void => {
+      b.tbox(1.2, 0.6, 0.7, DARKWOOD, PER.planks, cx, 0.3, cz);
+      b.add(new THREE.CylinderGeometry(0.35, 0.35, 1.2, 12, 1, false, 0, Math.PI), DARKWOOD, cx, 0.6, cz, 0, 0, Math.PI / 2);
+      for (const dx of [-0.42, 0.42]) {
+        b.box(0.06, 0.62, 0.72, IRON, cx + dx, 0.31, cz);
+        b.add(new THREE.CylinderGeometry(0.36, 0.36, 0.06, 12, 1, false, 0, Math.PI), IRON, cx + dx, 0.6, cz, 0, 0, Math.PI / 2);
+      }
+      b.box(0.14, 0.18, 0.04, GOLD, cx, 0.5, cz + 0.36);
+    };
+    // Book spines (no titles), a chart of coasts and a route (no words), a globe.
+    const spineTex = canvasTex(1024, 128, (g) => {
+      g.fillStyle = '#2A1B12';
+      g.fillRect(0, 0, 1024, 128);
+      const cols = ['#7A2E22', '#2F4F7A', '#3F6B3A', '#8A5A2B', '#5B2E4F', '#B08B3E', '#2E5E5E', '#6E3B1E', '#9A3A2A', '#41506E'];
+      for (let px = 0, i = 0; px < 1024; i++) {
+        const w = 10 + hash(i * 3.1) * 16;
+        const h = 80 + hash(i * 5.7) * 44;
+        g.fillStyle = cols[Math.floor(hash(i * 7.3) * cols.length)];
+        g.fillRect(px, 128 - h, w - 1.5, h);
+        g.fillStyle = 'rgba(231,194,74,0.7)';
+        g.fillRect(px + 1, 128 - h + 10, w - 3.5, 3);
+        g.fillRect(px + 1, 114, w - 3.5, 3);
+        g.fillStyle = 'rgba(0,0,0,0.25)';
+        g.fillRect(px + w - 4, 128 - h, 2.5, h);
+        px += w;
+      }
+    });
+    spineTex.wrapS = THREE.RepeatWrapping;
+    const SPINES = new THREE.MeshStandardMaterial({ map: spineTex, roughness: 0.85 });
+    /** A row of books on a shelf, w wide (a different stretch of spines each row). */
+    const books = (b: Batch, w: number, h: number, px: number, py: number, pz: number, ry: number, seed: number): void => {
+      const geo = new THREE.PlaneGeometry(w, h);
+      const uv = geo.attributes.uv as THREE.BufferAttribute;
+      const u0 = hash(seed * 1.37 + 0.5) * 4;
+      for (let v = 0; v < uv.count; v++) uv.setX(v, u0 + (uv.getX(v) * w) / 5);
+      b.add(geo, SPINES, px, py, pz, 0, ry, 0);
+    };
+    /** A tall bookcase standing against a wall at (ox, oz), its front turned by ry (0 = towards the camera). */
+    const bookcase = (b: Batch, ox: number, oz: number, ry: number, w: number, seed: number): void => {
+      const c = Math.cos(ry);
+      const s = Math.sin(ry);
+      const put = (bw: number, bh: number, bd: number, m: THREE.Material, lx: number, y: number, lz: number): void => b.tbox(bw, bh, bd, m, PER.planks, ox + lx * c + lz * s, y, oz - lx * s + lz * c, 0, ry, 0);
+      for (const sx of [-1, 1]) put(0.12, 5.2, 0.56, DARKWOOD, sx * (w / 2 - 0.06), 2.6, 0);
+      put(w + 0.2, 0.24, 0.66, DARKWOOD, 0, 5.32, 0.02);
+      put(w, 0.3, 0.58, DARKWOOD, 0, 0.15, 0.01);
+      put(w - 0.2, 4.9, 0.04, DARKWOOD, 0, 2.75, -0.26);
+      for (let k = 0; k < 8; k++) {
+        const y = 0.3 + k * 0.62;
+        if (k) put(w - 0.2, 0.05, 0.52, WOOD, 0, y, 0);
+        books(b, w - 0.26, 0.46, ox + 0.1 * s, y + 0.255, oz + 0.1 * c, ry, seed * 8 + k);
+      }
+    };
+    const chartTex = canvasTex(512, 288, (g) => {
+      const blob = (cx: number, cy: number, r: number, seed: number, n = 22): void => {
+        g.beginPath();
+        for (let i = 0; i <= n; i++) {
+          const a = (i / n) * Math.PI * 2;
+          const rr = r * (0.72 + 0.5 * hash(seed + (i % n) * 1.7));
+          if (i) g.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr * 0.8);
+          else g.moveTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr * 0.8);
+        }
+        g.closePath();
+        g.fill();
+        g.stroke();
+      };
+      g.fillStyle = '#E8D7A8';
+      g.fillRect(0, 0, 512, 288);
+      g.fillStyle = 'rgba(96,150,178,0.45)';
+      g.fillRect(0, 0, 512, 288);
+      g.strokeStyle = 'rgba(60,100,130,0.35)';
+      g.lineWidth = 1.5;
+      for (let i = 0; i < 40; i++) {
+        const px = hash(i * 3.3) * 512;
+        const py = hash(i * 5.1) * 288;
+        g.beginPath();
+        g.moveTo(px, py);
+        g.quadraticCurveTo(px + 6, py - 4, px + 12, py);
+        g.stroke();
+      }
+      g.fillStyle = '#D9C48E';
+      g.strokeStyle = '#6E4A2A';
+      g.lineWidth = 3;
+      blob(170, 150, 120, 11, 28);
+      blob(400, 70, 38, 41);
+      blob(420, 190, 26, 57);
+      blob(330, 250, 16, 73);
+      g.fillStyle = 'rgba(70,110,60,0.8)';
+      for (let i = 0; i < 26; i++) {
+        g.beginPath();
+        g.arc(90 + hash(i * 2.7) * 150, 90 + hash(i * 4.3) * 120, 5, 0, Math.PI * 2);
+        g.fill();
+      }
+      g.strokeStyle = '#7A5A3A';
+      g.lineWidth = 2;
+      for (let i = 0; i < 6; i++) {
+        const px = 150 + i * 22;
+        const py = 120 + (i % 2) * 14;
+        g.beginPath();
+        g.moveTo(px - 9, py + 6);
+        g.lineTo(px, py - 6);
+        g.lineTo(px + 9, py + 6);
+        g.stroke();
+      }
+      g.strokeStyle = 'rgba(60,110,150,0.9)';
+      g.lineWidth = 2.5;
+      g.beginPath();
+      g.moveTo(120, 60);
+      g.bezierCurveTo(160, 120, 110, 170, 190, 230);
+      g.stroke();
+      g.strokeStyle = '#A32A1E';
+      g.lineWidth = 3;
+      g.setLineDash([7, 7]);
+      g.beginPath();
+      g.moveTo(230, 190);
+      g.bezierCurveTo(300, 210, 330, 120, 395, 95);
+      g.stroke();
+      g.setLineDash([]);
+      g.strokeStyle = '#5A3A22';
+      g.lineWidth = 2;
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        const r = i % 2 ? 14 : 26;
+        g.beginPath();
+        g.moveTo(470, 250);
+        g.lineTo(470 + Math.cos(a) * r, 250 + Math.sin(a) * r);
+        g.stroke();
+      }
+      g.beginPath();
+      g.arc(470, 250, 10, 0, Math.PI * 2);
+      g.stroke();
+      const v = g.createRadialGradient(256, 144, 100, 256, 144, 300);
+      v.addColorStop(0, 'rgba(90,60,30,0)');
+      v.addColorStop(1, 'rgba(90,60,30,0.45)');
+      g.fillStyle = v;
+      g.fillRect(0, 0, 512, 288);
+    });
+    const CHART = new THREE.MeshStandardMaterial({ map: chartTex, roughness: 0.9 });
+    const globeTex = canvasTex(256, 128, (g) => {
+      g.fillStyle = '#3E6E9A';
+      g.fillRect(0, 0, 256, 128);
+      g.fillStyle = '#B9A46A';
+      for (let i = 0; i < 9; i++) {
+        g.beginPath();
+        g.ellipse(hash(i * 3.1) * 256, 20 + hash(i * 5.3) * 88, 14 + hash(i * 7.7) * 30, 8 + hash(i * 2.2) * 20, hash(i) * 3, 0, Math.PI * 2);
+        g.fill();
+      }
+    });
+    const GLOBE = new THREE.MeshStandardMaterial({ map: globeTex, roughness: 0.5 });
+
+    // An old inn: the long table with its bench and stools (the seats), the bar at the back with barrels stacked beside
+    // it, a stone fireplace burning on the left, lanterns hanging from the beams.
+    oldRoom('tavern', '#CDB48C', tmat('planks', '#7A5434'), PER.planks, (b, top, x, z, extra) => {
+      for (const px of [-5.85, -1.85, 5.85]) b.tbox(0.3, 5.6, 0.2, DARKWOOD, PER.planks, x + px, 2.8, z - 4.4);
+      b.tbox(12, 0.24, 0.2, DARKWOOD, PER.planks, x, 4.6, z - 4.4);
+      for (const bz of [-3.6, -1.4, 0.8, 3]) top.tbox(12.2, 0.36, 0.36, DARKWOOD, PER.planks, x, 5.42, z + bz);
+      // The fireplace.
+      const FX = x - 3.7;
+      b.tbox(3.4, 0.22, 1.3, STONE2, PER.stone, FX, 0.11, z - 3.85);
+      for (const sx of [-1, 1]) b.tbox(0.6, 1.7, 0.9, STONE2, PER.stone, FX + sx * 1.25, 0.85, z - 4.05);
+      b.tbox(3.1, 0.55, 0.95, STONE2, PER.stone, FX, 1.95, z - 4.03);
+      b.box(1.95, 1.75, 0.1, mat('#1C130D', 0.95), FX, 0.9, z - 4.42);
+      b.tbox(3.5, 0.14, 0.5, DARKWOOD, PER.planks, FX, 2.29, z - 3.72);
+      b.tbox(2.4, 3.3, 0.6, STONE2, PER.stone, FX, 4.0, z - 4.2);
+      mug(b, FX - 1.25, 2.36, z - 3.7);
+      mug(b, FX - 0.95, 2.36, z - 3.65, PEWTER);
+      candle(b, FX + 1.2, 2.36, z - 3.7, 0.3);
+      b.cyl(0.2, 0.2, 0.03, 14, PLATE, FX + 0.4, 2.58, z - 3.86, 1.45);
+      fire(b, top, FX, 0.22, z - 3.95, 1.1);
+      b.box(0.03, 1.0, 0.03, IRON, FX + 1.8, 0.5, z - 3.4, 0, 0, 0.15);
+      extra.push(flameLight('#FF8A3A', 16, FX, 0.95, z - 3.3, 11), glow('#FF9A40', 2.6, FX, 0.8, z - 3.4, 0.5));
+      // The bar, its shelves of bottles and mugs.
+      const CX = x + 1.9;
+      b.tbox(3.0, 1.1, 0.7, DARKWOOD, PER.planks, CX, 0.55, z - 3.3);
+      for (let i = 0; i < 4; i++) b.box(0.06, 0.9, 0.04, WOOD, CX - 1.2 + i * 0.8, 0.55, z - 2.94);
+      b.tbox(3.2, 0.1, 0.85, WOOD, PER.planks, CX, 1.15, z - 3.28);
+      b.cyl(0.03, 0.03, 3.0, 6, PEWTER, CX, 0.2, z - 2.82, 0, 0, Math.PI / 2);
+      mug(b, CX - 1.0, 1.2, z - 3.1);
+      mug(b, CX - 0.65, 1.2, z - 3.2, PEWTER);
+      mug(b, CX + 1.0, 1.2, z - 3.15);
+      b.cyl(0.1, 0.13, 0.3, 10, CLAY, CX + 0.35, 1.35, z - 3.3);
+      b.cyl(0.06, 0.09, 0.1, 10, CLAY, CX + 0.35, 1.55, z - 3.3);
+      plate(b, CX - 0.1, 1.2, z - 3.05);
+      loaf(b, CX - 0.1, 1.225, z - 3.05);
+      const BOTTLES = [mat('#2F5A3A', 0.25), mat('#6A3A1E', 0.25), mat('#3A4A6A', 0.25)];
+      [2.0, 2.7].forEach((sy, k) => {
+        b.tbox(2.9, 0.07, 0.32, WOOD, PER.planks, CX, sy, z - 4.33);
+        for (let i = 0; i < 8; i++) {
+          const bx = CX - 1.25 + i * 0.36;
+          if (k === 1 && i % 3 === 1) mug(b, bx, sy + 0.035, z - 4.3, PEWTER);
+          else {
+            const m = BOTTLES[(i + k) % 3];
+            b.cyl(0.07, 0.07, 0.26, 8, m, bx, sy + 0.165, z - 4.3);
+            b.cyl(0.025, 0.03, 0.1, 6, m, bx, sy + 0.34, z - 4.3);
+          }
+        }
+      });
+      // Barrels: a stack lying with their ends out (a tap in each), two standing by the right wall.
+      for (const [bx, by] of [[4.35, 0.42], [5.3, 0.42], [4.82, 1.12]]) {
+        barrel(b, x + bx, by, z - 3.95, 0.42, 0.9, true);
+        b.box(0.06, 0.06, 0.14, WOOD, x + bx, by - 0.2, z - 3.45);
+      }
+      barrel(b, x + 5.3, 0.475, z - 2.0, 0.4, 0.95);
+      mug(b, x + 5.25, 0.95, z - 2.0, PEWTER);
+      barrel(b, x + 5.35, 0.475, z - 1.05, 0.38, 0.95);
+      // The long table: the bench behind it, a stool at each end, mugs, plates, bread, a roast, a candle.
+      table(b, x - 0.5, z - 1.3, 3.6, 0.85, 0.95);
+      bench(b, x - 0.5, z - 2.2, 3.4, 0.5);
+      stool(b, x - 2.75, z - 1.3, 0.5);
+      stool(b, x + 1.75, z - 1.3, 0.5);
+      for (const [mx, mz, pw] of [[-1.7, -1.1, 0], [-0.9, -1.5, 1], [0.1, -1.1, 0], [0.8, -1.45, 1]]) mug(b, x + mx, 0.95, z + mz, pw ? PEWTER : MUG);
+      for (const [px, pz] of [[-1.25, -1.35], [-0.35, -1.25], [0.55, -1.2]]) plate(b, x + px, 0.95, z + pz);
+      loaf(b, x - 1.25, 0.975, z - 1.35);
+      b.add(new THREE.SphereGeometry(0.11, 10, 8), mat('#A0522D', 0.6), x - 0.35, 1.03, z - 1.25, 0, 0, 0, 1.3, 0.8, 1);
+      b.cyl(0.07, 0.09, 0.05, 8, PEWTER, x - 0.5, 0.975, z - 1.5);
+      candle(b, x - 0.5, 1.0, z - 1.5, 0.2);
+      // Small round tables by the walls (seen in wide shots).
+      for (const [sx, sz] of [[-4.7, 0.5], [4.5, 0.7]]) {
+        const tx = x + sx;
+        const tz = z + sz;
+        b.cyl(0.6, 0.6, 0.08, 16, WOOD, tx, 0.9, tz);
+        b.cyl(0.08, 0.1, 0.86, 8, DARKWOOD, tx, 0.43, tz);
+        b.box(0.8, 0.06, 0.12, DARKWOOD, tx, 0.03, tz);
+        b.box(0.12, 0.06, 0.8, DARKWOOD, tx, 0.03, tz);
+        stool(b, tx + (sx < 0 ? -0.85 : 0.85), tz - 0.2, 0.5);
+        stool(b, tx, tz - 0.9, 0.5);
+        mug(b, tx + 0.15, 0.94, tz - 0.1);
+      }
+      for (const [lx, lz, ly] of [[-1.5, -1.4, 3.5], [0.6, -1.4, 3.5], [2.2, -3.6, 3.7]]) {
+        lantern(top, x + lx, ly, z + lz, 5.24 - ly - 0.28);
+        extra.push(glow('#FFC46A', 1.0, x + lx, ly, z + lz + 0.15, 0.35));
+      }
+    });
+
+    // Inside an old stone temple: two rows of columns with arches, an altar at the back lit by candles, tall arched
+    // windows with shafts of warm light (not at night), benches along the sides, a ring of candles overhead.
+    oldRoom('temple', '#B8AD98', tmat('stone', '#BEB4A2'), PER.stone, (b, top, x, z, extra) => {
+      const WALLS = tmat('stone', '#ADA28E');
+      const COL = tmat('stone', '#CFC6B4');
+      const FRAME = mat('#8E8472', 0.9);
+      top.tbox(12, 5.6, 0.04, WALLS, PER.stone, x, 2.8, z - 4.48);
+      for (const sx of [-1, 1]) top.tbox(0.04, 5.6, 15, WALLS, PER.stone, x + sx * 5.98, 2.8, z + 2.5);
+      /** A tall arched window in a wall at (ox, oz), facing into the room (ry as the bookcases). */
+      const archWin = (ox: number, oz: number, ry: number, w: number, y0: number, h: number): void => {
+        const c = Math.cos(ry);
+        const s = Math.sin(ry);
+        const put = (geo: THREE.BufferGeometry, m: THREE.Material, lx: number, y: number, lz: number): void => b.add(geo, m, ox + lx * c + lz * s, y, oz - lx * s + lz * c, 0, ry, 0);
+        put(new THREE.BoxGeometry(w + 0.4, h, 0.04), FRAME, 0, y0 + h / 2, 0.02);
+        put(new THREE.CircleGeometry((w + 0.4) / 2, 18, 0, Math.PI), FRAME, 0, y0 + h, 0.042);
+        put(new THREE.BoxGeometry(w, h, 0.03), pane, 0, y0 + h / 2, 0.05);
+        put(new THREE.CircleGeometry(w / 2, 18, 0, Math.PI), pane, 0, y0 + h, 0.067);
+        put(new THREE.BoxGeometry(0.035, h + w / 2, 0.02), IRON, 0, y0 + (h + w / 2) / 2, 0.08);
+        for (let k = 1; k * 0.55 < h; k++) put(new THREE.BoxGeometry(w, 0.03, 0.02), IRON, 0, y0 + k * 0.55, 0.08);
+        put(new THREE.BoxGeometry(w + 0.5, 0.12, 0.2), COL, 0, y0 - 0.06, 0.1);
+      };
+      const SHAFT = new THREE.MeshBasicMaterial({ color: '#FFE2A6', transparent: true, opacity: 0.06, blending: THREE.AdditiveBlending, depthWrite: false, alphaTest: 0.001, side: THREE.DoubleSide });
+      /** A shaft of light from a window (a) down to the floor (c), widening, and the pool of light it makes there. */
+      const shaft = (a: V3, c: V3, r0: number, r1: number): void => {
+        const d = new THREE.Vector3(c[0] - a[0], c[1] - a[1], c[2] - a[2]);
+        const m = new THREE.Mesh(new THREE.CylinderGeometry(r1, r0, d.length(), 16, 1, true), SHAFT);
+        m.position.set((a[0] + c[0]) / 2, (a[1] + c[1]) / 2, (a[2] + c[2]) / 2);
+        m.quaternion.setFromUnitVectors(UP, d.normalize());
+        const pool = glow('#FFE2A6', r1 * 3.2, c[0], 0.03, c[2], 0.22, true);
+        roomShafts.push(m, pool);
+        extra.push(m, pool);
+      };
+      for (const [dx, w, y0, h] of [[0, 1.3, 1.7, 2.9], [-2.4, 1.0, 1.9, 2.3], [2.4, 1.0, 1.9, 2.3]]) {
+        archWin(x + dx, z - 4.46, 0, w, y0, h);
+        shaft([x + dx, y0 + h * 0.55, z - 4.4], [x + dx * 1.2, 0, z - (dx ? 1.0 : 0.6)], w * 0.45, w * 0.65);
+      }
+      for (const zc of [-1.7, 0.9]) {
+        archWin(x - 5.96, z + zc, Math.PI / 2, 1.0, 2.0, 2.2);
+        archWin(x + 5.96, z + zc, -Math.PI / 2, 1.0, 2.0, 2.2);
+        shaft([x - 5.9, 3.2, z + zc], [x - 2.6, 0, z + zc + 0.6], 0.45, 0.65);
+      }
+      // Two rows of columns, arches between them.
+      const CZ = [-3.0, -0.4, 2.2];
+      for (const sx of [-1, 1]) {
+        const X = x + sx * 3.7;
+        for (const zc of CZ) {
+          b.tbox(0.95, 0.3, 0.95, COL, PER.stone, X, 0.15, z + zc);
+          b.cyl(0.36, 0.4, 3.5, 14, COL, X, 2.05, z + zc);
+          b.tbox(0.95, 0.3, 0.95, COL, PER.stone, X, 3.95, z + zc);
+        }
+        for (let i = 0; i < 2; i++) top.add(new THREE.TorusGeometry(1.3, 0.22, 6, 14, Math.PI), COL, X, 4.1, z + (CZ[i] + CZ[i + 1]) / 2, 0, Math.PI / 2, 0);
+        top.tbox(0.5, 0.3, 15, COL, PER.stone, X, 5.45, z + 2.5);
+      }
+      // The altar on its steps, a cloth, tall candlesticks, a bowl.
+      b.tbox(5.6, 0.22, 2.0, COL, PER.stone, x, 0.11, z - 3.55);
+      b.tbox(4.0, 0.22, 1.4, COL, PER.stone, x, 0.33, z - 3.85);
+      b.tbox(2.4, 0.95, 0.9, WALLS, PER.stone, x, 0.915, z - 3.75);
+      b.box(2.6, 0.04, 1.0, mat('#EEE7D6', 0.9), x, 1.41, z - 3.75);
+      b.box(1.1, 0.8, 0.03, mat('#8E2B22', 0.9), x, 1.02, z - 3.285);
+      b.box(1.1, 0.05, 0.035, GOLD, x, 0.66, z - 3.28);
+      for (const sx of [-1, 1]) {
+        const cx = x + sx * 0.85;
+        b.cyl(0.12, 0.15, 0.05, 12, GOLD, cx, 1.455, z - 3.75);
+        b.cyl(0.03, 0.03, 0.5, 8, GOLD, cx, 1.73, z - 3.75);
+        b.cyl(0.08, 0.04, 0.06, 10, GOLD, cx, 2.0, z - 3.75);
+        candle(b, cx, 2.03, z - 3.75, 0.34);
+        extra.push(glow('#FFC46A', 0.7, cx, 2.45, z - 3.6, 0.45));
+        // Candles crowded on the lower step each side.
+        for (let i = 0; i < 6; i++) candle(b, x + sx * (2.0 + hash(i * 3 + sx) * 0.6), 0.22, z - 2.75 - hash(i * 5 + sx) * 0.7, 0.12 + hash(i * 7 + sx) * 0.3);
+        extra.push(glow('#FFB45A', 1.4, x + sx * 2.3, 0.6, z - 2.9, 0.4));
+      }
+      b.cyl(0.22, 0.12, 0.1, 14, GOLD, x, 1.48, z - 3.75);
+      for (const [dx, h] of [[-0.35, 0.18], [0.35, 0.22]]) candle(b, x + dx, 1.43, z - 3.55, h);
+      // The runner up the middle, benches between the columns and the walls.
+      b.box(1.7, 0.03, 8.2, mat('#B8923A', 0.9), x, 0.019, z + 1.55);
+      b.box(1.5, 0.03, 8.2, mat('#7A2A22', 0.95), x, 0.033, z + 1.55);
+      for (const sx of [-1, 1])
+        for (const zc of [-1.7, 0.9]) {
+          const X = x + sx * 4.9;
+          b.tbox(1.7, 0.08, 0.45, DARKWOOD, PER.planks, X, 0.48, z + zc);
+          b.tbox(1.7, 0.6, 0.07, DARKWOOD, PER.planks, X, 0.85, z + zc + 0.24);
+          for (const dx of [-0.85, 0.85]) b.box(0.08, 1.0, 0.55, DARKWOOD, X + dx, 0.5, z + zc + 0.03);
+        }
+      // An iron ring of candles overhead.
+      top.add(new THREE.TorusGeometry(0.75, 0.04, 6, 28), IRON, x, 4.3, z - 1.0, Math.PI / 2);
+      for (let i = 0; i < 8; i++) candle(top, x + Math.cos((i / 8) * Math.PI * 2) * 0.75, 4.33, z - 1.0 + Math.sin((i / 8) * Math.PI * 2) * 0.75, 0.16);
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2 + 0.5;
+        pole(top, IRON, 0.012, [x + Math.cos(a) * 0.75, 4.3, z - 1.0 + Math.sin(a) * 0.75], [x, 5.6, z - 1.0], 4);
+      }
+      extra.push(glow('#FFC46A', 2.2, x, 4.5, z - 0.9, 0.35), flameLight('#FFC27A', 9, x, 2.4, z - 2.9, 10));
+    });
+
+    // An old library: bookcases up to the roof on every wall, a ladder, the reading desk with its chair (the seats),
+    // candles, an open book, scrolls, a globe, a lectern.
+    oldRoom('library', '#7E6246', tmat('planks', '#6A4A30'), PER.planks, (b, top, x, z, extra) => {
+      [-4.4, -1.5, 1.5, 4.4].forEach((cx, k) => bookcase(b, x + cx, z - 4.22, 0, 2.7, k));
+      for (const sx of [-1, 1]) [-2.6, 0.3].forEach((cz, k) => bookcase(b, x + sx * 5.72, z + cz, (-sx * Math.PI) / 2, 2.7, 10 + k + sx * 5));
+      for (const bz of [-3.4, -1.0, 1.4, 3.8]) top.tbox(10.8, 0.3, 0.3, DARKWOOD, PER.planks, x, 5.45, z + bz);
+      // The ladder against the shelves.
+      const LX = x + 2.4;
+      for (const dx of [-0.24, 0.24]) pole(b, WOOD, 0.04, [LX + dx, 0, z - 3.15], [LX + dx, 5.0, z - 3.9], 4);
+      for (let i = 1; i < 12; i++) b.box(0.5, 0.045, 0.045, WOOD, LX, (5.0 * i) / 12, z - 3.15 - (0.75 * i) / 12);
+      // The desk and what is on it.
+      b.tbox(2.6, 0.1, 1.2, DARKWOOD, PER.planks, x, 0.98, z - 2.4);
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.cyl(0.07, 0.09, 0.93, 8, DARKWOOD, x + sx * 1.15, 0.465, z - 2.4 + sz * 0.48);
+      b.tbox(2.4, 0.18, 0.04, DARKWOOD, PER.planks, x, 0.84, z - 1.84);
+      b.box(0.92, 0.03, 0.62, mat('#6E2A22', 0.7), x, 1.045, z - 2.25);
+      for (const sx of [-1, 1]) b.box(0.43, 0.04, 0.56, PAGES, x + sx * 0.225, 1.075, z - 2.25, 0, 0, -sx * 0.07);
+      ['#2F4F7A', '#7A2E22', '#3F6B3A'].forEach((col, i) => b.box(0.5 - i * 0.04, 0.1, 0.36, mat(col, 0.7), x - 0.95, 1.08 + i * 0.1, z - 2.55, 0, i * 0.25 - 0.2, 0));
+      b.cyl(0.05, 0.05, 0.52, 8, PARCH, x + 0.75, 1.08, z - 2.1, 0, 0.3, Math.PI / 2);
+      b.cyl(0.045, 0.045, 0.46, 8, PARCH, x + 0.85, 1.18, z - 2.18, 0, 0.1, Math.PI / 2);
+      b.cyl(0.05, 0.06, 0.09, 8, mat('#1E2230', 0.3), x + 0.45, 1.075, z - 2.65);
+      b.box(0.012, 0.34, 0.05, WHITE, x + 0.48, 1.25, z - 2.65, 0.3, 0, -0.35);
+      for (const sx of [-1, 1]) {
+        b.cyl(0.1, 0.12, 0.04, 10, GOLD, x + sx * 0.75, 1.05, z - 2.8);
+        b.cyl(0.025, 0.025, 0.25, 6, GOLD, x + sx * 0.75, 1.19, z - 2.8);
+        candle(b, x + sx * 0.75, 1.31, z - 2.8, 0.26);
+        extra.push(glow('#FFC46A', 0.7, x + sx * 0.75, 1.65, z - 2.65, 0.5));
+      }
+      extra.push(flameLight('#FFC27A', 7, x, 1.8, z - 2.3, 8));
+      // The chair behind the desk, a stool at its end.
+      b.tbox(0.62, 0.08, 0.58, DARKWOOD, PER.planks, x, 0.51, z - 3.35);
+      b.box(0.56, 0.05, 0.5, mat('#7A2A22', 0.9), x, 0.575, z - 3.33);
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.box(0.06, 0.47, 0.06, DARKWOOD, x + sx * 0.26, 0.235, z - 3.35 + sz * 0.24);
+      b.tbox(0.62, 1.0, 0.07, DARKWOOD, PER.planks, x, 1.05, z - 3.62);
+      b.tbox(0.72, 0.1, 0.1, DARKWOOD, PER.planks, x, 1.58, z - 3.62);
+      stool(b, x - 1.8, z - 2.4, 0.5);
+      // The globe on its stand.
+      const GX = x + 3.3;
+      const GZ = z - 2.0;
+      b.cyl(0.32, 0.36, 0.06, 12, DARKWOOD, GX, 0.03, GZ);
+      b.cyl(0.05, 0.08, 0.9, 8, DARKWOOD, GX, 0.48, GZ);
+      b.add(new THREE.TorusGeometry(0.47, 0.035, 6, 28), DARKWOOD, GX, 1.33, GZ, Math.PI / 2);
+      b.add(new THREE.TorusGeometry(0.44, 0.02, 6, 28, Math.PI * 1.2), GOLD, GX, 1.33, GZ, 0, 0.5, -0.1 * Math.PI);
+      b.add(new THREE.SphereGeometry(0.4, 20, 14), GLOBE, GX, 1.33, GZ, 0, 0.6, 0.41);
+      // A lectern with a big open book.
+      const LE = x - 3.5;
+      const LZ = z - 2.3;
+      b.tbox(0.6, 0.08, 0.5, DARKWOOD, PER.planks, LE, 0.04, LZ);
+      b.box(0.14, 1.1, 0.14, DARKWOOD, LE, 0.6, LZ);
+      b.box(0.66, 0.05, 0.5, DARKWOOD, LE, 1.2, LZ, 0.45);
+      for (const sx of [-1, 1]) b.box(0.3, 0.03, 0.42, PAGES, LE + sx * 0.16, 1.24, LZ + 0.02, 0.45, 0, -sx * 0.05);
+      b.box(4.8, 0.03, 3.2, mat('#6E2424', 0.95), x, 0.019, z - 1.5);
+      b.box(4.4, 0.03, 2.8, mat('#9A3A2E', 0.95), x, 0.033, z - 1.5);
+      lantern(top, x - 2.0, 3.8, z - 1.0, 5.3 - 3.8 - 0.28);
+      extra.push(glow('#FFC46A', 1.0, x - 2.0, 3.8, z - 0.85, 0.35));
+    });
+
+    // Inside a peasant cottage: a fire on the hearth with a pot hanging over it from a tripod, a straw bed, a rough
+    // table and stools (the seats), herbs and onions hanging from a pole, a small shuttered window.
+    oldRoom('hut', '#B89C74', tmat('dirt', '#7A6448'), PER.dirt, (b, top, x, z, extra) => {
+      for (const px of [-5.8, 0.4, 5.8]) b.tbox(0.3, 5.6, 0.25, DARKWOOD, PER.planks, x + px, 2.8, z - 4.38);
+      b.tbox(12, 0.28, 0.25, DARKWOOD, PER.planks, x, 4.9, z - 4.38);
+      pole(b, DARKWOOD, 0.09, [x + 0.55, 3.2, z - 4.4], [x + 1.8, 4.78, z - 4.4], 4);
+      for (const bz of [-4.1, -1.6, 0.6, 2.8]) top.tbox(12.2, 0.34, 0.34, DARKWOOD, PER.planks, x, 5.4, z + bz);
+      // The hearth: a ring of stones, the fire, the stone back and its soot, a clay hood, the tripod and the pot.
+      const HX = x - 1.9;
+      const HZ = z - 3.3;
+      b.tbox(2.6, 1.7, 0.3, STONE2, PER.stone, HX, 0.85, z - 4.35);
+      b.box(1.8, 2.6, 0.02, mat('#2E2620', 0.95), HX, 3.0, z - 4.48);
+      for (let i = 0; i < 11; i++) {
+        const a = (i / 11) * Math.PI * 2;
+        b.tbox(0.34, 0.2 + hash(i) * 0.08, 0.26, STONE2, PER.stone, HX + Math.cos(a) * 0.78, 0.11, HZ + Math.sin(a) * 0.62, 0, -a, 0);
+      }
+      b.add(new THREE.CylinderGeometry(0.66, 0.66, 0.03, 16), mat('#3A3430', 0.95), HX, 0.015, HZ, 0, 0, 0, 1, 1, 0.85);
+      fire(b, top, HX, 0.03, HZ, 0.95);
+      const HOOD = mat('#8E7458', 0.95);
+      const hood = new THREE.CylinderGeometry(0.32, 1.0, 0.9, 4);
+      hood.rotateY(Math.PI / 4);
+      b.add(hood, HOOD, HX, 3.6, HZ - 0.3, 0, 0, 0, 1.5, 1, 0.9);
+      b.box(0.66, 1.65, 0.4, HOOD, HX, 4.88, HZ - 0.3);
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2 + 0.3;
+        pole(b, DARKWOOD, 0.04, [HX + Math.cos(a) * 0.95, 0, HZ + Math.sin(a) * 0.8], [HX, 2.05, HZ]);
+      }
+      b.box(0.025, 0.58, 0.025, IRON, HX, 1.76, HZ);
+      b.cyl(0.3, 0.24, 0.36, 14, IRON, HX, 0.99, HZ);
+      b.add(new THREE.TorusGeometry(0.3, 0.025, 6, 20), IRON, HX, 1.17, HZ, Math.PI / 2);
+      b.add(new THREE.TorusGeometry(0.3, 0.012, 4, 16, Math.PI), IRON, HX, 1.17, HZ);
+      b.cyl(0.27, 0.27, 0.02, 14, mat('#7A4A22', 0.6), HX, 1.14, HZ);
+      extra.push(flameLight('#FF8C40', 13, HX, 0.8, HZ + 0.5, 10), glow('#FF9A40', 2.2, HX, 0.55, HZ + 0.7, 0.5));
+      // Firewood stacked by the hearth.
+      for (let r = 0; r < 3; r++) for (let i = 0; i < 4 - r; i++) b.cyl(0.11, 0.11, 0.9, 8, LOG, x - 4.4 + i * 0.23 + r * 0.115, 0.11 + r * 0.2, z - 4.0, Math.PI / 2);
+      // The straw bed on the left.
+      const BX = x - 4.6;
+      const BZ = z - 1.6;
+      b.tbox(1.5, 0.3, 2.4, WOOD, PER.planks, BX, 0.15, BZ);
+      b.box(1.4, 0.2, 2.3, mat('#D4B25A', 0.98), BX, 0.4, BZ);
+      b.box(1.44, 0.07, 1.3, mat('#6E5A44', 0.95), BX, 0.53, BZ + 0.45);
+      b.box(0.9, 0.16, 0.45, mat('#CDBE9A', 0.95), BX, 0.58, BZ - 0.85);
+      for (let i = 0; i < 9; i++) b.add(new THREE.ConeGeometry(0.04, 0.22, 4), mat('#E0C06A', 0.98), BX - 0.7 + hash(i * 2.3) * 1.4, 0.5, BZ - 1.15 + hash(i * 4.1) * 2.3, 0.5 * (hash(i) - 0.5), 0, 0.6 * (hash(i * 3) - 0.5));
+      // The table, its stools, bowls, bread, a jug, onions, a candle stub.
+      const TX = x + 2.6;
+      const TZ = z - 2.1;
+      b.tbox(1.8, 0.09, 0.8, WOOD, PER.planks, TX, 0.82, TZ);
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.box(0.09, 0.8, 0.09, DARKWOOD, TX + sx * 0.75, 0.4, TZ + sz * 0.3, sz * 0.06, 0, -sx * 0.06);
+      stool(b, TX, z - 3.05, 0.48);
+      stool(b, x + 1.3, TZ, 0.48);
+      stool(b, x + 3.9, TZ, 0.48);
+      for (const dx of [-0.45, 0.35]) b.cyl(0.14, 0.09, 0.08, 10, WOOD, TX + dx, 0.905, TZ + 0.1);
+      loaf(b, TX - 0.05, 0.865, TZ - 0.2);
+      b.cyl(0.1, 0.13, 0.28, 10, CLAY, TX + 0.65, 1.005, TZ - 0.15);
+      b.cyl(0.06, 0.09, 0.08, 10, CLAY, TX + 0.65, 1.18, TZ - 0.15);
+      const ONION = [mat('#B87A3E', 0.6), mat('#E8DCC0', 0.6)];
+      for (const [dx, dz] of [[0.25, 0.22], [0.36, 0.16]]) b.add(new THREE.SphereGeometry(0.075, 8, 6), ONION[0], TX + dx, 0.93, TZ + dz);
+      candle(b, TX - 0.7, 0.865, TZ - 0.25, 0.12);
+      // The small window with its shutters open, a shelf of pots.
+      const WX = x + 2.6;
+      b.box(1.0, 0.8, 0.03, pane, WX, 2.7, z - 4.47);
+      for (const [w, h, dx, dy] of [[1.2, 0.1, 0, 0.45], [1.3, 0.12, 0, -0.46], [0.1, 0.9, -0.55, 0], [0.1, 0.9, 0.55, 0], [0.05, 0.8, 0, 0], [1.0, 0.05, 0, 0]]) b.box(w, h, 0.08, WOOD, WX + dx, 2.7 + dy, z - 4.44);
+      for (const sx of [-1, 1]) b.tbox(0.48, 0.86, 0.05, WOOD, PER.planks, WX + sx * 0.86, 2.7, z - 4.44);
+      b.tbox(1.6, 0.07, 0.32, WOOD, PER.planks, x + 4.6, 2.2, z - 4.33);
+      b.cyl(0.13, 0.1, 0.3, 10, CLAY, x + 4.1, 2.385, z - 4.3);
+      b.cyl(0.1, 0.12, 0.22, 10, mat('#7A5A3A', 0.8), x + 4.5, 2.345, z - 4.3);
+      b.cyl(0.18, 0.1, 0.1, 10, CLAY, x + 4.95, 2.285, z - 4.3);
+      // Herbs and onions hanging from a pole over the table.
+      top.cyl(0.035, 0.035, 4.2, 6, WOOD, x + 2.8, 4.3, z - 2.6, 0, 0, Math.PI / 2);
+      for (const dx of [0.8, 4.8]) top.box(0.015, 1.3, 0.015, ROPE, x + dx, 4.95, z - 2.6);
+      const HERB = [mat('#5E7A3A', 0.95), mat('#7A8A4A', 0.95), mat('#8A6A9A', 0.95)];
+      for (let i = 0; i < 9; i++) {
+        const hx = x + 1.05 + i * 0.44;
+        const hz = z - 2.6;
+        if (i % 2 === 0) {
+          top.add(new THREE.ConeGeometry(0.12, 0.5, 6), HERB[(i / 2) % 3], hx, 3.92, hz);
+          top.box(0.05, 0.14, 0.05, ROPE, hx, 4.2, hz);
+        } else {
+          top.box(0.012, 0.75, 0.012, ROPE, hx, 3.92, hz);
+          for (let k = 0; k < 5; k++) top.add(new THREE.SphereGeometry(0.085, 8, 6), ONION[i % 4 === 1 ? 0 : 1], hx + (k % 2 ? 0.05 : -0.05), 4.1 - k * 0.14, hz + (k % 2 ? 0.03 : -0.02), 0, 0, 0, 1, 1.15, 1);
+        }
+      }
+      // A sack of grain, a broom, a bucket, a water barrel.
+      b.add(new THREE.SphereGeometry(0.32, 10, 8), mat('#B9A27A', 0.95), x + 0.35, 0.36, z - 4.0, 0, 0, 0, 1, 1.2, 0.85);
+      b.cyl(0.08, 0.12, 0.14, 8, mat('#B9A27A', 0.95), x + 0.35, 0.78, z - 4.0);
+      b.cyl(0.025, 0.025, 1.5, 6, WOOD, x + 5.4, 0.85, z - 3.7, 0, 0, 0.12);
+      b.add(new THREE.ConeGeometry(0.16, 0.45, 8), mat('#C9A85A', 0.98), x + 5.49, 0.22, z - 3.7);
+      b.cyl(0.2, 0.16, 0.32, 10, WOOD, x + 4.6, 0.16, z - 3.6);
+      b.cyl(0.18, 0.18, 0.01, 10, mat('#3A5A6A', 0.2), x + 4.6, 0.29, z - 3.6);
+      barrel(b, x + 5.2, 0.45, z - 2.4, 0.4, 0.9);
+    });
+
+    // Inside a blacksmith's: the forge glowing under its hood, the bellows, sparks in the air, the anvil on a stump,
+    // the quench barrel, tools on the wall, iron stock, a coal bin, a workbench.
+    oldRoom('smithy', '#6E6258', tmat('cobble', '#6E655A'), PER.cobble, (b, top, x, z, extra) => {
+      const WALLS = tmat('stone', '#857868');
+      top.tbox(12, 5.6, 0.04, WALLS, PER.stone, x, 2.8, z - 4.48);
+      for (const sx of [-1, 1]) top.tbox(0.04, 5.6, 15, WALLS, PER.stone, x + sx * 5.98, 2.8, z + 2.5);
+      for (const bz of [-3.2, -1.0, 1.2, 3.4]) top.tbox(12.2, 0.34, 0.34, DARKWOOD, PER.planks, x, 5.42, z + bz);
+      // The forge.
+      const BRICK = tmat('brick', '#7A4636');
+      const FX = x - 2.0;
+      const FZ = z - 3.75;
+      b.tbox(2.6, 0.95, 1.5, BRICK, PER.brick, FX, 0.475, FZ);
+      b.tbox(2.7, 0.12, 1.6, STONE2, PER.stone, FX, 1.01, FZ);
+      b.box(1.7, 0.08, 0.95, mat('#1E1A18', 0.95), FX, 1.1, FZ + 0.1);
+      for (let i = 0; i < 16; i++) b.box(0.12 + hash(i) * 0.1, 0.07, 0.12 + hash(i * 2.2) * 0.1, i % 3 ? EMBER : WARM, FX - 0.65 + hash(i * 3.1) * 1.3, 1.15, FZ - 0.25 + hash(i * 4.7) * 0.7, 0, hash(i * 5.3) * 3, 0);
+      b.box(1.0, 0.05, 0.05, EMBER, FX + 0.75, 1.17, FZ + 0.45, 0, 0.35, 0);
+      pole(b, IRON, 0.02, [FX + 0.9, 1.15, FZ + 0.5], [FX + 1.6, 1.2, FZ + 0.85], 4);
+      const hood = new THREE.CylinderGeometry(0.35, 1.0, 1.1, 4);
+      hood.rotateY(Math.PI / 4);
+      b.add(hood, mat('#4A4038', 0.9), FX, 2.95, FZ, 0, 0, 0, 1.9, 1, 1.1);
+      b.tbox(0.95, 2.25, 0.55, BRICK, PER.brick, FX, 4.6, FZ);
+      for (const sx of [-1, 1]) b.box(0.06, 1.35, 0.06, IRON, FX + sx * 1.25, 1.72, FZ + 0.72);
+      // The bellows, its nozzle into the side of the forge.
+      const BX = FX - 1.85;
+      b.tbox(0.6, 0.75, 0.7, DARKWOOD, PER.planks, BX, 0.375, FZ + 0.1);
+      b.box(1.1, 0.05, 0.62, WOOD, BX, 0.8, FZ + 0.1);
+      b.box(0.9, 0.2, 0.55, mat('#5A3A28', 0.8), BX - 0.05, 0.92, FZ + 0.1);
+      b.box(1.1, 0.05, 0.62, WOOD, BX, 1.05, FZ + 0.1, 0, 0, -0.2);
+      b.cyl(0.04, 0.06, 0.5, 8, IRON, BX + 0.75, 0.86, FZ + 0.1, 0, 0, Math.PI / 2);
+      extra.push(flameLight('#FF7A2A', 18, FX, 1.7, FZ + 0.8, 12), glow('#FF8A3A', 2.8, FX, 1.35, FZ + 0.9, 0.5), glow('#FFB060', 1.4, FX, 2.55, FZ + 0.8, 0.3));
+      // Sparks: over the coals, and a burst off the anvil.
+      const SPARK = [WARM, EMBER];
+      for (let i = 0; i < 34; i++) top.box(0.022, 0.07 + hash(i) * 0.08, 0.022, SPARK[i % 2], FX + (hash(i * 1.9) - 0.5) * 1.8, 1.25 + hash(i * 2.7) * 1.3, FZ + 0.2 + (hash(i * 3.3) - 0.5) * 0.9, (hash(i * 4.4) - 0.5) * 0.8, 0, (hash(i * 5.5) - 0.5) * 0.8);
+      // The anvil on its stump, a glowing piece on it, a hammer by it.
+      const AX = x + 1.5;
+      const AZ = z - 2.1;
+      const ANVIL = mat('#26272B', 0.45, 0.35);
+      b.cyl(0.38, 0.42, 0.62, 12, tmat('bark', '#5E4430'), AX, 0.31, AZ);
+      b.cyl(0.36, 0.36, 0.02, 12, mat('#A07A50', 0.9), AX, 0.625, AZ);
+      b.box(0.52, 0.12, 0.34, ANVIL, AX, 0.69, AZ);
+      b.box(0.28, 0.2, 0.2, ANVIL, AX, 0.85, AZ);
+      b.box(0.7, 0.16, 0.3, ANVIL, AX, 1.03, AZ);
+      b.add(new THREE.ConeGeometry(0.12, 0.42, 10), ANVIL, AX + 0.55, 1.05, AZ, 0, 0, -Math.PI / 2);
+      b.box(0.38, 0.04, 0.06, EMBER, AX - 0.02, 1.13, AZ + 0.02);
+      b.box(0.42, 0.04, 0.04, WOOD, AX - 0.1, 0.66, AZ + 0.3, 0, 0.3, 0);
+      b.box(0.08, 0.08, 0.14, IRON, AX + 0.1, 0.68, AZ + 0.24, 0, 0.3, 0);
+      for (let i = 0; i < 16; i++) {
+        const a = hash(i * 6.1) * Math.PI;
+        const r = 0.2 + hash(i * 7.3) * 0.45;
+        top.box(0.02, 0.06 + hash(i * 8.1) * 0.06, 0.02, SPARK[i % 2], AX + Math.cos(a) * r, 1.18 + Math.sin(a) * r * 0.8, AZ + (hash(i * 9.7) - 0.3) * 0.4, 0, 0, a - Math.PI / 2);
+      }
+      // The quench barrel, the tool board.
+      barrel(b, x + 3.4, 0.45, z - 2.9, 0.42, 0.9);
+      b.cyl(0.38, 0.38, 0.02, 14, mat('#2C4652', 0.12, 0.2), x + 3.4, 0.86, z - 2.9);
+      const TB = x + 3.3;
+      b.tbox(2.8, 1.8, 0.06, DARKWOOD, PER.planks, TB, 2.75, z - 4.44);
+      for (let i = 0; i < 3; i++) {
+        const hx = TB - 1.05 + i * 0.3;
+        b.box(0.05, 0.5, 0.05, WOOD, hx, 2.95, z - 4.37);
+        b.box(0.2, 0.08, 0.09, IRON, hx, 3.22, z - 4.36);
+      }
+      for (let i = 0; i < 2; i++) {
+        const tx = TB + 0.05 + i * 0.32;
+        b.box(0.03, 0.8, 0.03, IRON, tx - 0.03, 2.75, z - 4.37, 0, 0, 0.09);
+        b.box(0.03, 0.8, 0.03, IRON, tx + 0.03, 2.75, z - 4.37, 0, 0, -0.09);
+      }
+      for (let i = 0; i < 4; i++) b.add(new THREE.TorusGeometry(0.1, 0.022, 6, 12, Math.PI * 1.35), IRON, TB - 1.0 + i * 0.32, 2.15, z - 4.38, 0, 0, -0.55);
+      b.box(0.04, 0.6, 0.02, IRON, TB + 1.0, 2.9, z - 4.38);
+      b.box(0.06, 0.18, 0.04, WOOD, TB + 1.0, 3.28, z - 4.38);
+      // Iron stock leaning on the right wall, a workbench, a coal bin on the left.
+      for (let i = 0; i < 5; i++) b.box(0.04, 1.6, 0.04, IRON, x + 5.8, 0.8, z - 0.6 + i * 0.12, 0, 0, -0.12);
+      b.tbox(0.9, 0.08, 2.0, WOOD, PER.planks, x + 5.45, 0.95, z - 2.0);
+      for (const dz of [-0.9, 0.9]) b.box(0.7, 0.91, 0.08, DARKWOOD, x + 5.45, 0.455, z - 2.0 + dz);
+      b.box(0.2, 0.18, 0.16, IRON, x + 5.2, 1.08, z - 2.6);
+      b.box(0.4, 0.04, 0.06, IRON, x + 5.4, 1.01, z - 1.7, 0, 0.6, 0);
+      b.tbox(1.1, 0.6, 1.0, WOOD, PER.planks, x - 4.6, 0.3, z - 1.4);
+      b.add(new THREE.SphereGeometry(0.5, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), mat('#1A1816', 0.9), x - 4.6, 0.55, z - 1.4, 0, 0, 0, 1, 0.5, 0.9);
+      lantern(top, x + 3.2, 3.7, z - 1.0, 5.25 - 3.7 - 0.28);
+      extra.push(glow('#FFC46A', 1.0, x + 3.2, 3.7, z - 0.85, 0.35));
+    });
+
+    // A ship captain's cabin: the stern windows across the back (the sky of the hour over the open sea), a window seat
+    // under them, curved ribs and cambered beams, the map table with its chair and a stool (the seats), lanterns, a sea
+    // chest, a barrel, rope.
+    oldRoom('cabin', '#6E4A30', tmat('planks', '#8A6440'), PER.planks, (b, top, x, z, extra) => {
+      const HULL = tmat('planks', '#7A5436');
+      top.tbox(12, 5.6, 0.04, HULL, PER.planks, x, 2.8, z - 4.48);
+      for (const sx of [-1, 1]) top.tbox(0.04, 5.6, 15, HULL, PER.planks, x + sx * 5.98, 2.8, z + 2.5);
+      const SEA = mat('#2D6283', 0.3);
+      const FOAM = mat('#8DB9D2', 0.6);
+      const WY0 = 1.95;
+      const WH = 1.9;
+      const WW = 1.6;
+      const horizon = WY0 + WH * 0.38;
+      [-4.2, -2.1, 0, 2.1, 4.2].forEach((dx, i) => {
+        const wx = x + dx;
+        b.box(WW, WY0 + WH - horizon, 0.03, pane, wx, (horizon + WY0 + WH) / 2, z - 4.44);
+        b.box(WW, horizon - WY0, 0.03, SEA, wx, (WY0 + horizon) / 2, z - 4.44);
+        b.box(WW, 0.035, 0.035, FOAM, wx, horizon, z - 4.43);
+        for (let k = 0; k < 3; k++) b.box(0.2 + hash(i * 7 + k) * 0.3, 0.02, 0.035, FOAM, wx - 0.5 + hash(i * 3 + k) * 1.0, WY0 + 0.1 + hash(i * 5 + k) * (horizon - WY0 - 0.2), z - 4.43);
+        for (const mx of [-0.4, 0, 0.4]) b.box(0.045, WH, 0.06, DARKWOOD, wx + mx, WY0 + WH / 2, z - 4.4);
+        for (const fy of [1 / 3, 2 / 3]) b.box(WW, 0.045, 0.06, DARKWOOD, wx, WY0 + WH * fy, z - 4.4);
+      });
+      b.tbox(11, 0.16, 0.16, DARKWOOD, PER.planks, x, WY0 - 0.05, z - 4.38);
+      b.tbox(11, 0.2, 0.16, DARKWOOD, PER.planks, x, WY0 + WH + 0.08, z - 4.38);
+      for (const dx of [-5.25, -3.15, -1.05, 1.05, 3.15, 5.25]) b.tbox(0.5, WH + 0.3, 0.16, DARKWOOD, PER.planks, x + dx, WY0 + WH / 2, z - 4.38);
+      b.tbox(10.6, 0.5, 0.65, DARKWOOD, PER.planks, x, 0.25, z - 4.15);
+      b.box(10.4, 0.08, 0.6, mat('#7A2A22', 0.9), x, 0.54, z - 4.15);
+      // Cambered beams over, ribs curving in at the sides, the hull planking following them.
+      for (const bz of [-3.6, -1.6, 0.4, 2.4, 4.4]) {
+        const Z = z + bz;
+        pole(top, DARKWOOD, 0.2, [x - 6, 5.0, Z], [x - 2.2, 5.42, Z], 4);
+        pole(top, DARKWOOD, 0.2, [x - 2.2, 5.42, Z], [x + 2.2, 5.42, Z], 4);
+        pole(top, DARKWOOD, 0.2, [x + 2.2, 5.42, Z], [x + 6, 5.0, Z], 4);
+        for (const sx of [-1, 1]) {
+          pole(top, DARKWOOD, 0.16, [x + sx * 5.86, 0, Z], [x + sx * 5.86, 3.0, Z], 4);
+          pole(top, DARKWOOD, 0.16, [x + sx * 5.86, 3.0, Z], [x + sx * 5.6, 4.2, Z], 4);
+          pole(top, DARKWOOD, 0.16, [x + sx * 5.6, 4.2, Z], [x + sx * 5.15, 5.05, Z], 4);
+        }
+      }
+      for (const sx of [-1, 1]) {
+        top.tbox(0.05, 1.23, 15, HULL, PER.planks, x + sx * 5.86, 3.62, z + 2.5, 0, 0, sx * 0.214);
+        top.tbox(0.05, 0.96, 15, HULL, PER.planks, x + sx * 5.49, 4.68, z + 2.5, 0, 0, sx * 0.487);
+      }
+      // The map table and its chart, dividers, a compass, a rolled chart, a lantern, a tankard.
+      b.tbox(2.4, 0.1, 1.3, DARKWOOD, PER.planks, x, 0.98, z - 2.3);
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.cyl(0.08, 0.1, 0.93, 8, DARKWOOD, x + sx * 1.05, 0.465, z - 2.3 + sz * 0.5);
+      for (const sz of [-1, 1]) b.box(2.1, 0.08, 0.06, DARKWOOD, x, 0.25, z - 2.3 + sz * 0.5);
+      b.add(new THREE.PlaneGeometry(1.6, 0.95), CHART, x, 1.032, z - 2.3, -Math.PI / 2);
+      for (const [dx, dz] of [[-0.78, -0.45], [0.78, 0.45], [-0.78, 0.45]]) b.box(0.08, 0.05, 0.08, IRON, x + dx, 1.055, z - 2.3 + dz);
+      b.box(0.02, 0.012, 0.42, GOLD, x + 0.2, 1.04, z - 2.2, 0, 0.18, 0);
+      b.box(0.02, 0.012, 0.42, GOLD, x + 0.27, 1.04, z - 2.2, 0, -0.1, 0);
+      b.cyl(0.1, 0.1, 0.04, 14, GOLD, x - 0.55, 1.05, z - 2.6);
+      b.cyl(0.085, 0.085, 0.01, 14, WHITE, x - 0.55, 1.075, z - 2.6);
+      b.cyl(0.05, 0.05, 0.7, 8, PARCH, x + 0.2, 1.08, z - 2.85, 0, 0, Math.PI / 2);
+      lantern(b, x + 1.0, 1.245, z - 2.0, 0);
+      extra.push(glow('#FFC46A', 0.9, x + 1.0, 1.25, z - 1.85, 0.4));
+      mug(b, x - 1.0, 1.03, z - 2.0, PEWTER);
+      // The captain's chair, a stool.
+      b.tbox(0.64, 0.08, 0.58, DARKWOOD, PER.planks, x, 0.47, z - 3.35);
+      b.box(0.58, 0.06, 0.52, mat('#2F4F3A', 0.9), x, 0.53, z - 3.33);
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.box(0.06, 0.43, 0.06, DARKWOOD, x + sx * 0.27, 0.215, z - 3.35 + sz * 0.24);
+      b.tbox(0.64, 1.2, 0.08, DARKWOOD, PER.planks, x, 1.1, z - 3.62);
+      b.add(new THREE.CylinderGeometry(0.34, 0.34, 0.08, 12, 1, false, Math.PI / 2, Math.PI), DARKWOOD, x, 1.7, z - 3.62, Math.PI / 2);
+      stool(b, x - 1.6, z - 2.3, 0.5);
+      // A sea chest, a barrel with rope coiled on it, more rope on the floor, a rug.
+      seaChest(b, x - 4.3, z - 2.9);
+      barrel(b, x + 4.8, 0.45, z - 2.8, 0.4, 0.9);
+      for (let k = 0; k < 3; k++) b.add(new THREE.TorusGeometry(0.28 - k * 0.04, 0.035, 6, 18), ROPE, x + 4.8, 0.93 + k * 0.06, z - 2.8, Math.PI / 2);
+      for (let k = 0; k < 4; k++) b.add(new THREE.TorusGeometry(0.4 - k * 0.03, 0.045, 6, 20), ROPE, x + 4.2, 0.045 + k * 0.08, z - 0.6, Math.PI / 2);
+      b.box(4.4, 0.03, 2.8, mat('#B8923A', 0.95), x, 0.019, z - 2.0);
+      b.box(4.1, 0.03, 2.5, mat('#2F4F6E', 0.95), x, 0.033, z - 2.0);
+      for (const sx of [-1, 1]) {
+        lantern(top, x + sx * 2.6, 3.6, z - 1.6, 5.23 - 3.6 - 0.28);
+        extra.push(glow('#FFC46A', 1.0, x + sx * 2.6, 3.6, z - 1.45, 0.35));
+      }
+      extra.push(flameLight('#FFC070', 8, x, 2.8, z - 1.8, 11));
+    });
+
+    // A commander's tent in a war camp: canvas walls and a sloped canvas roof on poles, plain cloth banners on a
+    // crossbar, the map table with markers on the map, a stool behind it and one at its end (the seats), a camp bed,
+    // a lantern hanging from the ridge, a chest, a washstand, rolled maps.
+    oldRoom('warcamp', '#D6C59C', tmat('dirt', '#8A7558'), PER.dirt, (b, top, x, z, extra) => {
+      // The roof: two slopes facing down (seen from below only, so a high camera above one sees through it).
+      const CANVAS = mat('#CDB98E', 0.95);
+      const SEAM = mat('#A8956A', 0.95);
+      const slope = Math.atan2(1.2, 6);
+      for (const sx of [-1, 1]) {
+        const geo = new THREE.PlaneGeometry(Math.hypot(6, 1.2), 15);
+        geo.rotateX(Math.PI / 2);
+        geo.rotateZ(-sx * slope);
+        top.add(geo, CANVAS, x + sx * 3, 4.95, z + 2.5);
+      }
+      for (const px of [-4.5, -1.1, 1.1, 4.5]) top.box(0.05, 5.6, 0.02, SEAM, x + px, 2.8, z - 4.49);
+      top.cyl(0.07, 0.07, 15, 8, WOOD, x, 5.45, z + 2.5, Math.PI / 2);
+      for (const rz of [-4.3, -1.6, 1.1]) for (const sx of [-1, 1]) pole(top, WOOD, 0.045, [x + sx * 5.9, 4.3, z + rz], [x, 5.43, z + rz]);
+      // Poles and a crossbar at the back, the banners hanging from it.
+      for (const sx of [-1, 1]) b.cyl(0.07, 0.07, 4.35, 8, WOOD, x + sx * 3.4, 2.175, z - 4.35);
+      b.cyl(0.04, 0.04, 6.8, 8, WOOD, x, 4.25, z - 4.35, 0, 0, Math.PI / 2);
+      for (const [sx, col] of [[-1, '#8E2B22'], [1, '#2F4F7A']] as const) {
+        const bx = x + sx * 2.2;
+        const m = mat(col, 0.9);
+        b.box(0.9, 2.0, 0.03, m, bx, 3.2, z - 4.38);
+        b.add(new THREE.CircleGeometry(0.52, 3), m, bx, 1.94, z - 4.366, 0, 0, -Math.PI / 2);
+        for (const by of [3.85, 2.55]) b.box(0.9, 0.09, 0.035, mat('#C9A04A', 0.8), bx, by, z - 4.36);
+      }
+      // The map table on trestles, the map, the markers of two sides, a pointer, a rolled map, a cup, a candle.
+      const TZ = z - 2.5;
+      b.tbox(2.6, 0.08, 1.4, WOOD, PER.planks, x, 0.98, TZ);
+      for (const sx of [-1, 1]) {
+        pole(b, DARKWOOD, 0.045, [x + sx * 1.1, 0, TZ - 0.55], [x + sx * 1.1, 0.94, TZ + 0.55], 4);
+        pole(b, DARKWOOD, 0.045, [x + sx * 1.1, 0, TZ + 0.55], [x + sx * 1.1, 0.94, TZ - 0.55], 4);
+      }
+      b.box(2.2, 0.06, 0.06, DARKWOOD, x, 0.47, TZ);
+      b.add(new THREE.PlaneGeometry(2.0, 1.12), CHART, x, 1.022, TZ, -Math.PI / 2);
+      const SIDES = [mat('#B3261E', 0.5), mat('#2F5F94', 0.5)];
+      for (let i = 0; i < 9; i++) {
+        const m = SIDES[i < 5 ? 0 : 1];
+        const mx = x + (i < 5 ? -0.6 : 0.45) + (hash(i * 3.7) - 0.5) * 0.6;
+        const mz = TZ + (hash(i * 5.1) - 0.5) * 0.8;
+        if (i % 3 === 0) {
+          b.add(new THREE.ConeGeometry(0.05, 0.14, 8), m, mx, 1.095, mz);
+          b.add(new THREE.SphereGeometry(0.035, 8, 6), m, mx, 1.18, mz);
+        } else b.cyl(0.045, 0.045, 0.07, 10, m, mx, 1.06, mz);
+      }
+      b.box(0.015, 0.015, 0.9, DARKWOOD, x + 0.35, 1.035, TZ + 0.45, 0, 0.7, 0);
+      b.cyl(0.045, 0.045, 0.6, 8, PARCH, x - 1.15, 1.065, TZ + 0.1, Math.PI / 2);
+      mug(b, x + 1.15, 1.02, TZ - 0.45, PEWTER);
+      b.cyl(0.07, 0.09, 0.04, 10, PEWTER, x + 1.12, 1.04, TZ + 0.4);
+      candle(b, x + 1.12, 1.06, TZ + 0.4, 0.18);
+      stool(b, x, z - 3.65, 0.5);
+      stool(b, x - 1.75, TZ, 0.5);
+      lantern(top, x, 3.3, TZ + 0.1, 5.38 - 3.3 - 0.28);
+      extra.push(glow('#FFC46A', 1.1, x, 3.3, TZ + 0.25, 0.4), flameLight('#FFC070', 9, x, 3.0, TZ + 0.3, 11));
+      // The camp bed.
+      const CBX = x - 4.6;
+      const CBZ = z - 1.6;
+      b.box(0.85, 0.06, 2.1, mat('#8A7A56', 0.95), CBX, 0.48, CBZ);
+      for (const sx of [-1, 1]) b.cyl(0.035, 0.035, 2.2, 6, WOOD, CBX + sx * 0.43, 0.5, CBZ, Math.PI / 2);
+      for (const dz of [-0.9, 0.9]) {
+        pole(b, WOOD, 0.03, [CBX - 0.43, 0.5, CBZ + dz], [CBX + 0.43, 0, CBZ + dz], 4);
+        pole(b, WOOD, 0.03, [CBX + 0.43, 0.5, CBZ + dz], [CBX - 0.43, 0, CBZ + dz], 4);
+      }
+      b.box(0.8, 0.12, 0.9, mat('#5E6A4E', 0.95), CBX, 0.57, CBZ + 0.45);
+      b.cyl(0.12, 0.12, 0.7, 10, mat('#CDBE9A', 0.95), CBX, 0.6, CBZ - 0.8, 0, 0, Math.PI / 2);
+      // A chest, a washstand, a basket of rolled maps, rugs.
+      seaChest(b, x + 4.4, z - 3.4);
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2;
+        pole(b, WOOD, 0.025, [x + 4.6 + Math.cos(a) * 0.3, 0, z - 1.4 + Math.sin(a) * 0.3], [x + 4.6, 0.85, z - 1.4], 4);
+      }
+      b.cyl(0.25, 0.18, 0.12, 12, PEWTER, x + 4.6, 0.9, z - 1.4);
+      b.cyl(0.2, 0.2, 0.01, 12, mat('#3A5A6A', 0.2), x + 4.6, 0.95, z - 1.4);
+      b.cyl(0.25, 0.2, 0.5, 10, mat('#A0844E', 0.95), x + 3.4, 0.25, z - 3.9);
+      for (let i = 0; i < 4; i++) b.cyl(0.045, 0.045, 0.8, 8, PARCH, x + 3.4 + (i % 2 ? 0.08 : -0.08), 0.6, z - 3.9 + (i < 2 ? 0.07 : -0.07), (i - 1.5) * 0.08, 0, (i % 2 ? 1 : -1) * 0.1);
+      b.box(5.2, 0.03, 3.6, mat('#7A3A2A', 0.95), x, 0.019, z - 2.0);
+      b.box(4.8, 0.03, 3.2, mat('#A8643A', 0.95), x, 0.033, z - 2.0);
+    });
   }
 
   // ── Lights ──
@@ -1934,7 +2856,7 @@ function build(fast: boolean): Stage {
   const grade = new ShaderPass(GRADE_SHADER);
   composer.addPass(grade);
 
-  return { renderer, composer, ao, bokeh, bloom, grade, scene, camera, fast, kit, sky, skyKit, air: new Map(), dome, fog, sun, hemi, fill: fillLight, lamp, hand, clouds, cloudMat, stars, moon, rain, planes, events, mats, ground, snowBase: new Map(), snowKey: -1, outdoor, worlds: new Map(), wkit, rooms, glassLit, glassDark, bulbs, pane, bodies: new Map(), hangRopes: [], leashes: [], flyers: new Map(), messes: new Map(), crowd: [], things: {}, objects: new Map(), animals: new Map(), blobGeo, blobMat, flat: false };
+  return { renderer, composer, ao, bokeh, bloom, grade, scene, camera, fast, kit, sky, skyKit, air: new Map(), dome, fog, sun, hemi, fill: fillLight, lamp, hand, clouds, cloudMat, stars, moon, rain, planes, events, mats, ground, snowBase: new Map(), snowKey: -1, outdoor, worlds: new Map(), wkit, rooms, glassLit, glassDark, bulbs, pane, bodies: new Map(), hangRopes: [], leashes: [], flyers: new Map(), landmarks: new Map(), solids: new Map(), messes: new Map(), crowd: [], things: {}, objects: new Map(), animals: new Map(), blobGeo, blobMat, flat: false };
 }
 
 // ── A body: the avatar, what it wears, what it can hold ─────────────────────
@@ -2007,6 +2929,8 @@ function makeBody(st: Stage, look: TownLook): Body {
     ball.userData.keep = knot.userData.keep = cord.userData.keep = true;
     av.torso.add(ball, knot, cord);
   }
+  // Clothes of the past (2026-12-14): togas, armour, robes, tricorns (kit/periodWear3d.ts).
+  periodWear3d(st.kit, av, look.items, look.look);
   const handGroup = new THREE.Group();
   handGroup.position.set(0, -0.72, 0.1);
   av.rArm.add(handGroup);
@@ -2028,6 +2952,7 @@ function makeBody(st: Stage, look: TownLook): Body {
 }
 
 function heldThing(st: Stage, kind: TownHeld, hi: string): THREE.Object3D {
+  if ((HIST_HELD as readonly string[]).includes(kind)) return histHeld(kind as HistHeld);
   const { mat, box } = st.kit;
   const g = new THREE.Group();
   const glow = new THREE.MeshBasicMaterial({ color: '#FFD27A' });
@@ -2144,6 +3069,7 @@ function heldThing(st: Stage, kind: TownHeld, hi: string): THREE.Object3D {
     add(box(0.5, 0.22, 0.24, mat('#C98A3C', 0.9), 0, 0.02, 0.14, 0.1));
     for (const x of [-0.13, 0, 0.13]) add(box(0.035, 0.03, 0.2, mat('#EBCB92', 0.9), x, 0.125, 0.14));
   } else if (kind === 'spoon') add(box(0.045, 0.52, 0.045, mat('#B98548', 0.8), 0, 0.14, 0.08), box(0.15, 0.2, 0.06, mat('#B98548', 0.8), 0, 0.48, 0.08, 0.05));
+  else if (kind === 'hammer') add(box(0.05, 0.6, 0.05, mat('#8A5A33', 0.8), 0, 0.16, 0.06), box(0.26, 0.1, 0.1, mat('#5E636B', 0.4, 0.5), 0.03, 0.47, 0.06));
   else if (kind === 'broom') add(box(0.05, 1.5, 0.05, mat('#8A5A33', 0.8), 0, 0.2, 0.06), box(0.36, 0.34, 0.1, mat('#D9B45A', 0.95), 0, -0.7, 0.06), box(0.38, 0.06, 0.11, mat('#C0392B', 0.7), 0, -0.52, 0.06));
   else if (kind === 'cup') add(box(0.2, 0.22, 0.2, mat('#F4F1EA', 0.5), 0, 0.02, 0.12, 0.03), box(0.06, 0.13, 0.05, mat('#F4F1EA', 0.5), 0.13, 0.02, 0.12), box(0.15, 0.02, 0.15, mat('#6B3F22', 0.6), 0, 0.135, 0.12));
   else if (kind === 'bell') {
@@ -2195,9 +3121,32 @@ function heldThing(st: Stage, kind: TownHeld, hi: string): THREE.Object3D {
   return g;
 }
 
-function poseBody(st: Stage, b: Body, a: TownActor, t: number, hi: string): void {
-  const cur = townAct(a.move, a.local, a.talk);
+function poseBody(st: Stage, b: Body, aIn: TownActor, t: number, hi: string): void {
+  const a0 = pushOut(aIn);
+  // A work move with an empty hand brings its tool.
+  const tool = a0.held ? '' : (TOWN_MOVE_TOOL as Partial<Record<string, TownHeld>>)[a0.move];
+  const a: TownActor = tool ? { ...a0, held: tool } : a0;
+  // Everyone walks their own way (2026-12-14, user: "they all play the same walking animation at the same"): their
+  // own stride length and a step started at their own moment, and when they are going somewhere the steps match the
+  // ground they cover, so the feet do not skate. The cycle at 1 matches the ground best at 2.6 units a second walking
+  // (legs 0.8 long swung 32 degrees, 7 a second) and 7.6 running, for a body of size 1: worked out by sliding a
+  // planted foot against the ground (a swung leg moves fastest mid-step, when the foot is down).
+  let gaitLocal = a.local;
+  let stride = 1;
+  if (a.move === 'walk' || a.move === 'run') {
+    const h = [...a.id].reduce((q, ch) => (q * 31 + ch.charCodeAt(0)) % 99991, 17);
+    const own = 0.9 + hash(h * 0.37) * 0.2;
+    let cad: number;
+    if (a.pace && a.pace > 0.05) {
+      const need = a.pace / ((a.move === 'run' ? 7.6 : 2.6) * b.scale);
+      stride = Math.max(0.55, Math.min(1.5, own * Math.sqrt(need)));
+      cad = need / stride;
+    } else cad = 0.86 + hash(h * 0.61) * 0.28;
+    gaitLocal = a.local * cad + hash(h * 0.83) * 3;
+  }
+  const cur = townAct(a.move, gaitLocal, a.talk);
   let p = full(cur.p);
+  if (stride !== 1) for (const key of ['ll', 'rl', 'la', 'ra'] as const) p[key] *= stride;
   let eyes = cur.eyes;
   let mouth = cur.mouth;
   let extra: FaceExtra = '';
@@ -2264,9 +3213,12 @@ function poseBody(st: Stage, b: Body, a: TownActor, t: number, hi: string): void
   const slot = Math.floor((t + seed) / 3.4);
   const blinkAt = slot * 3.4 + 0.5 + hash(slot + seed) * 2.4;
   if (eyes === 'open' && Math.abs(t + seed - blinkAt) < 0.06) eyes = 'shut';
-  if (a.talk > 0.12) mouth = a.talk > 0.55 ? 'wide' : 'open';
+  // Talking: the 3D face swaps in an open mouth; the 2.5D face keeps its own and opens it by how loud the syllable is
+  // (swapping in the shout every other frame was the mouth bug, 2026-12-14).
+  const talking = a.talk > 0.12;
   const onCall = phone && (a.move === 'call' || !!a.onPhone);
-  b.face = { eyes, mouth, extra, call: onCall };
+  b.face = { eyes, mouth, extra, call: onCall, talk: talking ? a.talk : 0 };
+  if (talking) mouth = a.talk > 0.55 ? 'wide' : 'open';
   // Flat people: shoulders and hips closer in (a cartoon body), the blocks hidden; the card is painted after the camera is set.
   const flatNow = st.flat;
   av.lArm.position.x = flatNow ? 0.3 : 0.6;
@@ -2292,6 +3244,7 @@ function poseBody(st: Stage, b: Body, a: TownActor, t: number, hi: string): void
     b.hand.add(o);
   }
   for (const [kind, o] of b.held) o.visible = kind === a.held;
+  if (a.held) (b.held.get(a.held)?.userData.tick as ((t: number) => void) | undefined)?.(t + seed);
   const baby = b.held.get('baby');
   if (baby?.userData.cry) (baby.userData.cry as (on: boolean, t: number) => void)(a.held === 'baby' && !!a.cry, t + seed);
 
@@ -2411,6 +3364,19 @@ type TownObj = { g: THREE.Group; text: THREE.MeshStandardMaterial | null; key: s
 function objectOf(st: Stage, kind: TownObject): TownObj {
   const hit = st.objects.get(kind);
   if (hit) return hit;
+  // The history kit (2026-12-14): an anvil, a forge, a printing press... built in kit/histObjects.ts.
+  if ((HIST_OBJECTS as readonly string[]).includes(kind)) {
+    const hg = histObject(kind as HistObject, kind.length);
+    // No lights of their own: a light coming and going with the thing would recompile every material (the glow is enough).
+    const lights: THREE.Object3D[] = [];
+    hg.traverse((c) => void ((c as THREE.Light).isLight && lights.push(c)));
+    for (const l of lights) l.parent?.remove(l);
+    hg.visible = false;
+    st.scene.add(hg);
+    const ho = { g: hg, text: null, key: '', flame: undefined, grow: undefined, swing: undefined };
+    st.objects.set(kind, ho);
+    return ho;
+  }
   const { mat, box } = st.kit;
   const g = new THREE.Group();
   const wood = mat('#9A6B3F', 0.85);
@@ -2660,7 +3626,31 @@ const tmp2 = new THREE.Vector3();
 
 /** Where the k-th of n townsfolk stands in a formation, from the crowd's spot (x to the right, z towards the camera),
  *  and which way they look. Everything stays within about 6 to the sides and 9 back, so no place is outgrown. */
-export function townCrowdSpot(form: TownForm, n: number, k: number): { x: number; z: number; yaw: number } {
+/** The circles of a ring crowd, outside in: the smallest outer circle whose circles (1.6 apart, none tighter than
+ *  2.6 round the middle) hold everyone, each given its share by how much room it has. */
+function ringPlan(n: number, moving = false): Array<{ r: number; count: number }> {
+  // On the move they go one behind another round the circle (less room along it, more between the circles).
+  const each = moving ? 1.25 : 1.8;
+  const gap = moving ? 2.1 : 1.6;
+  const fit = (r: number): number => Math.max(1, Math.floor((r * ((290 * Math.PI) / 180) * 0.8) / each));
+  for (let R = 3.2; ; R += 0.2) {
+    const radii: number[] = [];
+    for (let r = R; r >= 2.6 - 1e-6; r -= gap) radii.push(r);
+    const room = radii.map(fit);
+    const total = room.reduce((x, y) => x + y, 0);
+    if (total < n && R < 30) continue;
+    let left = n;
+    return radii
+      .map((r, i) => {
+        const count = i === radii.length - 1 ? left : Math.min(room[i], Math.round((n * room[i]) / total));
+        left -= count;
+        return { r, count };
+      })
+      .filter((q) => q.count > 0);
+  }
+}
+
+export function townCrowdSpot(form: TownForm, n: number, k: number, moving = false): { x: number; z: number; yaw: number } {
   if (form === 'line') {
     // Single file along the place, out of both sides of the picture (it folds back once the town is very big):
     // everyone looks at the back of the one in front.
@@ -2668,11 +3658,14 @@ export function townCrowdSpot(form: TownForm, n: number, k: number): { x: number
     const at = (i: number): [number, number] => {
       const r = Math.floor(i / len);
       const j = i % len;
-      return [(r % 2 ? -1 : 1) * (j - (Math.min(n, len) - 1) / 2) * 0.68, -1.0 - r * 2.2];
+      // Room between them, a gentle curve and nobody exactly on it (2026-12-14, user: "all in the exact same line? not
+      // realistic at all"; they were 0.68 apart, shoulder in back).
+      const along = (j - (Math.min(n, len) - 1) / 2) * 1.12 + (hash(i * 5.3 + 1) - 0.5) * 0.34;
+      return [(r % 2 ? -1 : 1) * along, -1.0 - r * 2.6 + Math.sin(j * 0.33 + r) * 0.38 + (hash(i * 2.9 + 4) - 0.5) * 0.36];
     };
     const [x, z] = at(k);
     const [px, pz] = k ? at(k - 1) : [x - 1, z];
-    return { x, z, yaw: (Math.atan2(px - x, pz - z) * 180) / Math.PI };
+    return { x, z, yaw: (Math.atan2(px - x, pz - z) * 180) / Math.PI + (hash(k * 1.7 + 3) - 0.5) * 22 };
   }
   if (form === 'pairs') {
     // Two by two, snaking the same way.
@@ -2680,37 +3673,297 @@ export function townCrowdSpot(form: TownForm, n: number, k: number): { x: number
     const p = Math.floor(k / 2);
     const r = Math.floor(p / len);
     const dir = r % 2 ? -1 : 1;
-    return { x: dir * ((p % len) - (Math.min(Math.ceil(n / 2), len) - 1) / 2) * 1.02, z: -1.0 - r * 3 - (k % 2) * 0.8, yaw: -dir * 90 };
+    return { x: dir * (((p % len) - (Math.min(Math.ceil(n / 2), len) - 1) / 2) * 1.5 + (hash(p * 3.1 + 2) - 0.5) * 0.3), z: -1.0 - r * 3.6 - (k % 2) * 1.7 + (hash(k * 2.3) - 0.5) * 0.1, yaw: -dir * 90 + (hash(k * 4.1 + 1) - 0.5) * 18 };
   }
   if (form === 'ring') {
-    // Around the one in the middle, the camera's side left open; two circles when the town is big.
-    const outer = n > 26 ? Math.ceil(n * 0.6) : n;
-    const inner = k >= outer;
-    const count = inner ? n - outer : outer;
-    const R = Math.max(2.7, outer * 0.185);
-    const r = inner ? R - 1.5 : R;
-    const a = ((35 + (((inner ? k - outer : k) + 0.5) / count) * 290) * Math.PI) / 180;
+    // Around the one in the middle, the camera's side left open, in as many circles as it takes for everyone to have
+    // room for their arms (about 1.8 of the circle each, over the 290 degrees used; the circle is squashed to 0.8 deep).
+    // 2026-12-14: one big circle for 24 ran out into the gardens.
+    const rings = ringPlan(n, moving);
+    let ri = 0;
+    let at = k;
+    while (ri < rings.length - 1 && at >= rings[ri].count) at -= rings[ri++].count;
+    const { r, count } = rings[ri];
+    const a = ((35 + ((at + 0.5 + (ri % 2) * 0.5) / count) * 290) * Math.PI) / 180;
     const x = Math.sin(a) * r;
     const z = -0.2 + Math.cos(a) * r * 0.8;
     return { x, z, yaw: (Math.atan2(-x, -0.2 - z) * 180) / Math.PI };
   }
   // rows: ranks like an assembly, facing the camera.
   const wide = n > 24 ? 10 : 6;
-  return { x: ((k % wide) - (wide - 1) / 2) * 1.02, z: -1.5 - Math.floor(k / wide) * 1.12, yaw: 0 };
+  // Each rank centred on how many it holds (a short last rank, or a crowd of three, stood off to the left).
+  const per = Math.min(wide, n - Math.floor(k / wide) * wide);
+  return { x: ((k % wide) - (per - 1) / 2) * 1.8 +(Math.floor(k / wide) % 2 ? 0.55 : 0) + (hash(k * 3.7 + 2) - 0.5) * 0.12, z: -1.5 - Math.floor(k / wide) * 1.25 + (hash(k * 1.9 + 5) - 0.5) * 0.2, yaw: (hash(k * 2.7 + 9) - 0.5) * 16 };
+}
+
+/** Where each of a crowd is at a moment (2026-12-14: out of renderTown, so scripts/crowd-check.ts can measure it).
+ *  yaw NaN = facing the middle of the shot (the renderer turns them); packed = the yaw is final. pace = how fast they
+ *  cover the ground (0 standing or walking on the spot), for their steps. */
+export function townCrowdPlan(c: NonNullable<TownFrame['crowd']>, n: number, tight: boolean, indoor: boolean): (k: number, t: number) => { x: number; z: number; yaw: number; lift: number; packed: boolean; pace: number } {
+  const form = tight ? 'fan' : (c.form ?? 'fan');
+  // Standing: rows fanned out behind the middle of the shot, each row holding only as many as fit side by side.
+  const slots: Array<{ row: number; i: number; of: number }> = [];
+  for (let row = 0, left = n; left > 0; row++) {
+    // A blocky person is about 1.6 wide arms and all (2026-12-14: at 1.25 apart they stood inside each other).
+    const fit = Math.max(4, Math.floor((2.3 * (3.3 + row * 1.45)) / 2.0) + 1);
+    const take = Math.min(fit, left);
+    for (let i = 0; i < take; i++) slots.push({ row, i, of: take });
+    left -= take;
+  }
+  const pace = c.move === 'run' ? 3.9 : c.move === 'walk' ? 1.7 : 0;
+  const away = c.turn === 'back';
+  const dir = c.turn === 'left' ? -1 : 1;
+  const pack = walkPack(n, c.seed);
+  // Everyone on the move goes at one speed: groups at their own pace walked into each other within a few seconds
+  // (2026-12-14, user: "the people literally overlap inside each other").
+  const go = pace * ((c.local ?? 0) - 2);
+  return (k, t) => {
+    const { row, i, of } = slots[k];
+    const rad = 3.3 + row * 1.45 + hash(k * 3 + c.seed) * 0.25;
+    const ang = (i - (of - 1) / 2) * (2.0 / rad) + (row % 2 ? 1.0 / rad : 0) + (hash(k + c.seed) - 0.5) * 0.03;
+    let x = c.x + Math.sin(ang) * rad;
+    let z = c.z - Math.cos(ang) * rad * 0.8 - 0.3;
+    let yaw = NaN;
+    let packed = false;
+    if (pace && !tight && (form === 'fan' || form === 'rows')) {
+      // Little groups of one to three with gaps between them, nobody on a straight lane.
+      const pk = pack.spots[k];
+      const sway = Math.sin(t * 1.3 + k * 2.1) * 0.03;
+      packed = true;
+      if (away) {
+        x = c.x + pk.side + sway;
+        z = c.z - 1.8 - pk.along - go;
+        yaw = 180 + pk.turn;
+      } else {
+        // The lanes go back from the crowd's spot; where something closes that in (the street's fence), they come
+        // forward as far as it takes (2026-12-15: two of three lanes walked through the fence and the yards).
+        const deep = 1.8 + 2 * pack.width;
+        const fwd = c.back !== undefined ? Math.min(4.5, Math.max(0, deep - c.back)) : 0;
+        x = c.x + dir * (pk.along + go);
+        z = c.z - 1.8 - (pk.side + pack.width) + sway + fwd;
+        yaw = dir * 72 + pk.turn;
+      }
+    } else if (pace && !tight && form === 'line') {
+      // Single file on the move: along a fixed winding path, everyone at the same speed, one behind the other
+      // (2026-12-14: the line marched on the spot).
+      const len = 40;
+      const r = Math.floor(k / len);
+      const j = k % len;
+      const dr = r % 2 ? -1 : 1;
+      // A stride and a bit between each (they were a body apart and read as one long lump from the side).
+      const along = (j - (Math.min(n, len) - 1) / 2) * 1.8 + (hash(k * 5.3 + 1) - 0.5) * 0.4;
+      const px = dr * (along - go);
+      const path = (q: number): number => -1.0 - r * 2.6 + Math.sin(q * 0.33 + r) * 0.45;
+      x = c.x + px;
+      z = c.z + path(px) + (hash(k * 2.9 + 4) - 0.5) * 0.16;
+      const step = -dr * 0.2;
+      yaw = (Math.atan2(step, path(px + step) - path(px)) * 180) / Math.PI + (hash(k * 1.7 + 3) - 0.5) * 10;
+      packed = true;
+    } else if (pace && !tight && form === 'pairs') {
+      const len = 20;
+      const pi = Math.floor(k / 2);
+      const r = Math.floor(pi / len);
+      const d2 = r % 2 ? -1 : 1;
+      // The far one of each pair a little ahead (straight behind, a flat 2.5D person was a second head on the first).
+      x = c.x + d2 * (((pi % len) - (Math.min(Math.ceil(n / 2), len) - 1) / 2) * 2.1 + (hash(pi * 3.1 + 2) - 0.5) * 0.3 - go - (k % 2) * 0.9);
+      z = c.z - 1.0 - r * 3.6 - (k % 2) * 1.7 + (hash(k * 2.3) - 0.5) * 0.08;
+      yaw = -d2 * 90 + (hash(k * 4.1 + 1) - 0.5) * 12;
+      packed = true;
+    } else if (pace && !tight && form === 'ring') {
+      // Round and round the middle.
+      const q = townCrowdSpot('ring', n, k, true);
+      const r0 = Math.hypot(q.x, (q.z + 0.2) / 0.8);
+      const a0 = Math.atan2(q.x, (q.z + 0.2) / 0.8) + go / Math.max(1, r0);
+      x = c.x + Math.sin(a0) * r0;
+      z = c.z - 0.2 + Math.cos(a0) * r0 * 0.8;
+      yaw = (a0 * 180) / Math.PI + 90;
+      packed = true;
+    } else if (form !== 'fan') {
+      const q = townCrowdSpot(form, n, k);
+      x = c.x + q.x + (hash(k + c.seed) - 0.5) * 0.14;
+      z = c.z + q.z + (hash(k * 3 + c.seed) - 0.5) * 0.14;
+      yaw = q.yaw;
+    }
+    let lift = 0;
+    // Carried up by their balloons, each at their own pace.
+    if (c.move === 'float') lift = Math.min(40, 0.3 + hash(k * 5 + c.seed) * 3 + (c.local ?? 0) * (0.45 + hash(k + c.seed) * 0.4));
+    if (c.move === 'climb' && c.climb) {
+      // On the wall, spread along it, each as high as they have got.
+      const cols = Math.min(n, 12);
+      x = c.x + c.climb.x + ((k % cols) - (cols - 1) / 2) * 1.75 + (hash(k + c.seed) - 0.5) * 0.12;
+      z = c.z - 0.2 + c.climb.z + 0.36;
+      lift = Math.min(c.climb.top - 1.3, 0.2 + hash(k * 7 + c.seed) * c.climb.top * 0.55 + Math.floor(k / cols) * 2.2 + (c.local ?? 0) * 0.5);
+      yaw = c.turn === 'front' ? 0 : 180;
+      packed = false;
+    } else if (c.move === 'pull') {
+      // One team on the rope: two files leaning back, on the side they pull towards.
+      const side = c.turn === 'right' ? -1 : 1;
+      x = c.x + side * (2.6 + Math.floor(k / 2) * 0.86);
+      z = c.z - 0.2 + (k % 2 ? 0.9 : -0.9);
+      yaw = side > 0 ? -90 : 90;
+    }
+    // No room behind (a house right there, or a wall): they stand to both sides instead.
+    if (tight) {
+      // Each side a block: columns going out from the middle, rows down the room, every other column half a row on so
+      // the one behind shows between the two in front. They turn to the middle, so the rows need a body's width
+      // (2026-12-14: at 1.3 rows and 1.0 columns they stood inside each other).
+      const i = Math.floor(k / 2);
+      const col = i % 4;
+      const row = Math.floor(i / 4);
+      x = c.x + (k % 2 ? 1 : -1) * (2.1 + col * (indoor ? 1.0 : 1.2) + hash(k + c.seed) * 0.12);
+      z = c.z - 0.9 + row * 1.9 + (col % 2) * 0.95 + (hash(k * 3 + c.seed) - 0.5) * 0.12;
+      // Facing straight across to the middle (turned to one point, the ones down the rows stood at a slant into
+      // their neighbours).
+      yaw = (k % 2 ? -90 : 90) + (hash(k * 4.3 + c.seed) - 0.5) * 12;
+    }
+    // Every moving form covers the ground at pace (round a ring too: the turn is pace over the circle's radius).
+    return { x, z, yaw, lift, packed, pace: tight || (c.move === 'climb' && c.climb) ? 0 : pace };
+  };
+}
+
+/** A crowd on the move: groups of one to three walking together in two or three lanes, each group starting where its
+ *  lanes are free, so the groups stagger like people do and never walk into each other (2026-12-14, user: "the people
+ *  literally overlap inside each other"). along is from the middle of the pack, side across it (-width..width). */
+function walkPack(n: number, seed: number): { width: number; spots: Array<{ along: number; side: number; speed: number; turn: number }> } {
+  const lanes = n <= 6 ? 2 : 3;
+  const LANE = 1.95;
+  const width = ((lanes - 1) * LANE) / 2;
+  const free = new Array<number>(lanes).fill(0);
+  const spots: Array<{ along: number; side: number; speed: number; turn: number }> = [];
+  const laneOf: number[] = [];
+  /** How far ahead the next one of a group walks, and how far along anyone in another lane must be. */
+  const STAGGER = 0.8;
+  const CLEAR = 0.7;
+  for (let i = 0, g = 0; i < n; g++) {
+    const size = Math.min(n - i, lanes, 1 + Math.floor(hash(g * 7.1 + seed) * 3));
+    // The lanes that let this group go soonest, a little luck deciding ties.
+    let best = 0;
+    let bestAt = Infinity;
+    for (let l = 0; l + size <= lanes; l++) {
+      const at = Math.max(...free.slice(l, l + size)) + hash(g * 3.3 + l + seed) * 0.6;
+      if (at < bestAt) {
+        bestAt = at;
+        best = l;
+      }
+    }
+    // Walking abreast, but never exactly: each one further out a little ahead, and nobody straight behind anyone in
+    // another lane, or seen from the side (the 2.5D people are flat) the one behind is a second head on top of the one
+    // in front (2026-12-15, user: "2.5 walking group of people sideways is super fucked up").
+    let along = Math.max(...free.slice(best, best + size));
+    const clash = (a: number, lane: number): boolean => spots.some((q, qi) => laneOf[qi] !== lane && Math.abs(q.along - a) < CLEAR);
+    for (let tries = 0; tries < 40 && [...Array(size).keys()].some((j) => clash(along + j * STAGGER, best + j)); tries++) along += 0.2;
+    const turn = (hash(g * 5.9 + seed) - 0.5) * 7;
+    for (let j = 0; j < size; j++, i++) {
+      const lane = best + j;
+      const at = along + j * STAGGER + (hash(i * 4.7 + seed) - 0.5) * 0.12;
+      spots.push({ along: at, side: lane * LANE - width + (hash(i * 2.3 + seed) - 0.5) * 0.14, speed: 1, turn: turn + (hash(i * 6.1 + seed) - 0.5) * 4 });
+      laneOf.push(lane);
+      free[lane] = at + 1.5 + hash(g * 9.7 + j + seed) * 1.6;
+    }
+  }
+  const half = Math.max(...free) / 2;
+  for (const q of spots) q.along -= half;
+  return { width, spots };
+}
+
+/** Where a crowd can stand in a room (2026-12-14: they stood against the side walls, half out of the tall picture,
+ *  and the middle of the room was empty): the clear floor, found by looking down through the room's own furniture
+ *  (anything from ankle to head height takes the spot), in rows facing the camera, the back row first and the middle
+ *  of each row first. The space in front of the middle is kept for the story's people. Relative to the room's spot. */
+const roomFloorCache = new Map<TownPlace, Array<[number, number]>>();
+function roomFloor(st: Stage, place: TownPlace): Array<[number, number]> {
+  const hit = roomFloorCache.get(place);
+  if (hit) return hit;
+  const g = st.rooms[place];
+  if (!g) return [];
+  const { x: X, z: Z } = TOWN_SPOT[place];
+  g.updateMatrixWorld(true);
+  const targets = g.children.slice(1);
+  const ray = new THREE.Raycaster();
+  ray.far = 4.2;
+  const o = new THREE.Vector3();
+  const down = new THREE.Vector3(0, -1, 0);
+  const clear = (x: number, z: number): boolean => {
+    for (const [dx, dz] of [[0, 0], [0.62, 0], [-0.62, 0], [0, 0.34], [0, -0.34], [0.45, 0.28], [-0.45, -0.28], [0.45, -0.28], [-0.45, 0.28]]) {
+      o.set(X + x + dx, 4.2, Z + z + dz);
+      ray.set(o, down);
+      if (ray.intersectObjects(targets, true).some((h) => h.point.y > 0.05 && h.point.y < 2.3)) return false;
+    }
+    return true;
+  };
+  // A fine grid, so the aisles between desks and benches count too; taken greedily, back first and middle first, each
+  // spot a body's width from the others across and a step from them front to back.
+  const cand: Array<[number, number]> = [];
+  for (let rz = -3.8; rz <= 2.3; rz += 0.3)
+    for (let xx = -4.95; xx <= 4.95; xx += 0.3) if (!(rz > -1 && Math.abs(xx) < 2.6) && clear(xx, rz)) cand.push([xx, rz]);
+  cand.sort((p, q) => p[1] - q[1] || Math.abs(p[0]) - Math.abs(q[0]));
+  const out: Array<[number, number]> = [];
+  for (const [xx, rz] of cand) if (out.every(([ox, oz]) => Math.abs(ox - xx) >= 1.8 || Math.abs(oz - rz) >= 1.15)) out.push([xx, rz]);
+  roomFloorCache.set(place, out);
+  return out;
+}
+/** Moves a crowd does sitting down when the room has seats. */
+const CROWD_SITS = new Set<TownMove>(['idle', 'talk', 'listen', 'think', 'sad', 'shock', 'laugh', 'facepalm', 'shrug', 'phone', 'eat', 'frozen', 'cross', 'whisper', 'sleep', 'lookback']);
+/** A room's crowd, one spot each (null: no room left, they are not shown): the free seats first when they sit, then
+ *  the clear floor, never on top of the story's people. */
+function roomCrowd(st: Stage, place: TownPlace, n: number, actors: TownActor[], move: TownMove): Array<{ x: number; z: number; yaw: number; seat?: TownSeat } | null> {
+  const { x: X, z: Z } = TOWN_SPOT[place];
+  const away = (x: number, z: number, gap: number): boolean => actors.every((a) => Math.hypot(a.x - x, a.z - z) >= gap);
+  const out: Array<{ x: number; z: number; yaw: number; seat?: TownSeat } | null> = [];
+  if (CROWD_SITS.has(move)) for (const q of TOWN_SEATS[place] ?? []) if (out.length < n && away(X + q.x, Z + q.z, 0.6)) out.push({ x: X + q.x, z: Z + q.z, yaw: q.yaw, seat: q });
+  for (const [x, z] of roomFloor(st, place)) {
+    if (out.length >= n) break;
+    const wx = X + x;
+    const wz = Z + z;
+    if (!away(wx, wz, 1.5)) continue;
+    // Facing the front of the room, a little towards the middle.
+    out.push({ x: wx, z: wz, yaw: (Math.atan2(-x, 9 - z) * 180) / Math.PI });
+  }
+  while (out.length < n) out.push(null);
+  return out;
+}
+
+/** How far a crowd on the move has gone from where it set off (x, z), for a camera that goes with it
+ *  (2026-12-14: walkers went out of a still shot and it showed two of sixteen). */
+export function townCrowdTravel(c: NonNullable<TownFrame['crowd']>, n: number, tight: boolean, indoor: boolean): [number, number] {
+  if (tight || !(c.move === 'walk' || c.move === 'run')) return [0, 0];
+  const mid = (local: number): [number, number] => {
+    const plan = townCrowdPlan({ ...c, local }, n, tight, indoor);
+    let x = 0;
+    let z = 0;
+    for (let k = 0; k < n; k++) {
+      const q = plan(k, 0);
+      x += q.x;
+      z += q.z;
+    }
+    return [x / n, z / n];
+  };
+  const now = mid(c.local ?? 0);
+  // From where the crowd would stand in the open: lanes brought forward by a fence count as travel too.
+  const start = ((): [number, number] => {
+    const open = { ...c, back: undefined };
+    const plan = townCrowdPlan({ ...open, local: 2 }, n, tight, indoor);
+    let x = 0;
+    let z = 0;
+    for (let k = 0; k < n; k++) {
+      const q = plan(k, 0);
+      x += q.x;
+      z += q.z;
+    }
+    return [x / n, z / n];
+  })();
+  return [now[0] - start[0], now[1] - start[1]];
 }
 
 /** The middle of a crowd behind its spot and how far it reaches from there, for the camera. */
 export function townCrowdReach(n: number, form: TownForm): { back: number; r: number; side: number } {
-  if (form === 'fan') {
-    if (n <= 24) return { back: 2.8, r: 3.2, side: 3.2 };
-    const deep = (3.3 + (Math.ceil(n / 10) - 1) * 1.35) * 0.8;
-    return { back: deep * 0.55, r: Math.max(4.5, deep * 0.6 + 1.5), side: 5 };
-  }
-  let lo = 0;
+  // From where they really stand (2026-12-14: spaced out so nobody stands inside anybody, the fixed numbers were short).
+  const plan = townCrowdPlan({ n, form, move: 'idle', face: '', held: '', x: 0, z: 0, seed: 0, local: 0 } as NonNullable<TownFrame['crowd']>, n, false, false);
+  let lo = -99;
   let far = 0;
   let side = 0;
   for (let k = 0; k < n; k++) {
-    const p = townCrowdSpot(form, n, k);
+    const p = plan(k, 0);
     lo = Math.max(lo, p.z);
     far = Math.min(far, p.z);
     side = Math.max(side, Math.abs(p.x));
@@ -2719,6 +3972,7 @@ export function townCrowdReach(n: number, form: TownForm): { back: number; r: nu
 }
 
 const FLAT_WARM = new THREE.Color('#FFD39A');
+const FLAT_HAZE = new THREE.Color('#F2DDBF');
 const AIR_AT = new THREE.Vector3();
 const SKY_SHADE = new THREE.Color();
 const SKY_TMP = new THREE.Color();
@@ -2734,10 +3988,15 @@ const FINISH: Record<TownMood, { lift: V3; gain: V3; sat: number; contrast: numb
   snow: { lift: [0.02, 0.025, 0.04], gain: [0.98, 1.0, 1.04], sat: 0.95, contrast: 1.05, vignette: 0.3, bloom: 0.15 },
 };
 
+const GOLD_GAIN = new THREE.Vector3(1.04, 1.0, 0.93);
+const GOLD_LIFT = new THREE.Vector3(0.012, 0.006, 0);
+
 function finish(st: Stage, f: TownFrame, night: boolean, indoor: boolean): void {
   const look = FINISH[f.mood] ?? FINISH.day;
   // Background blur only where a real camera would have it: a near subject (mid, close, over, face).
-  const dist = Math.hypot(f.cam.pos[0] - f.cam.at[0], f.cam.pos[1] - f.cam.at[1], f.cam.pos[2] - f.cam.at[2]);
+  // From where the camera really is, after it was pulled in (2026-12-14: the focus stayed behind the subject).
+  const c = st.camera.position;
+  const dist = Math.hypot(c.x - f.cam.at[0], c.y - f.cam.at[1], c.z - f.cam.at[2]);
   st.bokeh.enabled = !st.fast && !!f.dof && dist < 9;
   if (st.bokeh.enabled) {
     const u = st.bokeh.uniforms as Record<string, { value: number }>;
@@ -2754,13 +4013,148 @@ function finish(st: Stage, f: TownFrame, night: boolean, indoor: boolean): void 
   u.uContrast.value = st.flat ? look.contrast * 1.05 : look.contrast;
   u.uVignette.value = st.flat ? Math.min(0.62, look.vignette + 0.18) : look.vignette;
   if (st.flat) st.bloom.strength += 0.05;
+  if (st.flat && (f.mood === 'day' || f.mood === 'sunset')) {
+    (u.uGain.value as THREE.Vector3).multiply(GOLD_GAIN);
+    (u.uLift.value as THREE.Vector3).add(GOLD_LIFT);
+  }
   u.uGrain.value = st.fast ? 0.012 : 0.022;
   u.uTime.value = f.t;
   u.uMono.value = 0;
   u.uRed.value = 0;
 }
 
-export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
+// ── Nobody inside a wall (2026-12-14) ────────────────────────────────────────
+// The user: "make sure characters dont cut into buildings and such". The staging keeps people off the landmarks and the
+// history things; this is the net under it for everything else that stands in a place (the houses of the street, the
+// town hall, a made world's huts): whoever would be drawn inside one is moved out to its nearest side.
+export interface Solid { x0: number; x1: number; z0: number; z1: number; y0: number; y1: number }
+let solidsNow: Solid[] = [];
+/** Solids the scene check cannot see on its own (trees merged into a place's batch). */
+const extraSolids: Solid[] = [];
+/** The era the crowd pool is dressed for, and the bodies made for it. */
+let crowdEra: Era | '' = '';
+/** How many cast bodies are kept for the next frames (the least recently drawn go first). */
+const BODY_KEEP = 32;
+
+/** Takes a body out of the scene for good and frees what is its own (2026-12-16: the crowd dropped on an era change
+ *  and every cast body ever made stayed in memory for the life of the window). The stage's shared materials (the
+ *  kit's, the blob's, the windows') and the shared blob shape stay; textures are left alone (the faces are shared). */
+function dropBody(st: Stage, b: Body): void {
+  st.scene.remove(b.av.stand, b.blob);
+  if (b.card) dropCard(st.scene, b.card);
+  b.card = null;
+  const shared = new Set<THREE.Material>([...st.mats.values(), st.blobMat, st.glassLit, st.glassDark, st.bulbs, st.pane, st.cloudMat]);
+  b.av.stand.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    if (m.geometry !== st.blobGeo) m.geometry.dispose();
+    for (const x of Array.isArray(m.material) ? m.material : [m.material]) if (!shared.has(x)) x.dispose();
+  });
+}
+/** The street's picket fence runs at z = -1.9 (the yards behind it): a crowd there has this much room behind its spot. */
+const STREET_FENCE_Z = 1.9;
+export const streetRoomBehind = (z: number): number => z + STREET_FENCE_Z - 0.35;
+/** Moves that are meant to be up against or over something (climbing a wall, hanging off an edge, lying, sitting). */
+const UNPUSHED = new Set(['climb', 'hang', 'float', 'fall', 'jump', 'sleep', 'sit', 'knock', 'peek']);
+function solidsIn(root: THREE.Object3D): Solid[] {
+  root.updateMatrixWorld(true);
+  const out: Solid[] = [];
+  const bx = new THREE.Box3();
+  const shown = (o: THREE.Object3D | null): boolean => {
+    for (let q = o; q; q = q.parent) if (!q.visible) return false;
+    return true;
+  };
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || !shown(m)) return;
+    const mt = m.material as THREE.Material;
+    // Many of one thing (a forest's trees): each one its own box (2026-12-14: the camera looked through a forest's
+    // trunks and crowns as if they were not there). Grass and flowers are too low to count.
+    const im = m as unknown as THREE.InstancedMesh;
+    if (im.isInstancedMesh) {
+      if (!mt || mt.depthWrite === false) return;
+      if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+      const gb = m.geometry.boundingBox!;
+      if (gb.max.y - gb.min.y < 0.2) return;
+      const m4 = new THREE.Matrix4();
+      for (let k = 0; k < im.count; k++) {
+        im.getMatrixAt(k, m4);
+        bx.copy(gb).applyMatrix4(m4).applyMatrix4(m.matrixWorld);
+        const w = bx.max.x - bx.min.x;
+        const d = bx.max.z - bx.min.z;
+        if (bx.max.y - bx.min.y < 1.6 || w > 30 || d > 30) continue;
+        out.push({ x0: bx.min.x, x1: bx.max.x, z0: bx.min.z, z1: bx.max.z, y0: bx.min.y, y1: bx.max.y });
+      }
+      return;
+    }
+    if (!mt || (mt as THREE.MeshBasicMaterial).side === THREE.BackSide || mt.depthWrite === false) return;
+    const pieces = m.userData.pieces as THREE.Box3[] | undefined;
+    if (pieces) {
+      for (const pc of pieces) {
+        bx.copy(pc).applyMatrix4(m.matrixWorld);
+        const w = bx.max.x - bx.min.x;
+        const d = bx.max.z - bx.min.z;
+        if (bx.max.y - bx.min.y < 1.6 || w > 30 || d > 30 || (w < 0.05 && d < 0.05)) continue;
+        out.push({ x0: bx.min.x, x1: bx.max.x, z0: bx.min.z, z1: bx.max.z, y0: bx.min.y, y1: bx.max.y });
+      }
+      return;
+    }
+    bx.setFromObject(m);
+    if (bx.isEmpty()) return;
+    const w = bx.max.x - bx.min.x;
+    const d = bx.max.z - bx.min.z;
+    if (bx.max.y - bx.min.y < 1.6 || w > 30 || d > 30 || (w < 0.05 && d < 0.05)) return;
+    out.push({ x0: bx.min.x, x1: bx.max.x, z0: bx.min.z, z1: bx.max.z, y0: bx.min.y, y1: bx.max.y });
+  });
+  return out;
+}
+/** The camera pulled in from `pos` toward `at` to the last point with nothing solid between (solids that hold `at`
+ *  itself, a landmark being looked at, do not count). */
+function armIn(pos: THREE.Vector3, at: THREE.Vector3): void {
+  const live = solidsNow.filter((q) => !(at.x > q.x0 - 0.8 && at.x < q.x1 + 0.8 && at.z > q.z0 - 0.8 && at.z < q.z1 + 0.8));
+  if (!live.length) return;
+  const d = pos.distanceTo(at);
+  const n = Math.max(6, Math.ceil(d / 0.2));
+  const p = new THREE.Vector3();
+  const M = 0.2;
+  for (let k = 1; k <= n; k++) {
+    p.lerpVectors(at, pos, k / n);
+    if (live.some((q) => p.x > q.x0 - M && p.x < q.x1 + M && p.z > q.z0 - M && p.z < q.z1 + M && p.y > q.y0 - M && p.y < q.y1 + M)) {
+      // Never in past the people to the far side of them (2026-12-14: a tree behind a crowd pulled the camera through
+      // them up to a house front, and nobody was in the picture): then it stays where it was.
+      if ((k - 1) / n < 0.5) return;
+      pos.lerpVectors(at, pos, Math.max(0, k - 1) / n);
+      return;
+    }
+  }
+}
+
+/** The actor moved out of anything solid it would stand in (a walker stopped by it stands still at it). */
+function pushOut(a: TownActor): TownActor {
+  if (a.seated || UNPUSHED.has(a.move) || !solidsNow.length) return a;
+  const y = a.y ?? 0;
+  const R = 0.28;
+  let x = a.x;
+  let z = a.z;
+  let moved = false;
+  for (let n = 0; n < 3; n++) {
+    const s = solidsNow.find((q) => x > q.x0 - R && x < q.x1 + R && z > q.z0 - R && z < q.z1 + R && q.y0 <= y + 0.4 && q.y1 >= y + 1.6);
+    if (!s) break;
+    const opts: Array<[number, number, number]> = [[s.x0 - R - x, 0, x - (s.x0 - R)], [s.x1 + R - x, 0, s.x1 + R - x], [0, s.z0 - R - z, z - (s.z0 - R)], [0, s.z1 + R - z, s.z1 + R - z]];
+    const [dx, dz] = opts.sort((p, q) => Math.abs(p[2]) - Math.abs(q[2]))[0];
+    x += dx;
+    z += dz;
+    moved = true;
+  }
+  if (!moved) return a;
+  // A crowd or a passer-by on the move steps round it and keeps going; one of the story's people stops at it.
+  if (/^(crowd|local)/.test(a.id)) return { ...a, x, z };
+  return { ...a, x, z, move: a.move === 'walk' || a.move === 'run' || a.move === 'sneak' ? 'idle' : a.move };
+}
+
+/** The stage, rebuilt when the fast setting changed. */
+function stageNow(): Stage {
+  gpuUsed();
   const fast = perfNow().fast3d;
   if (stage && stage.fast !== fast) {
     stage.renderer.dispose();
@@ -2768,16 +4162,18 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
     stage = null;
   }
   const st = (stage ??= build(fast));
-  st.flat = !!f.flat;
-  const indoor = townIndoor(f.place);
-  const spot = TOWN_SPOT[f.place];
-  const night = f.mood === 'night';
-  // A place beyond the town: its own world (built the first time), its own light.
-  // A story's own world: built from its description, one build per description and place.
-  const made = isMadeSlot(f.place) && f.made?.places[f.place] ? f.made : null;
-  const env = made ? madeEnv(made) : (WORLD_ENV[f.place] ?? {});
-  const maker = made ? (k: WorldKit, x: number): World => buildMade(k, x, made, f.place as MadeSlot) : WORLDS[f.place];
-  const worldKey = made ? `${f.place}|${made.key}` : f.place;
+  // The town as built, before any world, person or thing is added to it.
+  if (!st.solids.has('town')) st.solids.set('town', [...solidsIn(st.scene), ...extraSolids]);
+  return st;
+}
+
+/** A place beyond the town: its own world (built the first time). A story's own world: built from its description,
+ *  one build per description and place. */
+function worldOf(st: Stage, place: TownPlace, made0: TownFrame['made']): { world: World | null; worldKey: string; made: MadeWorld | null } {
+  const spot = TOWN_SPOT[place];
+  const made = isMadeSlot(place) && made0?.places[place] ? made0 : null;
+  const maker = made ? (k: WorldKit, x: number): World => buildMade(k, x, made, place as MadeSlot) : WORLDS[place];
+  const worldKey = made ? `${place}|${made.key}` : place;
   let world: World | null = null;
   if (maker) {
     world = st.worlds.get(worldKey) ?? null;
@@ -2785,6 +4181,7 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
       world = maker(st.wkit, spot.x);
       st.worlds.set(worldKey, world);
       st.scene.add(world.g);
+      st.solids.set(worldKey, solidsIn(world.g));
       // Keep the last few made worlds only: each story has its own.
       const old = [...st.worlds.keys()].filter((key) => key.includes('|') && key !== worldKey);
       for (const key of old.slice(0, Math.max(0, old.length - 8))) {
@@ -2792,11 +4189,70 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
         st.scene.remove(w.g);
         w.g.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
         st.worlds.delete(key);
+        for (const sk of [...st.solids.keys()]) if (sk === key || sk.startsWith(`${key}@`)) st.solids.delete(sk);
       }
     }
   }
+  return { world, worldKey, made };
+}
+
+/** What stands solid around a place (its world's, or the town's), not what the people stand in or on there (a room
+ *  around them, the floor of a deck). */
+function nearSolids(st: Stage, place: TownPlace, world: World | null, worldKey: string): Solid[] {
+  const spot = TOWN_SPOT[place];
+  const from = world ? worldKey : 'town';
+  const nearKey = `${from}@${place}`;
+  let near = st.solids.get(nearKey);
+  if (!near) {
+    near = (st.solids.get(from) ?? []).filter((q) => Math.max(q.x0 - spot.x, spot.x - q.x1, q.z0 - spot.z, spot.z - q.z1) < 45 && !(spot.x > q.x0 && spot.x < q.x1 && spot.z > q.z0 && spot.z < q.z1));
+    st.solids.set(nearKey, near);
+  }
+  return near;
+}
+
+/** For the staging (2026-12-14): the ground boxes that stop a person at a place, from its spot (x0 < x1, z0 < z1).
+ *  Indoors none: a room is laid out by hand. Empty where there is no WebGL (the checks run in node). */
+export function townSolidRects(place: TownPlace, made: TownFrame['made']): Array<{ x0: number; x1: number; z0: number; z1: number }> {
+  if (typeof document === 'undefined' || townIndoor(place)) return [];
+  const st = stageNow();
+  const { world, worldKey } = worldOf(st, place, made);
+  const spot = TOWN_SPOT[place];
+  return nearSolids(st, place, world, worldKey)
+    .filter((q) => q.y0 <= 0.4 && q.y1 >= 1.6)
+    .map((q) => ({ x0: q.x0 - spot.x, x1: q.x1 - spot.x, z0: q.z0 - spot.z, z1: q.z1 - spot.z }));
+}
+
+/** For the camera (2026-12-14): every solid near a place (walls, houses, trees, their height too), in the world.
+ *  Outdoors only; empty where there is no WebGL. */
+export function townSightSolids(place: TownPlace, made: TownFrame['made']): Solid[] {
+  if (typeof document === 'undefined' || townIndoor(place)) return [];
+  const st = stageNow();
+  const { world, worldKey } = worldOf(st, place, made);
+  return nearSolids(st, place, world, worldKey);
+}
+
+export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
+  const st = stageNow();
+  st.flat = !!f.flat;
+  // The crowd and the townsfolk dress for the story's era (2026-12-14): a new era, new people.
+  const era = f.made?.era ?? '';
+  if (era !== crowdEra) {
+    for (const b of st.crowd) dropBody(st, b);
+    st.crowd.length = 0;
+    crowdEra = era;
+  }
+  const indoor = townIndoor(f.place);
+  const spot = TOWN_SPOT[f.place];
+  const night = f.mood === 'night';
+  const { world, worldKey, made } = worldOf(st, f.place, f.made);
+  const env = made ? madeEnv(made) : (WORLD_ENV[f.place] ?? {});
   for (const [id, w] of st.worlds) w.g.visible = id === worldKey;
   world?.tick?.(f.t);
+  {
+    const near = indoor ? [] : nearSolids(st, f.place, world, worldKey);
+    const lms = (f.landmarks ?? []).filter((l) => l.y === undefined && l.kind !== 'torii' && l.kind !== 'arch').map((l) => ({ ...footRect(landmarkFoot(l.kind), l.x, l.z, l.yaw), y0: 0, y1: Math.min(landmarkFoot(l.kind).h, 30) }));
+    solidsNow = [...near, ...lms];
+  }
   st.events.update(indoor ? [] : (f.events ?? []), world, f.t);
   const M0 = MOODS[f.mood] ?? MOODS.day;
   const M = made ? { ...M0, ...(env.mood?.(f.mood, M0) ?? {}) } : worldMood(f.place, f.mood, M0);
@@ -2809,12 +4265,19 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
   st.fog.color.set(M.fog);
   st.fog.near = indoor ? 200 : M.fogNear;
   st.fog.far = indoor ? 500 : M.fogFar;
+  // 2.5D (2026-12-14, after Segment Zero): haze in the distance, warm by day, so the people stand out of a soft world.
+  if (st.flat && !indoor && f.mood !== 'snow' && f.mood !== 'rain') {
+    st.fog.near *= 0.5;
+    st.fog.far *= 0.7;
+    if (f.mood === 'day' || f.mood === 'sunset') st.fog.color.lerp(FLAT_HAZE, f.mood === 'day' ? 0.4 : 0.2);
+  }
   st.renderer.setClearColor(st.fog.color, 1);
   st.scene.environmentIntensity = M.env;
   st.sun.color.set(M.sun);
   // Indoors the light comes in from the open side, so the walls do not shade the room.
   st.sun.intensity = indoor ? Math.max(0.5, M.sunPower * 0.62) * (room?.dim ?? 1) : M.sunPower;
-  const sa: V3 = indoor ? [2.5, 10, 8] : M.sunAt;
+  // 2.5D: a lower sun by day, long shadows across the ground (the golden look).
+  const sa: V3 = indoor ? [2.5, 10, 8] : st.flat && f.mood === 'day' ? [M.sunAt[0] * 1.3, M.sunAt[1] * 0.58, M.sunAt[2]] : M.sunAt;
   const tx = Math.round(f.cam.at[0]);
   const tz = Math.round(f.cam.at[2]);
   st.sun.position.set(tx + sa[0] * 2, sa[1] * 2, tz + sa[2] * 2);
@@ -2837,7 +4300,7 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
   // stronger sun and a softer fill, so the world has light and shade behind the flat people.
   if (st.flat) {
     st.sun.intensity *= indoor ? 1.1 : 1.18;
-    if (!night) st.sun.color.lerp(FLAT_WARM, 0.22);
+    if (!night) st.sun.color.lerp(FLAT_WARM, 0.34);
     st.hemi.intensity *= 0.82;
   }
   st.fill.position.set(f.cam.pos[0], f.cam.pos[1] + 1.5, f.cam.pos[2]);
@@ -2885,12 +4348,14 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
   else if (env.lamp) st.lamp.position.set(spot.x + env.lamp[0], 3.6, spot.z + env.lamp[1]);
   else if (lampAt) st.lamp.position.set(spot.x + lampAt[0] + 0.8, 5, spot.z + lampAt[1]);
 
-  st.outdoor.visible = !indoor && !maker;
+  st.outdoor.visible = !indoor && !world;
   // The lawn goes with the story to a world that has grass, and is put away in one that lays its own ground.
   st.ground.visible = env.ground !== 'own';
-  st.ground.position.set(maker ? spot.x : 210, 0, maker ? 0 : 100);
+  st.ground.position.set(world ? spot.x : 210, 0, world ? 0 : 100);
   for (const id of Object.keys(st.rooms) as TownPlace[]) st.rooms[id]!.visible = id === f.place;
   if (driveRoad && f.place === 'drive') driveRoad.offset.y = (f.t * 1.6) % 1;
+  roomFires.forEach((l, k) => (l.intensity = (l.userData.base as number) * (0.86 + 0.08 * Math.sin(f.t * 9.3 + k * 2.1) + 0.06 * Math.sin(f.t * 23.7 + k * 5.3))));
+  for (const m of roomShafts) m.visible = f.mood !== 'night';
 
   // Rain falls round the camera.
   const snowing = f.mood === 'snow';
@@ -2978,7 +4443,10 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
   const bodyOf = (a: TownActor): Body => {
     const key = `${a.id}|${JSON.stringify(a.look)}`;
     let b = st.bodies.get(key);
-    if (!b) st.bodies.set(key, (b = makeBody(st, a.look)));
+    if (!b) b = makeBody(st, a.look);
+    // Last drawn last in the map, so the oldest are first in line to go.
+    st.bodies.delete(key);
+    st.bodies.set(key, b);
     return b;
   };
   const lit: { at: THREE.Vector3 | null } = { at: null };
@@ -2989,6 +4457,13 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
     if (!lit.at && (a.held === 'lantern' || a.held === 'candle' || a.held === 'torch')) lit.at = b.hand.getWorldPosition(new THREE.Vector3());
     return b;
   });
+  // Bodies not drawn for the longest go once there are more than BODY_KEEP (never one in this frame).
+  for (const [key, b] of st.bodies) {
+    if (st.bodies.size <= BODY_KEEP) break;
+    if (used.has(b)) continue;
+    dropBody(st, b);
+    st.bodies.delete(key);
+  }
   // The ropes people hang on: from where it is tied to the hand.
   let ropes = 0;
   f.actors.forEach((a, i) => {
@@ -3002,92 +4477,47 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
     const c = f.crowd;
     const tight = indoor || f.place === 'home';
     const n = Math.min(tight ? 24 : TOWN_CROWD_MAX, c.n);
-    const form = tight ? 'fan' : (c.form ?? 'fan');
-    // Standing: rows fanned out behind the middle of the shot, each row holding only as many as fit side by side.
-    const slots: Array<{ row: number; i: number; of: number }> = [];
-    for (let row = 0, left = n; left > 0; row++) {
-      const fit = Math.max(4, Math.floor((2.3 * (3.3 + row * 1.45)) / 1.25) + 1);
-      const take = Math.min(fit, left);
-      for (let i = 0; i < take; i++) slots.push({ row, i, of: take });
-      left -= take;
-    }
-    // On the move (walking, running): a pack in staggered lanes behind the leads, all going the same way together.
-    const pace = c.move === 'run' ? 3.9 : c.move === 'walk' ? 1.7 : 0;
-    const away = c.turn === 'back';
-    const dir = c.turn === 'left' ? -1 : 1;
-    const lanes = Math.min(5, Math.max(1, Math.ceil(n / 6)));
     while (st.crowd.length < n) {
       const k = st.crowd.length;
-      st.crowd.push(makeBody(st, townLook(hash(k * 5 + 2) < 0.22 ? 'kid' : '', townAutoLook(`crowd${k}`, 'town'))));
+      st.crowd.push(makeBody(st, townLook(hash(k * 5 + 2) < 0.22 ? 'kid' : '', townAutoLook(`crowd${k}`, 'town', crowdEra))));
     }
+    const plan = townCrowdPlan(f.place === 'street' && c.back === undefined ? { ...c, back: streetRoomBehind(c.z) } : c, n, tight, indoor);
+    const inRoom = indoor && st.rooms[f.place] ? roomCrowd(st, f.place, n, f.actors, c.move) : null;
     for (let k = 0; k < n; k++) {
       const b = st.crowd[k];
+      const spot = inRoom ? inRoom[k] : undefined;
+      if (spot === null) continue;
       used.add(b);
-      const { row, i, of } = slots[k];
-      const rad = 3.3 + row * 1.45 + hash(k * 3 + c.seed) * 0.25;
-      const ang = (i - (of - 1) / 2) * (1.25 / rad) + (row % 2 ? 0.6 / rad : 0) + (hash(k + c.seed) - 0.5) * 0.06;
-      let x = c.x + Math.sin(ang) * rad;
-      let z = c.z - Math.cos(ang) * rad * 0.8 - 0.3;
-      let yaw = NaN;
-      if (pace && !tight && (form === 'fan' || form === 'rows')) {
-        const lane = k % lanes;
-        const at = Math.floor(k / lanes);
-        const per = Math.ceil(n / lanes);
-        const along = (at - (per - 1) / 2) * 1.7 + (lane % 2 ? 0.85 : 0) + (hash(k + c.seed) - 0.5) * 0.3;
-        const go = pace * ((c.local ?? 0) - 2);
-        if (away) {
-          x = c.x + (lane - (lanes - 1) / 2) * 1.5 + (hash(k * 3 + c.seed) - 0.5) * 0.2;
-          z = c.z - 1.8 - along - per * 0.4 - go;
-          yaw = 180;
-        } else {
-          x = c.x + dir * (along + go);
-          z = c.z - 1.8 - lane * 1.5 + (hash(k * 3 + c.seed) - 0.5) * 0.2;
-          yaw = dir * 72;
+      let { x, z, yaw, lift, packed, pace } = plan(k, f.t);
+      let seated = false;
+      let move = c.move;
+      if (spot) {
+        x = spot.x;
+        z = spot.z;
+        yaw = spot.yaw + (c.turn === 'back' && !spot.seat ? 180 : 0) + (hash(k * 2.9 + c.seed) - 0.5) * 10;
+        packed = true;
+        pace = 0;
+        if (spot.seat) {
+          move = 'sit';
+          lift = spot.seat.top ? spot.seat.top - 0.24 * b.scale : 0;
+          seated = spot.seat.top > 0;
         }
-      } else if (form !== 'fan') {
-        const p = townCrowdSpot(form, n, k);
-        x = c.x + p.x + (hash(k + c.seed) - 0.5) * 0.14;
-        z = c.z + p.z + (hash(k * 3 + c.seed) - 0.5) * 0.14;
-        yaw = p.yaw;
       }
-      let lift = 0;
-      // Carried up by their balloons, each at their own pace.
-      if (c.move === 'float') lift = Math.min(40, 0.3 + hash(k * 5 + c.seed) * 3 + (c.local ?? 0) * (0.45 + hash(k + c.seed) * 0.4));
-      if (c.move === 'climb' && c.climb) {
-        // On the wall, spread along it, each as high as they have got.
-        const cols = Math.min(n, 20);
-        x = c.x + c.climb.x + ((k % cols) - (cols - 1) / 2) * 1.18 + (hash(k + c.seed) - 0.5) * 0.3;
-        z = c.z - 0.2 + c.climb.z + 0.36;
-        lift = Math.min(c.climb.top - 1.3, 0.2 + hash(k * 7 + c.seed) * c.climb.top * 0.55 + Math.floor(k / cols) * 2.2 + (c.local ?? 0) * 0.5);
-        yaw = c.turn === 'front' ? 0 : 180;
-      } else if (c.move === 'pull') {
-        // One team on the rope: two files leaning back, on the side they pull towards.
-        const side = c.turn === 'right' ? -1 : 1;
-        x = c.x + side * (2.6 + Math.floor(k / 2) * 0.86);
-        z = c.z - 0.2 + (k % 2 ? 0.34 : -0.34);
-        yaw = side > 0 ? -90 : 90;
-      }
-      // No room behind (a house right there, or a wall): they stand to both sides instead.
-      if (tight) {
-        const col = Math.floor(k / 2);
-        x = c.x + (k % 2 ? 1 : -1) * (2.1 + (col % 4) * (indoor ? 0.98 : 1.2) + hash(k + c.seed) * 0.25);
-        z = c.z - 0.9 + Math.floor(col / 4) * 1.3 + (hash(k * 3 + c.seed) - 0.5) * 0.5;
-      }
-      const packed = pace > 0 && !tight && (form === 'fan' || form === 'rows') && !(c.move === 'climb' && c.climb);
-      poseBody(st, b, { id: `crowd${k}`, look: b.look, move: c.move, local: f.t + hash(k) * 4, from: null, fromLocal: 0, blend: 1, talk: 0, x, z, y: lift, yaw: (c.move === 'climb' && c.climb) || c.move === 'pull' || packed ? yaw : (Number.isNaN(yaw) ? (Math.atan2(c.x - x, c.z + 0.6 - z) * 180) / Math.PI : yaw) - (c.move === 'lookback' ? 105 : 0) + (c.turn === 'back' ? 180 : c.turn === 'left' ? 90 : c.turn === 'right' ? -90 : 0), face: c.face, held: c.held }, f.t + k * 0.7, hi);
+      // Each with their own stride (poseBody's gait), matched to the ground they cover.
+      poseBody(st, b, { id: `crowd${k}`, pace, seated, look: b.look, move, local: f.t + hash(k) * 4, from: null, fromLocal: 0, blend: 1, talk: 0, x, z, y: lift, yaw: (c.move === 'climb' && c.climb) || c.move === 'pull' || packed ? yaw : (Number.isNaN(yaw) ? (Math.atan2(c.x - x, c.z + 0.6 - z) * 180) / Math.PI : yaw) - (c.move === 'lookback' ? 105 : 0) + (c.turn === 'back' ? 180 : c.turn === 'left' ? 90 : c.turn === 'right' ? -90 : 0), face: c.face, held: c.held }, f.t + k * 0.7, hi);
     }
   }
   // The people who belong to the place, when the town itself is not in the shot.
   if (f.locals?.length && !f.crowd) {
     while (st.crowd.length < TOWN_LOCAL_POOL) {
       const k = st.crowd.length;
-      st.crowd.push(makeBody(st, townLook(hash(k * 5 + 2) < 0.22 ? 'kid' : '', townAutoLook(`crowd${k}`, 'town'))));
+      st.crowd.push(makeBody(st, townLook(hash(k * 5 + 2) < 0.22 ? 'kid' : '', townAutoLook(`crowd${k}`, 'town', crowdEra))));
     }
     for (const l of f.locals) {
       const b = st.crowd[l.k % TOWN_LOCAL_POOL];
       if (used.has(b)) continue;
       used.add(b);
-      poseBody(st, b, { id: `local${l.k}`, look: b.look, move: l.move, local: f.t + hash(l.k) * 4, from: null, fromLocal: 0, blend: 1, talk: 0, x: l.x, z: l.z, y: 0, yaw: l.yaw, face: '', held: l.held }, f.t + l.k * 0.7, hi);
+      poseBody(st, b, { id: `local${l.k}`, pace: l.pace, look: b.look, move: l.move, local: f.t + hash(l.k) * 4, from: null, fromLocal: 0, blend: 1, talk: 0, x: l.x, z: l.z, y: 0, yaw: l.yaw, face: '', held: l.held }, f.t + l.k * 0.7, hi);
     }
   }
   for (const b of [...st.bodies.values(), ...st.crowd])
@@ -3114,6 +4544,7 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
     const o = objectOf(st, ob.kind);
     o.g.visible = true;
     o.g.position.set(ob.x, 0, ob.z);
+    (o.g.userData.tick as ((t: number) => void) | undefined)?.(f.t);
     if (o.grow) o.grow(ob.grow ?? 0);
     if (o.swing) o.swing(ob.open ?? 0, ob.jolt ?? 0);
     const spec = OBJECT_TEXT[ob.kind];
@@ -3127,6 +4558,21 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
       o.flame.scale.set(1 + 0.08 * s(f.t * 17), 1 + 0.16 * s(f.t * 23 + 1), 1 + 0.08 * s(f.t * 13));
       if (!lit.at) lit.at = new THREE.Vector3(ob.x, 0.9, ob.z);
     }
+  }
+  // Landmarks (built once each, shown where the place has them).
+  for (const g of st.landmarks.values()) g.visible = false;
+  for (const lm of f.landmarks ?? []) {
+    const key = `${lm.kind}#${lm.i}`;
+    let g = st.landmarks.get(key);
+    if (!g) {
+      g = landmark(lm.kind, lm.i * 7 + 3);
+      st.scene.add(g);
+      st.landmarks.set(key, g);
+    }
+    g.visible = true;
+    g.position.set(lm.x, lm.y ?? 0, lm.z);
+    g.rotation.y = lm.yaw * D;
+    (g.userData.tick as ((t: number) => void) | undefined)?.(f.t);
   }
   for (const o of st.flyers.values()) o.visible = false;
   (f.flying ?? []).forEach((fl, n) => {
@@ -3161,12 +4607,38 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
   const cam = st.camera;
   cam.fov = f.cam.fov;
   cam.position.set(f.cam.pos[0], Math.max(0.14, f.cam.pos[1]), f.cam.pos[2]);
+  // Never inside a wall or behind one (2026-12-14: a second angle on someone walking up to a house was shot from
+  // inside it): outdoors the camera comes in toward what it looks at until nothing stands between them.
+  if (!indoor) {
+    const aim = new THREE.Vector3(...f.cam.at);
+    const d0 = cam.position.distanceTo(aim);
+    armIn(cam.position, aim);
+    // Pulled in: a wider lens, so the picture keeps about what it was meant to show (2026-12-14: a wide shot came out
+    // a chest).
+    const d1 = cam.position.distanceTo(aim);
+    if (d1 < d0 - 0.05) cam.fov = Math.min(78, (2 * Math.atan((Math.tan((f.cam.fov * D) / 2) * d0) / Math.max(0.5, d1))) / D);
+  }
   cam.up.set(0, 1, 0);
   cam.lookAt(f.cam.at[0], f.cam.at[1], f.cam.at[2]);
   cam.rotateZ(f.cam.roll * D);
   cam.setViewOffset(RW, RH, 0, (0.5 - f.cam.fy) * RH, RW, RH);
   cam.updateProjectionMatrix();
   cam.updateMatrixWorld(true);
+  // Nobody right on the lens (2026-12-14: a passer-by walked into the camera and the picture showed the inside of their
+  // body, a flat black box on the pavement): whoever is within reach of it is left out of this frame.
+  // (The story's people only when the lens is inside them: an eyes shot is about a metre off.)
+  const crowdSet = new Set(st.crowd);
+  for (const bd of [...st.bodies.values(), ...st.crowd]) {
+    if (!bd.av.stand.visible) continue;
+    const reach = crowdSet.has(bd) ? 1.15 : 0.6;
+    const dx = bd.av.stand.position.x - cam.position.x;
+    const dz = bd.av.stand.position.z - cam.position.z;
+    const dy = cam.position.y - bd.av.stand.position.y;
+    if (dx * dx + dz * dz < reach * reach && dy > -0.3 && dy < 2.6) {
+      bd.av.stand.visible = false;
+      bd.blob.visible = false;
+    }
+  }
   // Flat people: each painted on its card, facing this camera, at a resolution that fits its size on screen.
   const tint = flatTint(f.mood, indoor);
   // Animals: each painted on its card, facing this camera (a herd spread round the spot).
@@ -3178,19 +4650,24 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
     const up = new THREE.Vector3(0, 1, 0);
     const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, new THREE.Vector3().crossVectors(right, up)));
     let leashes = 0;
+    const nth = new Map<string, number>();
     for (const ob of f.objects) {
       if (!isTownAnimal(ob.kind)) continue;
+      const which = nth.get(ob.kind) ?? 0;
+      nth.set(ob.kind, which + 1);
       const kind = ob.kind;
-      const { n, pose } = animalSpec(ob.text);
+      const { n, pose, harness } = animalSpec(ob.text);
       const { w, h } = animalSize(kind);
-      let cards = st.animals.get(kind);
-      if (!cards) st.animals.set(kind, (cards = []));
+      let cards = st.animals.get(`${kind}#${which}`);
+      if (!cards) st.animals.set(`${kind}#${which}`, (cards = []));
       while (cards.length < n) {
         const c = animalCard(kind);
         st.scene.add(c.mesh);
         cards.push(c);
       }
-      const seed0 = Math.round(ob.x * 7 + ob.z * 13);
+      // Its look from which one of its kind it is, never from where it stands (2026-12-14: a dog walking on a leash was
+      // repainted as another dog every few frames, its seed was its place).
+      const seed0 = ob.owner ? 11 + ([...ob.owner].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) % 9973, 7) % 97) * 37 : 11 + which * 37;
       const spots = herdSpots(n, seed0, w);
       // Facing the middle of the shot by default.
       const toMid = ob.face ? Math.sign(ob.face * right.x) || 1 : Math.sign((f.cam.at[0] - ob.x) * right.x + (f.cam.at[2] - ob.z) * right.z) || 1;
@@ -3210,9 +4687,9 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
           leashLine(st, leashes++, collar, cast[ob.lead!].hand.getWorldPosition(new THREE.Vector3()));
         }
         c.mat.color.copy(tint);
-        const key = `${pose}:${Math.floor(f.t * 15)}`;
+        const key = `${pose}${harness ? "+h" : ""}:${Math.floor(f.t * 15)}`;
         if (c.key !== key) {
-          paintAnimal(c.canvas, kind, pose, f.t, seed0 * 3 + i * 17 + 1, i === 0);
+          paintAnimal(c.canvas, kind, pose, f.t, seed0 * 3 + i * 17 + 1, i === 0, harness);
           c.tex.needsUpdate = true;
           c.key = key;
         }
@@ -3260,3 +4737,155 @@ export function renderTown(f: TownFrame, hi = '#FDE047'): TownOut {
   const heads = cast.map((b) => headAt(b.av.headMid, b.av.headTop, 0.27 * b.scale));
   return { canvas: st.renderer.domElement, heads, thing: thingRig ? headAt(thingRig.headMid, null, 0.5) : null };
 }
+
+// ── Overlap check (2026-12-14, user: "check for overlap texture flickering") ─────────────────────────────────────
+/** Faces of the scenery lying in the same plane, facing the same way and overlapping: they flicker (z-fighting).
+ *  Run in the hub's window (developer tools): __townZFight(). Lists the worst places first. */
+export function townZFight(maxOut = 60): Array<{ at: [number, number, number]; area: number; a: string; b: string; place: string }> {
+  if (!stage) return [];
+  const st = stage;
+  st.scene.updateMatrixWorld(true);
+  type Tri = { p: number[]; n: THREE.Vector3; d: number; u: number[]; v: number[]; id: string; box: [number, number, number, number] };
+  const buckets = new Map<string, Tri[]>();
+  const pa = new THREE.Vector3();
+  const pb = new THREE.Vector3();
+  const pc = new THREE.Vector3();
+  const m = new THREE.Matrix4();
+  const im = new THREE.Matrix4();
+  const add = (mesh: THREE.Mesh, mw: THREE.Matrix4, tag: string): void => {
+    const g = mesh.geometry as THREE.BufferGeometry;
+    const pos = g.getAttribute('position');
+    if (!pos) return;
+    const idx = g.getIndex();
+    const nTri = (idx ? idx.count : pos.count) / 3;
+    if (nTri > 60000) return;
+    const groups = g.groups.length ? g.groups : [{ start: 0, count: idx ? idx.count : pos.count, materialIndex: 0 }];
+    for (const gr of groups) {
+      const mt = (Array.isArray(mesh.material) ? mesh.material[gr.materialIndex ?? 0] : mesh.material) as THREE.MeshStandardMaterial | undefined;
+      // Drawn with a depth offset or not writing depth (decals, glows): they do not fight.
+      if (!mt || mt.polygonOffset || !mt.depthWrite || mt.colorWrite === false) continue;
+      const col = mt.color ? mt.color.getHexString() : '';
+      for (let t = gr.start; t < gr.start + gr.count; t += 3) {
+        const i0 = idx ? idx.getX(t) : t;
+        const i1 = idx ? idx.getX(t + 1) : t + 1;
+        const i2 = idx ? idx.getX(t + 2) : t + 2;
+        pa.fromBufferAttribute(pos, i0).applyMatrix4(mw);
+        pb.fromBufferAttribute(pos, i1).applyMatrix4(mw);
+        pc.fromBufferAttribute(pos, i2).applyMatrix4(mw);
+        const n = new THREE.Vector3().subVectors(pb, pa).cross(new THREE.Vector3().subVectors(pc, pa));
+        const area2 = n.length();
+        if (area2 < 1e-4) continue;
+        n.divideScalar(area2);
+        // Undersides are never seen (the camera stays above the ground).
+        if (n.y < -0.5) continue;
+        const d = n.dot(pa);
+        // Two axes in the plane.
+        const ax = Math.abs(n.y) < 0.9 ? new THREE.Vector3(0, 1, 0).cross(n).normalize() : new THREE.Vector3(1, 0, 0).cross(n).normalize();
+        const ay = new THREE.Vector3().crossVectors(n, ax);
+        const u = [ax.dot(pa), ax.dot(pb), ax.dot(pc)];
+        const v = [ay.dot(pa), ay.dot(pb), ay.dot(pc)];
+        const tri: Tri = { p: [(pa.x + pb.x + pc.x) / 3, (pa.y + pb.y + pc.y) / 3, (pa.z + pb.z + pc.z) / 3], n, d, u, v, id: `${tag}/${gr.materialIndex ?? 0}:${col}`, box: [Math.min(...u), Math.max(...u), Math.min(...v), Math.max(...v)] };
+        const key = `${Math.round(n.x * 50)},${Math.round(n.y * 50)},${Math.round(n.z * 50)},${Math.round(d / 0.012)}`;
+        let b = buckets.get(key);
+        if (!b) buckets.set(key, (b = []));
+        b.push(tri);
+      }
+    }
+  };
+  let k = 0;
+  st.scene.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh || (o as THREE.SkinnedMesh).isSkinnedMesh) return;
+    const tag = `${o.name || o.type}#${k++}`;
+    const inst = o as THREE.InstancedMesh;
+    if (inst.isInstancedMesh) {
+      for (let i = 0; i < Math.min(inst.count, 400); i++) {
+        inst.getMatrixAt(i, im);
+        add(mesh, m.multiplyMatrices(o.matrixWorld, im), `${tag}[${i}]`);
+      }
+    } else add(mesh, o.matrixWorld, tag);
+  });
+  // Separating axis in the plane, with a margin, so faces that only touch at an edge do not count.
+  const axes = (t: Tri): Array<[number, number]> => [0, 1, 2].map((i) => [-(t.v[(i + 1) % 3] - t.v[i]), t.u[(i + 1) % 3] - t.u[i]] as [number, number]);
+  const apart = (a: Tri, b: Tri): boolean => {
+    for (const [x, y] of [...axes(a), ...axes(b)]) {
+      const l = Math.hypot(x, y) || 1;
+      const pa2 = a.u.map((u, i) => (u * x + a.v[i] * y) / l);
+      const pb2 = b.u.map((u, i) => (u * x + b.v[i] * y) / l);
+      if (Math.max(...pa2) < Math.min(...pb2) + 0.01 || Math.max(...pb2) < Math.min(...pa2) + 0.01) return true;
+    }
+    return false;
+  };
+  const hits = new Map<string, { at: [number, number, number]; area: number; a: string; b: string; place: string }>();
+  const placeAt = (x: number, z: number): string => {
+    let best = '';
+    let bd = 30;
+    for (const [k, v] of Object.entries(TOWN_SPOT)) {
+      const d = Math.hypot(v.x - x, v.z - z);
+      if (d < bd) {
+        bd = d;
+        best = k;
+      }
+    }
+    return best;
+  };
+  const keys = [...buckets.keys()];
+  for (const key of keys) {
+    const [nx, ny, nz, dd] = key.split(',').map(Number);
+    const list = [...buckets.get(key)!, ...(buckets.get(`${nx},${ny},${nz},${dd + 1}`) ?? [])];
+    const own = buckets.get(key)!.length;
+    if (list.length < 2) continue;
+    for (let i = 0; i < own; i++) {
+      const a = list[i];
+      for (let j = i + 1; j < list.length; j++) {
+        const b = list[j];
+        if (Math.abs(a.d - b.d) > 0.01 || a.n.dot(b.n) < 0.999) continue;
+        if (a.box[1] < b.box[0] || b.box[1] < a.box[0] || a.box[3] < b.box[2] || b.box[3] < a.box[2]) continue;
+        if (apart(a, b)) continue;
+        // Same object and same material: one surface split in two, not a fight.
+        if (a.id === b.id) continue;
+        const w = Math.max(0, Math.min(a.box[1], b.box[1]) - Math.max(a.box[0], b.box[0])) * Math.max(0, Math.min(a.box[3], b.box[3]) - Math.max(a.box[2], b.box[2]));
+        const at: [number, number, number] = [Math.round(a.p[0] * 10) / 10, Math.round(a.p[1] * 10) / 10, Math.round(a.p[2] * 10) / 10];
+        const hk = `${a.id}|${b.id}|${Math.round(a.p[0])},${Math.round(a.p[2])}`;
+        const had = hits.get(hk);
+        if (had) had.area += w;
+        else hits.set(hk, { at, area: w, a: a.id, b: b.id, place: `${placeAt(a.p[0], a.p[2])} n=${a.n.x.toFixed(1)},${a.n.y.toFixed(1)},${a.n.z.toFixed(1)}` });
+      }
+    }
+  }
+  return [...hits.values()].sort((p, q) => q.area - p.area).slice(0, maxOut);
+}
+(globalThis as unknown as { __townZFight?: typeof townZFight }).__townZFight = townZFight;
+/** For the overlap check and debugging in the hub's developer tools: the scene as last drawn. */
+(globalThis as unknown as { __townScene?: () => THREE.Scene | null }).__townScene = () => stage?.scene ?? null;
+/** What is at a point of the last picture (0..1 across, 0..1 down): the nearest things the camera sees there,
+ *  with their parents, for tracking down a stray piece. Hub window: __townPick(0.5, 0.6). */
+(globalThis as unknown as { __townPick?: (u: number, v: number) => unknown }).__townPick = (u, v) => {
+  if (!stage) return null;
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2(u * 2 - 1, 1 - v * 2), stage.camera);
+  return ray
+    .intersectObjects(stage.scene.children, true)
+    .filter((h) => {
+      for (let p: THREE.Object3D | null = h.object; p; p = p.parent) if (!p.visible) return false;
+      return true;
+    })
+    .slice(0, 4)
+    .map((h) => {
+      const m = (Array.isArray((h.object as THREE.Mesh).material) ? ((h.object as THREE.Mesh).material as THREE.Material[])[0] : (h.object as THREE.Mesh).material) as THREE.MeshStandardMaterial;
+      const chain: string[] = [];
+      for (let p = h.object.parent; p && chain.length < 6; p = p.parent) chain.push(`${p.name || p.type}(${p.children.length})`);
+      const g = (h.object as THREE.Mesh).geometry;
+      g?.computeBoundingBox?.();
+      const s = g?.boundingBox ? g.boundingBox.getSize(new THREE.Vector3()) : null;
+      return { d: +h.distance.toFixed(2), at: h.point.toArray().map((n) => +n.toFixed(2)), name: h.object.name, type: h.object.type, geo: g?.type, size: s?.toArray().map((n) => +n.toFixed(2)), col: m?.color?.getHexString?.(), map: !!m?.map, mt: m?.type, chain: chain.join('<') };
+    });
+};
+
+// Three minutes without a render: give this module's graphics memory back (src/render/kit/gpuIdle.ts).
+onGpuIdle('town', () => {
+  if (!stage) return;
+  stage.renderer.dispose();
+  stage.renderer.forceContextLoss();
+  stage = null;
+});

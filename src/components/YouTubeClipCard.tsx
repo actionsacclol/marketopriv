@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Plus, Scissors } from 'lucide-react';
 import { YT_MAX_SECONDS, clock, hmsSeconds, parseYouTube } from '@shared/clipping';
+import { HARD_MAX_SECONDS } from '@shared/lengths';
 import { cls } from '../lib/format';
 import { useApp } from '../state/store';
 import { Card, PrimaryButton } from './ui';
@@ -36,7 +37,10 @@ export function YouTubeClipCard() {
   // A link with ?t= in it fills the start time.
   const fromSec = part === 'time' ? (timeOf(from) ?? yt?.start ?? null) : null;
   const len = secs.trim() ? Math.round(Number(secs)) : null;
-  const lenBad = len !== null && (!Number.isFinite(len) || len < 5 || len > YT_MAX_SECONDS);
+  // Past the ceiling save_clip refuses it (one recording is held in memory): a longer part goes in as parts.
+  const lenBad = len !== null && (!Number.isFinite(len) || len < 5 || len > HARD_MAX_SECONDS);
+  // Longer than the usual 90 s is allowed (the user's call), with what it costs said plainly.
+  const lenLong = len !== null && !lenBad && len > YT_MAX_SECONDS;
   const timeBad = part === 'time' && fromSec === null;
   const ready = !!yt && !lenBad && !timeBad && !busy;
 
@@ -129,7 +133,7 @@ export function YouTubeClipCard() {
 
       <div className="flex items-center gap-2">
         <p className="min-w-0 flex-1 text-xs leading-relaxed text-krypt-muted">
-          {lenBad ? `Length: 5 to ${YT_MAX_SECONDS} seconds.` : 'Goes in the queue below, one per run. The run records the part off the page (it takes about as long as the part plays), captions it, and makes a split or full-frame reel. The creator is credited in the caption.'}
+          {lenBad ? `Length: 5 seconds to ${HARD_MAX_SECONDS} (${HARD_MAX_SECONDS / 60} minutes), the most one part can be recorded in one go. Add a longer stretch as several parts.` : lenLong ? `Longer than the usual ${YT_MAX_SECONDS} s: fine, but YouTube only keeps a Short up to 3 minutes, one copyright claim blocks a Short over 1 minute everywhere, X takes 2 min 20 s without Premium, and recording takes as long as the part plays. ${HARD_MAX_SECONDS / 60} minutes is the most one part can be.` : 'Goes in the queue below, one per run. The run records the part off the page (it takes about as long as the part plays), captions it, and makes a split or full-frame reel. The creator is credited in the caption.'}
         </p>
         <PrimaryButton disabled={!ready} onClick={() => void add()}>
           <Plus className="h-4 w-4" /> Add clip

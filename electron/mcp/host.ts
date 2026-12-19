@@ -34,7 +34,7 @@ const REPAIR_GAP_MS = 120_000;
 export const HUB_CLIENT = 'Kip';
 
 /** What belongs to an autopilot run while it works: Kip is refused these until it ends (his instructions say the same). */
-const RUN_ONLY = (name: string): boolean => name.startsWith('browser_') || name === 'get_today' || name === 'mark_posted' || name === 'render_reel';
+const RUN_ONLY = (name: string): boolean => name.startsWith('browser_') || name === 'get_today' || name === 'mark_posted' || name === 'post_short' || name === 'render_reel';
 
 /**
  * Claude Code refuses a tool result over 25,000 tokens (MAX_MCP_OUTPUT_TOKENS), and every AI pays for it in full: a read
@@ -55,6 +55,9 @@ const HUB_ONLY = new Set(['auto_clip']);
 type HubRun = (name: string, args: unknown, onProgress?: (fraction: number, message: string) => void) => Promise<ToolOutcome>;
 let hubRun: HubRun | null = null;
 /** Run a tool as the hub itself (the same code an AI's call runs), also while agent access is switched off. */
+/** Tools running in the hub window right now, and when one last started (for the memory safety net). */
+let toolsNow = (): { running: number; last: number } => ({ running: 0, last: 0 });
+export const windowTools = (): { running: number; last: number } => toolsNow();
 export const runHubTool: HubRun = (name, args, onProgress) => (hubRun ? hubRun(name, args, onProgress) : Promise.resolve({ ok: false, text: 'The hub is still starting.' }));
 
 export async function startAgentHost(deps: HostDeps): Promise<McpHandle | null> {
@@ -143,6 +146,7 @@ export async function startAgentHost(deps: HostDeps): Promise<McpHandle | null> 
       fullSpeed = win;
     }
   };
+  toolsNow = () => ({ running: pending.size, last: lastWork });
   setInterval(() => {
     if (pending.size || Date.now() - lastWork < 90_000) return;
     if (awake !== null) {

@@ -61,6 +61,8 @@ export async function saveClip(url: string, progress: (fraction: number, message
   const id = parseClipUrl(c.url) ?? { id: 'clip' };
   progress(0.25, c.kind === 'mp4' ? 'Checking the video' : 'Making it an MP4');
   const mp4 = await toMp4(c.bytes, c.kind);
+  // The recording as it came is not needed past here: let it go (a long YouTube part is hundreds of MB).
+  if (mp4 !== c.bytes) c.bytes = new Uint8Array(0);
   // The id (and a YouTube part's start) before the title: the name is cut at 70 characters, and two parts of one video must not share a file.
   const tag = c.site === 'youtube' ? id.id.replace(/@(\d+)$/, ' $1s') : id.id.slice(-10);
   const saved = await window.marketo.clips.save(mp4, `${c.site} ${c.channel.slice(0, 24)} ${tag} ${c.title.slice(0, 40)}`);

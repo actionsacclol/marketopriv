@@ -6,7 +6,7 @@ export type { KeywordDm, KeywordDmInput, KeywordSend } from './keywordDms';
 
 import type { SavedVoice, VoiceTune } from './voice';
 import type { SayAs } from './pronounce';
-import type { RunUsage, UsageTier } from './aiUsage';
+import type { EffortLevel, RunUsage, SaverLevel, UsageTier } from './aiUsage';
 import type { PerfReadout, PerfSettings, ProcessReadout } from './perf';
 
 export type FieldValue = string | number | boolean;
@@ -797,6 +797,8 @@ export interface Settings {
   kryptOff?: { repost?: boolean; follow?: boolean; engage?: boolean };
   /** Krypt Boost Mode (shared/boost.ts): accounts engage with each other's #kryptcc posts. Left out = on (user, 2026-12-12). */
   kryptBoost?: boolean;
+  /** Watch-only sessions done by the hub itself, with no AI (shared/hubWatch.ts; Autopilot page). Left out = on. */
+  hubWatch?: boolean;
   /** Posting time (shared/postTime.ts): 'best' holds posts for each platform's best slot when a run will be there; 'any' posts when the spacing allows. Left out = best. */
   postTime?: 'best' | 'any';
   /** The default style mix follows the numbers (shared/grow.ts): styles that win on an account get more of its reels, losers less. Left out = on. A mix the user set is never changed. */
@@ -940,9 +942,9 @@ export interface ProxyInput {
   password?: string;
 }
 
-export type AutopilotAi = 'claude' | 'codex' | 'opencode' | 'gemini' | 'cursor' | 'copilot';
+export type AutopilotAi = 'claude' | 'codex' | 'opencode' | 'gemini' | 'cursor' | 'copilot' | 'krypt-code';
 /** Every AI app autopilot can run on, in the order it tries them. */
-export const AUTOPILOT_AIS: readonly AutopilotAi[] = ['claude', 'codex', 'opencode', 'gemini', 'cursor', 'copilot'];
+export const AUTOPILOT_AIS: readonly AutopilotAi[] = ['claude', 'codex', 'opencode', 'gemini', 'cursor', 'copilot', 'krypt-code'];
 export interface AutopilotSettings {
   on: boolean;
   ai: AutopilotAi;
@@ -954,8 +956,15 @@ export interface AutopilotSettings {
   pickedOn?: string;
   /** The model the runs use (what the AI app's model option takes). Missing = the app's own setting. */
   model?: string;
-  /** Token saver: the AI app summarises its conversation earlier, so each step re-reads less. */
-  saver?: boolean;
+  /**
+   * Token saver level (shared/aiUsage.ts SaverLevel): 'lean' or 'strong'; missing = off. Saved as true by older
+   * versions (= lean); settings() hands it on as a level.
+   */
+  saver?: boolean | 'lean' | 'strong';
+  /** Claude Code: the run's own thinking effort (--effort). Missing = the usage tier's. */
+  effort?: EffortLevel;
+  /** Claude Code: the helpers' thinking effort. Missing = the usage tier's (medium). */
+  helperEffort?: EffortLevel;
   /** Usage tier (shared/aiUsage.ts): how much one run takes on. Missing = max (full runs, as before tiers). */
   tier?: UsageTier;
   /** Goal-driven extra runs a day (shared/extraRuns.ts), only with the token saver off. Missing = the default; 0 = none. */
@@ -999,7 +1008,7 @@ export interface AutopilotReport {
 export interface AutopilotStatus extends AutopilotSettings {
   /** Windows only for now. */
   supported: boolean;
-  ais: Array<{ id: AutopilotAi; name: string; found: boolean; path?: string; client: string; note?: string; /** Claude Code only, when it could be asked: signed in or not ("claude auth status"). */ signedIn?: boolean; /** Marketo can pick this app's model for the runs. */ picksModel?: boolean; /** It reports the tokens a run used. */ measured?: boolean; /** The token saver works with it. */ saves?: boolean; /** Marketo hands it its tools for each run itself: no Connect needed. */ selfConnects?: boolean }>;
+  ais: Array<{ id: AutopilotAi; name: string; found: boolean; path?: string; client: string; note?: string; /** Claude Code only, when it could be asked: signed in or not ("claude auth status"). */ signedIn?: boolean; /** Marketo can pick this app's model for the runs. */ picksModel?: boolean; /** It reports the tokens a run used. */ measured?: boolean; /** The token saver works with it. */ saves?: boolean; /** Marketo hands it its tools for each run itself: no Connect needed. */ selfConnects?: boolean; /** The models it lists itself, to pick from (Krypt Code: its Krypt plan models, without the krypt/ in front). */ models?: string[]; /** It can run on the user's own endpoint instead. */ endpoint?: boolean }>;
   /** What runs and the built-in chat used over the last 30 days, oldest first. */
   usage: RunUsage[];
   task: { registered: boolean; nextRun?: string; lastRun?: string; lastResult?: number; state?: string };
@@ -1929,7 +1938,10 @@ export interface MarketoApi {
     enable(input: { ai: AutopilotAi; times: string[]; model?: string }): Promise<ActionResult<AutopilotStatus>>;
     /** Which model the runs use ('' = the AI app's own setting). */
     setModel(model: string): Promise<ActionResult<AutopilotStatus>>;
-    setSaver(on: boolean): Promise<ActionResult<AutopilotStatus>>;
+    /** Token saver level (true = lean, false = off, as older callers send it). */
+    setSaver(level: SaverLevel | boolean): Promise<ActionResult<AutopilotStatus>>;
+    /** Claude Code: the run's and the helpers' thinking effort ('' = the usage tier's; left out = as it is). */
+    setEffort(input: { main?: EffortLevel | ''; helpers?: EffortLevel | '' }): Promise<ActionResult<AutopilotStatus>>;
     /** OpenCode on the user's own endpoint (null = OpenCode's own model). key: '' keeps the saved one. */
     setEndpoint(input: { endpoint: AutopilotEndpoint | null; key?: string }): Promise<ActionResult<AutopilotStatus>>;
     endpointModels(input: { baseUrl: string; key?: string }): Promise<ActionResult<string[]>>;

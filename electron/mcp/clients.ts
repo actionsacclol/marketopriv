@@ -14,6 +14,7 @@ import { execFile } from 'node:child_process';
 import type { ActionResult, ClientInfo } from '../../shared/types';
 import { SERVER_NAME } from './index';
 import { binEnv, findBin, forgetBins } from '../findBin';
+import { kryptCodeServer } from '../kipEngines';
 
 const home = os.homedir();
 /** Where apps keep per-user config: %APPDATA%, ~/Library/Application Support, ~/.config. */
@@ -29,8 +30,8 @@ interface ClientDef {
   name: string;
   kind: 'claude-cli' | 'json' | 'toml';
   file: string;
-  /** JSON clients: the object the server entries live under. */
-  key?: 'mcpServers' | 'servers' | 'mcp';
+  /** JSON clients: the object the server entries live under (Krypt Code's is one level down: mcp.servers). */
+  key?: 'mcpServers' | 'servers' | 'mcp' | 'mcp.servers';
   /** Extra fields this client wants on a stdio entry. */
   extra?: Record<string, string | number>;
   /** This client's own form of an entry, when it is not the usual command / args / env. */
@@ -79,6 +80,24 @@ const opencodeFile = (): string => {
   return !fs.existsSync(path.join(d, 'opencode.json')) && fs.existsSync(path.join(d, 'opencode.jsonc')) ? path.join(d, 'opencode.jsonc') : path.join(d, 'opencode.json');
 };
 
+/**
+ * Krypt Code (Krypt's own OpenCode fork, krypt.cc/code; user, 2026-12-15) keeps its settings the same way, in
+ * ~/.config/krypt (seen on 1.3.1: `krypt mcp add --global` writes krypt.json there, under XDG_CONFIG_HOME when set).
+ */
+const kryptCodeDir = (): string => path.join(process.env.XDG_CONFIG_HOME?.trim() || path.join(home, '.config'), 'krypt');
+const kryptCodeFile = (): string => {
+  const d = kryptCodeDir();
+  return !fs.existsSync(path.join(d, 'krypt.json')) && fs.existsSync(path.join(d, 'krypt.jsonc')) ? path.join(d, 'krypt.jsonc') : path.join(d, 'krypt.json');
+};
+/** Where Krypt Code's desktop app is installed (its command-line program, krypt-cli, sits beside it). */
+export const kryptCodeAppDirs = (): string[] =>
+  process.platform === 'win32'
+    ? [path.join(localAppData(), 'Programs', 'ai.krypt.desktop')]
+    : process.platform === 'darwin'
+      ? // Not seen on a Mac: the app's name there is a guess from the Windows one.
+        ['/Applications/Krypt.app/Contents/MacOS', '/Applications/Krypt Code.app/Contents/MacOS', path.join(home, 'Applications', 'Krypt.app', 'Contents', 'MacOS')]
+      : [];
+
 /** Claude Code's own settings file (its user-level MCP servers live under "mcpServers"). */
 const claudeCodeFile = (): string => path.join(process.env.CLAUDE_CONFIG_DIR?.trim() || home, '.claude.json');
 
@@ -126,6 +145,32 @@ const CLIENTS: ClientDef[] = [
     sign: opencodeDir(),
     signs: () => [path.join(home, '.opencode'), path.join(home, '.local', 'share', 'opencode')],
     hint: 'Start a new opencode session (its MCP list should show "marketo").',
+  },
+  // Krypt Code: OpenCode's newer settings form, servers under "mcp.servers" (what its own `mcp add` writes). Its desktop
+  // app and its command line read the same file (the app's background server watches ~/.config/krypt, seen in its log
+  // 2026-12-15), so they are two rows over one entry, like ChatGPT desktop and Codex (user: "like claude desktop and
+  // claude code, we have krypt code GUI and CLI").
+  {
+    id: 'krypt-desktop',
+    name: 'Krypt Code app',
+    kind: 'json',
+    key: 'mcp.servers',
+    client: 'krypt-code',
+    shape: (e) => kryptCodeServer({ command: e.command, args: e.args, env: e.env }, true),
+    file: kryptCodeFile(),
+    signs: kryptCodeAppDirs,
+    hint: 'Start a new chat in the Krypt Code app ("marketo" is in its MCP list). It shares this setup with the krypt command.',
+  },
+  {
+    id: 'krypt-code',
+    name: 'Krypt Code CLI',
+    kind: 'json',
+    key: 'mcp.servers',
+    shape: (e) => kryptCodeServer({ command: e.command, args: e.args, env: e.env }, true),
+    file: kryptCodeFile(),
+    sign: kryptCodeDir(),
+    signs: () => [path.join(home, '.krypt'), path.join(home, '.local', 'share', 'krypt'), ...kryptCodeAppDirs()],
+    hint: 'Start a new krypt session ("krypt mcp list" shows "marketo"). It shares this setup with the Krypt Code app.',
   },
 ];
 
@@ -230,15 +275,37 @@ function readJson(file: string): Record<string, unknown> | null {
 /** The entry as this app's settings file holds it. */
 const shaped = (c: ClientDef, e: Entry): Record<string, unknown> => (c.shape ? c.shape(e) : { ...(c.extra ?? {}), ...e });
 
-const jsonBlock = (c: ClientDef, e: Entry): string => JSON.stringify({ [c.key!]: { [SERVER_NAME]: shaped(c, e) } }, null, 2);
+/** The object at a dotted key ("mcp.servers"), when it is one. */
+function objAt(cfg: Record<string, unknown>, key: string): Record<string, unknown> | undefined {
+  let at: unknown = cfg;
+  for (const k of key.split('.')) at = at && typeof at === 'object' && !Array.isArray(at) ? (at as Record<string, unknown>)[k] : undefined;
+  return at && typeof at === 'object' && !Array.isArray(at) ? (at as Record<string, unknown>) : undefined;
+}
+
+/** That object, made (with the ones above it) when it is not there yet. */
+function objMade(cfg: Record<string, unknown>, key: string): Record<string, unknown> {
+  let at = cfg;
+  for (const k of key.split('.')) {
+    const next = at[k];
+    at = (at[k] = next && typeof next === 'object' && !Array.isArray(next) ? next : {}) as Record<string, unknown>;
+  }
+  return at;
+}
+
+const jsonBlock = (c: ClientDef, e: Entry): string => {
+  const out: Record<string, unknown> = {};
+  objMade(out, c.key!)[SERVER_NAME] = shaped(c, e);
+  return JSON.stringify(out, null, 2);
+};
 
 /**
  * The settings files to write for an app. Claude Desktop from the Store reads the copy inside its package folder, so
  * that one is written (and the usual one too when its folder is there: an older install may still read it).
  */
 function filesOf(c: ClientDef): string[] {
-  // (opencode's file is looked up each time: the user may have made the other one since.)
+  // (opencode's and Krypt Code's files are looked up each time: the user may have made the other one since.)
   if (c.id === 'opencode') return [opencodeFile()];
+  if (c.id === 'krypt-code' || c.id === 'krypt-desktop') return [kryptCodeFile()];
   if (c.id !== 'claude-desktop') return [c.file];
   const store = claudeStoreDirs().map((d) => path.join(d, path.basename(c.file)));
   return store.length ? [...store, ...(fs.existsSync(path.dirname(c.file)) ? [c.file] : [])] : [c.file];
@@ -253,8 +320,7 @@ function connectJson(c: ClientDef, e: Entry): ActionResult {
       bad = file;
       continue;
     }
-    const servers = cfg[c.key!] && typeof cfg[c.key!] === 'object' ? (cfg[c.key!] as Record<string, unknown>) : {};
-    cfg[c.key!] = { ...servers, [SERVER_NAME]: shaped(c, e) };
+    objMade(cfg, c.key!)[SERVER_NAME] = shaped(c, e);
     writeWithBackup(file, `${JSON.stringify(cfg, null, 2)}\n`);
     wrote++;
   }
@@ -266,8 +332,8 @@ function disconnectJson(c: ClientDef, key = c.key!): ActionResult {
   for (const file of filesOf(c)) {
     const cfg = readJson(file);
     if (!cfg) return { ok: false, message: `${file} couldn't be read as JSON. Remove the "${SERVER_NAME}" entry by hand.` };
-    const servers = cfg[key] as Record<string, unknown> | undefined;
-    if (servers && typeof servers === 'object' && SERVER_NAME in servers) {
+    const servers = objAt(cfg, key);
+    if (servers && SERVER_NAME in servers) {
       delete servers[SERVER_NAME];
       writeWithBackup(file, `${JSON.stringify(cfg, null, 2)}\n`);
     }
@@ -338,8 +404,9 @@ function isConnected(c: ClientDef): boolean {
     return text.split(/\r?\n/).some((l) => TOML_HEAD.test(l)) && entryAlive(tomlEntry(text));
   }
   return filesOf(c).some((file) => {
-    const servers = readJson(file)?.[c.kind === 'claude-cli' ? 'mcpServers' : c.key!] as Record<string, unknown> | undefined;
-    return !!servers && typeof servers === 'object' && SERVER_NAME in servers && entryAlive(servers[SERVER_NAME]);
+    const cfg = readJson(file);
+    const servers = cfg ? objAt(cfg, c.kind === 'claude-cli' ? 'mcpServers' : c.key!) : undefined;
+    return !!servers && SERVER_NAME in servers && entryAlive(servers[SERVER_NAME]);
   });
 }
 
@@ -354,8 +421,9 @@ export function clientsWith(name: string): string[] {
       c.kind === 'toml'
         ? (readText(c.file) ?? '').split(/\r?\n/).some((l) => head.test(l))
         : filesOf(c).some((file) => {
-            const servers = readJson(file)?.[c.kind === 'claude-cli' ? 'mcpServers' : c.key!] as Record<string, unknown> | undefined;
-            return !!servers && typeof servers === 'object' && name in servers;
+            const cfg = readJson(file);
+            const servers = cfg ? objAt(cfg, c.kind === 'claude-cli' ? 'mcpServers' : c.key!) : undefined;
+            return !!servers && name in servers;
           });
     if (!has || seen.has(c.file)) continue;
     seen.add(c.file);

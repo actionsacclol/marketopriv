@@ -52,7 +52,12 @@ export function skipCutoutsInAO(ao: GTAOPass): void {
     base();
     p.scene.traverse((o) => {
       const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
-      if ((o as THREE.Mesh).isMesh && m && !Array.isArray(m) && m.alphaTest > 0) o.visible = false;
+      if (!(o as THREE.Mesh).isMesh || !m || Array.isArray(m)) return;
+      if (m.alphaTest > 0) o.visible = false;
+      // Nor what never writes depth in the real picture (particles, glows, mist), and never instanced particles: the pass's
+      // own material drops their shader, so every particle came out as one 1x1 square at the middle of the world, shaded
+      // black: the "black slab" on the pavement (2026-12-14).
+      else if (!m.depthWrite || (o as THREE.Mesh).geometry?.type === 'InstancedBufferGeometry') o.visible = false;
     });
   };
   const render = p.renderOverride.bind(ao);

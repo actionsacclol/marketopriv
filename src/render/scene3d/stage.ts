@@ -10,6 +10,7 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { SceneGrade, SceneLight } from '@shared/scene';
 import { hdr, picture } from './assets';
+import { gpuUsed, onGpuIdle } from '../kit/gpuIdle';
 
 // The stage every 3D scene is drawn on: one WebGL renderer at full reel size with a film pipeline after it
 // (ambient occlusion, depth of field, bloom, tone mapping, a colour grade, vignette and grain). The sky is a real
@@ -165,6 +166,7 @@ function build(fast: boolean): Stage {
 }
 
 export function getStage(fast: boolean): Stage {
+  gpuUsed();
   if (stage && stage.fast !== fast) {
     stage.composer.dispose();
     stage.renderer.dispose();
@@ -321,3 +323,12 @@ export function renderFrame(st: Stage, cam: CamSpec, look: { grade: SceneGrade; 
   st.composer.render();
   return st.renderer.domElement;
 }
+
+// Three minutes without a render: give this module's graphics memory back (src/render/kit/gpuIdle.ts).
+onGpuIdle('scene', () => {
+  if (!stage) return;
+  stage.composer.dispose();
+  stage.renderer.dispose();
+  stage.renderer.forceContextLoss();
+  stage = null;
+});

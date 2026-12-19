@@ -33,6 +33,8 @@ const APP_NAMES: Record<string, string> = {
   'claude-code': 'Claude Code',
   codex: 'Codex',
   opencode: 'OpenCode',
+  'krypt-code': 'Krypt Code',
+  'krypt-desktop': 'Krypt Code app',
   'gemini-cli': 'Gemini CLI',
   cursor: 'Cursor',
   vscode: 'VS Code (Copilot)',
@@ -45,7 +47,7 @@ const APP_NAMES: Record<string, string> = {
 const INTRO = `# Krypt Marketo
 
 > Krypt Marketo is a desktop app (Windows and Mac) that makes short videos and runs social accounts with an AI the
-> user already has (Claude Code, Codex, Gemini CLI, OpenCode, Cursor, Copilot, or an API key). The AI drives the app
+> user already has (Claude Code, Codex, Gemini CLI, OpenCode, Krypt Code, Cursor, Copilot, or an API key). The AI drives the app
 > through its tools (MCP); the app renders the videos itself, posts them through the user's own Chrome, and counts
 > every action against the user's own limits.
 
@@ -165,7 +167,7 @@ export function buildLlmsTxt(): string {
   }
   out.push(`- An API key (AI > Chat): chat and Kip. ${KEY_CAN.note ?? ''}`);
   out.push(`  Providers: ${PROVIDERS.map((p) => `${p.name}${p.baseUrl ? ` (${p.baseUrl})` : ''}`).join('; ')}.`);
-  out.push('- Autopilot on any OpenAI-compatible endpoint (OpenRouter, FreeLLMAPI, a local server): through OpenCode, set on the Autopilot page.');
+  out.push('- Autopilot on any OpenAI-compatible endpoint (OpenRouter, FreeLLMAPI, a local server): through OpenCode or Krypt Code, set on the Autopilot page.');
   out.push('', '## Help guide (where everything is)', '', helpText('all'), '');
   out.push(STYLE_GUIDE);
 

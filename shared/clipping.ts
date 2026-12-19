@@ -1,3 +1,4 @@
+import { SOFT_MAX_SECONDS } from './lengths';
 import type { ClipListing, ClipMoment, ClipOrigin, ClipRange, ClipSettings, ClipSite, ClipSource } from './types';
 
 // The clipping style: a streamer's top Twitch / Kick clips of the last day or week, cut into vertical reels with
@@ -54,7 +55,8 @@ export function clipsPageUrl(s: ClipSource, range: ClipRange): string {
 }
 
 // ── YouTube: parts of a video, picked off its "most replayed" graph and recorded off the page ──
-export const YT_MAX_SECONDS = 90;
+/** The usual most for a recorded part (shared/lengths.ts): longer parts are recorded when the user asks. */
+export const YT_MAX_SECONDS = SOFT_MAX_SECONDS;
 
 /** A YouTube video from any of its addresses (watch, youtu.be, shorts, live, embed), with the start time it names. */
 export function parseYouTube(input: string): { id: string; start: number | null; short: boolean; url: string } | null {

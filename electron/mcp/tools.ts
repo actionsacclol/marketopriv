@@ -22,7 +22,7 @@ import { PRESETS, isVoiced, presetById, presetSummary, timingFor } from '../../s
 import { FORMATS, formatById, formatSummary } from '../../shared/formats';
 import { mindProblems } from '../../shared/mind';
 import { dealMindScene, mindSceneText } from '../../shared/mindScenes';
-import { dealTownSeed, REVIEW_KEYS, REVIEW_PASS, reviewGate, reviewPack, storySig, townProblems, townRuleOf, townSeedText, type StoryReview } from '../../shared/townSeed';
+import { dealTownSeed, REVIEW_KEYS, REVIEW_PASS, reviewGate, reviewPack, reviewStart, storySig, townProblems, townRuleOf, townSeedText, type StoryReview } from '../../shared/townSeed';
 import { castWithHero, heroFor, heroText } from '../../shared/town';
 import { REGULAR_PRESETS, REGULARS_MAX, castWithRegulars, regularNameProblem, regularsFor, regularsText, type Regular } from '../../shared/regulars';
 import { trends, trendsLine } from '../trends';
@@ -40,7 +40,7 @@ const KIP_CLIENT = 'Kip';
 import { HELP_TOPICS, helpText } from '../../shared/help';
 import { cleanAutoClips } from '../../shared/autoClips';
 import { EXTRA_RUN_MIN, isExtraReport, postsDueNow } from '../../shared/extraRuns';
-import { tierOf } from '../../shared/aiUsage';
+import { runEfforts, runTier, saverLevel, tierOf } from '../../shared/aiUsage';
 import { updateInfo } from '../update';
 import * as profiles from '../profiles';
 import * as chromeBridge from '../chromeBridge';
@@ -51,8 +51,10 @@ import { METRIC_GUIDE, METRIC_LABEL, missingIn, thinRead } from '../../shared/me
 import { holdUntil, slotOf, slotText, sourceText, timePlan, SLOT_IDS, slotById } from '../../shared/postTime';
 import { followUpDue, followUpLine, growthOn, laggards, stallLine } from '../../shared/learn';
 import { OUTLIER_RATIO, followersByStyle, mixFactors, outlierDue, outlierLine, outlierWatchLine, recutDue, recutLine, repostLine, repostsDue } from '../../shared/grow';
-import { runsBetween } from '../autopilot';
+import { helpersOn, runsBetween } from '../autopilot';
 import * as browser from '../browser';
+import * as shorts from '../shortsPost';
+import { shortTextProblems } from '../../shared/shortsPost';
 import { holdReason, humanCheckUntil } from '../../shared/humanCheck';
 import { newRest, onProbation, restDays, restUntil } from '../../shared/rest';
 import { DC_KINDS, DC_PACE_DEFAULT, DC_PACE_LABEL, sourceFresh, sourceTerms } from '../../shared/discord';
@@ -66,11 +68,13 @@ import { KRYPT_PACK_READ, KRYPT_PACK_RULES, KRYPT_TOOLS, kryptToolById, kryptToo
 import { DEFAULT_TUNE, ELEVEN_DEFAULT_SPEED, ELEVEN_SIGNUP_URL, describeTune, readVoiceCache } from '../../shared/voice';
 import { HOOK_STYLES, HOOK_STYLE_IDS, hookStyleById, hooksNote } from '../../shared/hooks';
 import { goalLine } from '../../shared/goals';
+import { hubWatchOn, watchMinutes } from '../../shared/hubWatch';
 import { ytWarmupLine } from '../../shared/warmup';
 import { ARTS } from '../../shared/character';
 import { KRYPT_DISCORD, activeCreator, cleanInvite, isKryptBrand } from '../../shared/brand';
 import { EDITOR_SERVER, EDITOR_URL, LONGFORM_SOFT_CAP, NEXT_STEP, isLongform, longformPlan, longformState } from '../../shared/longform';
 import { kryptFollowLine, kryptFollowNow, kryptRepostDue, kryptRepostLine, kryptVisitDue, kryptVisitsLine } from '../../shared/kryptFollow';
+import { HARD_MAX_SECONDS, SOFT_MAX_SECONDS, longClipWarning } from '../../shared/lengths';
 import { CLIP_RANGE_LABEL, CLIP_SITE_LABEL, YT_MAX_SECONDS, clipKey, clock, parseClipSource, parseYouTube, sameMoment, spanOf, type MomentSpan } from '../../shared/clipping';
 import type { ClipSource, HubDoc, ReelMetrics, RefVideo } from '../../shared/types';
 import * as clips from '../clips';
@@ -248,8 +252,12 @@ function groupNote(d: Db): string {
   return `THE USER'S OWN DISCORD GROUP (the "group" style: videos made from what it posted):\n${lines.join('\n')}\n${how}${rules}`;
 }
 
-/** Who picks the next reel's topic and which style it is in: what the user set on the Next run and Styles pages. */
-function reelPlanNote(): string {
+/**
+ * Who picks the next reel's topic and which style it is in: what the user set on the Next run and Styles pages.
+ * `short`: a pointer to list_formats in place of the due style's how-to (a run's main session with helpers, or an
+ * extra run): the how-to was in every get_today and that style was made in 2 runs of 8 (token plan C2).
+ */
+function reelPlanNote(short = false): string {
   const d = store.get();
   const out: string[] = [];
   const run = currentReport();
@@ -290,7 +298,7 @@ function reelPlanNote(): string {
     const st = styleById(due);
     if (st && st.id !== 'main' && !rulesInline() && !told.has(st.id)) {
       told.add(st.id);
-      out.push(`How to make a "${label(due)}" reel: ${rulesWithSeed(st)}`);
+      out.push(short ? `How to make a "${label(due)}" reel: list_formats with style "${st.id}" gives its rules and its format; read them before create_reel.` : `How to make a "${label(due)}" reel: ${rulesWithSeed(st)}`);
     }
   }
   return out.join('\n');
@@ -420,15 +428,16 @@ const voteSchema = z.object({
 
 const S = {
   get_overview: z.object({
-    for: z.enum(['instagram', 'x', 'tiktok', 'youtube', 'facebook', 'threads', 'pinterest', 'discord']).optional().describe("Only for a helper that engages and posts on one platform for the run: the rules for that work there (writing, limits, engagement, posting, that platform's own rules), without the reel-making ones. Leave out otherwise."),
+    for: z.enum(['instagram', 'x', 'tiktok', 'youtube', 'facebook', 'threads', 'pinterest', 'discord']).optional().describe("Only for a helper that engages and posts on one platform for the run: the rules for that work there (writing, limits, engagement, posting, that platform's own rules), without the reel-making ones. During a run it starts with the helper's brief from today's plan. Leave out otherwise."),
+    handle: z.string().optional().describe('With for: the account the helper works (its brief and its account line only).'),
   }),
   hub_settings: z.object({
     autopilot_on: z.boolean().optional().describe('Autopilot (the scheduled runs) on or off.'),
-    autopilot_app: z.enum(AUTOPILOT_AIS as unknown as [string, ...string[]]).optional().describe('The AI app the runs use: claude (Claude Code), codex, opencode, gemini (Gemini CLI), cursor (cursor-agent), copilot.'),
+    autopilot_app: z.enum(AUTOPILOT_AIS as unknown as [string, ...string[]]).optional().describe('The AI app the runs use: claude (Claude Code), codex, opencode, gemini (Gemini CLI), cursor (cursor-agent), copilot, krypt-code (Krypt Code).'),
     autopilot_times: z.array(z.string().regex(/^\d{2}:\d{2}$/)).min(1).max(8).optional().describe('Run times, 24-hour "HH:MM" (each run starts up to 29 minutes after its time).'),
     usage_tier: z.enum(['low', 'medium', 'high', 'max']).optional().describe("How much of the AI plan the runs take: low (a $20 plan lasts the month), medium, high ($100 plans), max ($200 plans or an API key). It also sets the run times, the model (Claude Code) and the token saver to the tier's: pass those after it to change them."),
     run_model: z.string().optional().describe('The model the runs use (Claude Code and Codex take one; e.g. sonnet, opus). Empty string: the app\'s own setting.'),
-    token_saver: z.boolean().optional().describe('Claude Code sums its conversation up earlier in a run: fewer tokens, less detail remembered.'),
+    token_saver: z.union([z.enum(['off', 'lean', 'strong']), z.boolean()]).optional().describe('Claude Code only. off; lean: helpers think on medium at most (a little less plan); strong: lean plus the run itself on medium, at most 2 platforms and 1 account a run, no extra runs (the least plan, the weakest runs). true = lean, false = off.'),
     extra_runs: z.number().int().min(0).max(12).optional().describe('Short extra runs a day that post what is still owed between the main runs. 0 = none.'),
     auto_clips: z.boolean().optional().describe('Auto clips (no AI): the hub makes stream clips by itself.'),
     auto_clips_per_day: z.number().int().min(1).max(AUTO_CLIPS_MAX_A_DAY).optional().describe('Auto clips a day for each account with streamers.'),
@@ -607,7 +616,7 @@ const S = {
   save_clip: z.object({
     url: z.string().describe('The clip address from find_clips (kick.com/<name>/clips/clip_..., twitch.tv/<name>/clip/...), or a YouTube video address'),
     start: z.number().min(0).optional().describe('YouTube only: where the part starts, in seconds into the video (default: the t= in the address, else 0)'),
-    seconds: z.number().min(3).max(90).optional().describe('YouTube only: how long the part is (default: a whole Short, else 30). Recorded in real time, so 40 s takes about 40 s plus loading'),
+    seconds: z.number().min(3).max(HARD_MAX_SECONDS).optional().describe(`YouTube only: how long the part is (default: a whole Short, else 30). Usually ${SOFT_MAX_SECONDS} s at most; longer only when the user asks for it (the answer then carries a warning to pass on). Recorded in real time, so 40 s takes about 40 s plus loading`),
   }),
   record_votes: z.object({
     id: reelId.describe('The vote story part (a posted reel with vote set)'),
@@ -633,6 +642,7 @@ const S = {
   get_performance: z.object({
     limit: z.number().int().min(1).max(100).optional(),
     full: z.boolean().optional().describe('true = every reel the user judged and every learning as single rows (with ids), in place of the Training brief. For writing the brief (save_brief) or finding a learning to delete; leave it out otherwise.'),
+    detail: z.boolean().optional().describe("true = every test table with its numbers (the learning step). In a run with helpers it is left short otherwise: each test's pick for the next reel only."),
   }),
   save_brief: z.object({ text: z.string().min(80).describe('The whole brief, about 150 to 300 words, in Markdown under the headings the tool description names.') }),
   delete_learning: z.object({ id: z.string().describe('Learning id (from get_performance)') }),
@@ -811,7 +821,8 @@ const S = {
   }),
   review_story: z.object({
     id: reelId,
-    verdict: z.enum(['pass', 'rewrite']).optional().describe("Leave out to get the review pack (the story numbered, the editor's brief). Pass it, with scores and fixes, to save the editor's answer."),
+    verdict: z.enum(['pass', 'rewrite']).optional().describe("Leave out to start a round (it says who reads the story). Pass it, with scores and fixes, to save the editor's answer."),
+    reader: z.boolean().optional().describe("true = the review pack for the fresh reader (the story numbered, the editor's brief)."),
     scores: z.record(z.string(), z.number().min(1).max(10)).optional().describe(`1-10 for each of: ${REVIEW_KEYS.join(', ')}`),
     fixes: z.array(z.string().max(300)).max(12).optional().describe('The fixes, most important first, with sentence numbers'),
   }),
@@ -987,6 +998,11 @@ const S = {
   browser_scroll: z.object({ handle: browserHandle, site, direction: z.enum(['down', 'up']), amount: z.enum(['small', 'page', 'big']).optional(), then_wait: thenWait }),
   browser_wait: z.object({ handle: browserHandle, site, seconds: z.number().min(1).max(40).describe('How long to stay (watching a reel is waiting)') }),
   browser_back: z.object({ handle: browserHandle, site }),
+  hub_watch: z.object({
+    site: z.enum(['instagram', 'x', 'tiktok', 'facebook', 'threads', 'pinterest']).describe('The platform get_today marked "THE HUB DOES THIS ONE"'),
+    handle: browserHandle,
+    minutes: z.number().min(2).max(20).optional().describe('The minutes get_today gave (default: the plan\'s)'),
+  }),
   browser_close: z.object({ handle: browserHandle, site: z.enum(['instagram', 'x', 'tiktok', 'youtube', 'facebook', 'threads', 'pinterest', 'discord']).optional().describe('Only this platform\'s tab. Leave out to close all of the account\'s tabs.') }),
   browser_screenshot: z.object({ handle: browserHandle, site }),
   list_profiles: z.object({}),
@@ -999,6 +1015,14 @@ const S = {
     path: z.string().describe("An image file (.png/.jpg/.webp) inside Marketo's render folder (get_overview names it) or the app's own folders, e.g. a profile photo or cover you made there"),
   }),
   browser_attach_reel: z.object({ handle: browserHandle, site, id: reelId.describe('A rendered reel (render_reel first)') }),
+  post_short: z.object({
+    id: reelId.describe('A rendered reel (render_reel first; render_cover first too, so it gets its own thumbnail)'),
+    handle: browserHandle.describe('The account whose YouTube channel it goes on (default: the active one)'),
+    title: z.string().min(1).max(100).describe('The Short\'s title, written by you: plain search words, under 100 characters, no < or >'),
+    description: z.string().max(4900).describe('The Short\'s description, written by you (1-3 hashtags; no links, no < or >). The hub adds the Krypt Network tag itself.'),
+    visibility: z.enum(['public', 'unlisted', 'private']).optional().describe('Default public'),
+    ai_used: z.boolean().optional().describe('true only when the reel shows realistic AI-made people or events, or has a voice imitating a real person: YouTube\'s AI question is then Yes. Leave it out for text-to-speech narration over our own footage, AI scripts and captions: those are No.'),
+  }),
   browser_attach_slides: z.object({
     handle: browserHandle,
     site,
@@ -1084,7 +1108,7 @@ export const TOOLS: ToolDef[] = [
   { name: 'mark_posted', title: 'Mark posted', kind: 'write', where: 'main', description: 'Record that a reel went live on Instagram, X, TikTok, Facebook, Threads, Pinterest or as a YouTube Short (platform "youtube"), with its URL.', input: S.mark_posted },
   { name: 'set_next_run', title: 'Next run instructions', kind: 'write', where: 'main', description: "Save what the user wants the next autopilot run to do (the hub's Create > Next run page). Only when the user asks for it (\"next run, make a reel about ...\"); write it in their words, never your own plan. The next run reads it first, once. Replaces what was there; an empty text clears it.", input: S.set_next_run },
   { name: 'scene_set', title: 'Build 3D sets', kind: 'write', where: 'main', description: "The user's own 3D sets for the 3D scene style (Create > 3D sets): list them, see what can be placed (pieces), read one (get), make or change one (save) or remove one (delete). A saved set is used in a scene reel with set=<id> on a row; check it with preview_reel. Build one when a story needs a place the built-in sets do not have, or when the user asks.", input: S.scene_set },
-  { name: 'review_story', title: "Writers' room", kind: 'write', where: 'main', description: "The writers' room for an In this town story, before it renders: without a verdict it returns the story numbered with an editor's brief, for a fresh reader (a helper agent where the AI app has them) to score and fix; with verdict, scores and fixes it saves that review on the reel. render_reel waits for a passing review (or the third round).", input: S.review_story },
+  { name: 'review_story', title: "Writers' room", kind: 'write', where: 'main', description: "The writers' room for an In this town story, before it renders: without a verdict it says who reads it (a fresh helper agent where the AI app has them, sent a one-line prompt); reader: true gives that reader the story numbered with an editor's brief to score and fix; with verdict, scores and fixes it saves that review on the reel. render_reel waits for a passing review (or the third round).", input: S.review_story },
   { name: 'set_rest', title: 'Rest an account on a platform', kind: 'write', where: 'main', description: "Put one account on a rest on one platform, or end one, only when the user asks (\"my TikTok likes don't stick on @x\", \"stop the rest\"). A rest is watching only: no likes, follows, comments, reposts or posts there, 3 days the first time, 5 then 7 when it happens again within a month, then 4 days of small numbers. The hub starts one by itself when a TikTok like does not stick.", input: S.set_rest },
   { name: 'set_regulars', title: "Set an account's regulars", kind: 'write', where: 'main', description: "Recurring characters: the few named people (a conductor, a chemist, a rival kid) an account's town and 2.5D stories keep coming back to, so viewers know them. When a story's rows name one, the hub draws them with their saved look, the same in every video. Without a handle's list it shows all of them. Never change one the user made without being asked.", input: S.set_regulars },
   { name: 'get_trends', title: 'Trends', kind: 'read', where: 'main', description: "What people are searching and reading right now: today's rising Google searches (with a headline behind each), yesterday's most-read Wikipedia pages, the top of Hacker News. For picking a topic when the user queued none: only one that fits the account's niche and a style, facts checked, never a tragedy, a crime, a death or politics.", input: S.get_trends },
@@ -1103,7 +1127,7 @@ export const TOOLS: ToolDef[] = [
   { name: 'find_images', title: 'Find pictures', kind: 'read', where: 'main', description: 'Search Pinterest for pictures for a photo slideshow (read in a hidden window of the hub, signed out: no account is used and nothing counts toward a warm-up). Returns each picture small, with an id, its shape and what its Pin says. Pick by looking: one look for the whole slideshow, upright pictures, no text or watermark on them, no recognisable faces. Then save_images.', input: S.find_images },
   { name: 'find_slideshows', title: 'Study slideshows', kind: 'read', where: 'main', description: "Study TikTok photo slideshows (read in a hidden window of the hub, signed out: no account is used). With query \"@creator\": that creator's photo posts with their numbers, most liked first. With url: one post's slides as pictures, its caption, sound and numbers, to see what its hook is, how it is built and how it looks. Use what works (the hook's angle, the structure, the slide count, the look) for our own slideshow with our own words and pictures; never copy a post's sentences or reuse its slides.", input: S.find_slideshows },
   { name: 'save_images', title: 'Save pictures', kind: 'export', where: 'main', description: "Save pictures from find_images into the Images folder at full size and return their file paths, for a slideshow's photo slides (beats: seconds | text | photo | <path>). Each picture must be changed before it is posted: our own words on it, plus a crop, flip, tint or grain (the slides style's rules).", input: S.save_images },
-  { name: 'save_clip', title: 'Save stream clip', kind: 'export', where: 'renderer', description: 'Clipping style: download one Twitch / Kick clip (the video its page plays), or record a part of a YouTube video off its page (start, seconds; up to 90 s, in real time), save it as an MP4 in the output folder, caption its speech on this computer and return frames to find the facecam. Then create_reel with preset clip, fit split (the clipping style\'s rules say how).', input: S.save_clip },
+  { name: 'save_clip', title: 'Save stream clip', kind: 'export', where: 'renderer', description: 'Clipping style: download one Twitch / Kick clip (the video its page plays), or record a part of a YouTube video off its page (start, seconds; usually up to 90 s, longer when the user asks: recorded in real time), save it as an MP4 in the output folder, caption its speech on this computer and return frames to find the facecam. Then create_reel with preset clip, fit split (the clipping style\'s rules say how).', input: S.save_clip },
   { name: 'record_screen', title: 'Record screen', kind: 'export', where: 'renderer', description: 'Record one app window (never the whole screen) for a few seconds, for screen-tutorial reels: optionally opens the app first by its Start menu name. Saves a seekable MP4 in the output folder and returns frames so you can pick the seconds. Only record Krypt apps or the user\'s own; trading tools in paper / demo mode only.', input: S.record_screen },
   { name: 'record_votes', title: 'Record votes', kind: 'write', where: 'main', description: 'Comment vote story: save how many people picked A and B on a posted part (read from its comments on every platform it is on; each person once). The most votes decide the next part; get_overview says what is next.', input: S.record_votes },
   { name: 'record_reel_metrics', title: 'Record reel metrics', kind: 'write', where: 'main', description: "Add a metrics snapshot for a posted reel on one platform (platform, default instagram): views, reach, average watch time, skip rate, likes, comments, saves, shares, follows, read off that platform's own stats. get_today says which are due (24h after posting, again at 7 days).", input: S.record_reel_metrics },
@@ -1150,6 +1174,7 @@ export const TOOLS: ToolDef[] = [
   { name: 'browser_scroll', title: 'Scroll', kind: 'write', where: 'main', description: 'Scroll the Instagram window and list the new view.', input: S.browser_scroll },
   { name: 'browser_wait', title: 'Wait / watch', kind: 'read', where: 'main', description: 'Stay on the page for some seconds (this is how a reel gets watched), then list the page. A post watched for 3s or more is logged as watched. Right after browser_open, click, press, scroll or type, give that call then_wait instead: one call, not two.', input: S.browser_wait },
   { name: 'browser_back', title: 'Back', kind: 'write', where: 'main', description: 'Go back one page in the Instagram window.', input: S.browser_back },
+  { name: 'hub_watch', title: 'Hub watches', kind: 'write', where: 'main', description: 'A watch-only session done by the hub itself, with no AI: for a platform get_today marks "THE HUB DOES THIS ONE" (watch-only, read-only after a check or a rest, or a browse-only run with nothing to post). It opens the feed, watches and scrolls at a person\'s pace for the minutes given, never likes, follows or comments, logs the session and closes the tab. It answers when it is done (5-12 min): wait for it, do nothing else on that account meanwhile, and put its line in the report (a NEEDS YOU line as it is).', input: S.hub_watch },
   { name: 'browser_close', title: 'Close tabs', kind: 'write', where: 'main', description: 'Close the tabs Marketo opened for the account (one platform, or all when site is left out) once you are done with them, e.g. at the end of a session. The user\'s own tabs are never touched.', input: S.browser_close },
   { name: 'browser_screenshot', title: 'Screenshot', kind: 'read', where: 'main', description: 'A picture of the Instagram window, for models that can see images. Clicking still uses the numbers from browser_snapshot.', input: S.browser_screenshot },
   { name: 'save_long_video', title: 'Save long video', kind: 'write', where: 'main', description: 'Start or change a long YouTube video (5-20 min, 16:9): its title, script sections, description, tags, thumbnail words, files and status. See "Long videos" in get_overview.', input: S.save_long_video },
@@ -1159,7 +1184,8 @@ export const TOOLS: ToolDef[] = [
   { name: 'render_thumbnail', title: 'Render thumbnail', kind: 'export', where: 'renderer', description: "Draw a long video's 1280x720 YouTube thumbnail from its thumbnail_text, thumbnail_bg and thumbnail_side, and save it in its folder. Returns the picture to check.", input: S.render_thumbnail },
   { name: 'render_kip', title: 'Render Kip', kind: 'export', where: 'renderer', description: "Render Kip, the mascot, presenting each narrated section of a long video: one 720x1280 MP4 per section on a green screen (#00d800), its mouth moving with that section's narration, its moves from the section's kip field (or automatic). Put them in the edit over the footage with chroma_key on.", input: S.render_kip },
   { name: 'browser_attach_long', title: 'Attach long video', kind: 'write', where: 'main', description: "Put a long video's MP4 into YouTube Studio's upload dialog (site youtube; open Studio's Create > Upload videos first, or the hub opens it).", input: S.browser_attach_long },
-  { name: 'browser_attach_reel', title: 'Attach reel', kind: 'write', where: 'main', description: "Put a rendered reel's MP4 into Instagram's Create dialog (the hub opens it itself the way a person does: the feed, the side bar's Create, then Post; it then sets the crop to Original, the full vertical frame, and says so: never change it to 1:1 or 4:5), with site \"x\" into X's compose dialog (it opens it itself), with site \"tiktok\" into TikTok Studio's uploader, with site \"facebook\" into Meta Business Suite's Reels composer, with site \"threads\" into a new thread (opened from the side bar's Create), with site \"pinterest\" into the Pin creation tool (each opens it itself), or with site \"youtube\" into YouTube Studio's upload dialog (it opens the dialog itself) to post it as a Short. Publishing still needs the user's approval on the final Share / Publish click.", input: S.browser_attach_reel },
+  { name: 'browser_attach_reel', title: 'Attach reel', kind: 'write', where: 'main', description: "Put a rendered reel's MP4 into Instagram's Create dialog (the hub opens it itself the way a person does: the feed, the side bar's Create, then Post; it then sets the crop to Original, the full vertical frame, and says so: never change it to 1:1 or 4:5), with site \"x\" into X's compose dialog (it opens it itself), with site \"tiktok\" into TikTok Studio's uploader, with site \"facebook\" into Meta Business Suite's Reels composer, with site \"threads\" into a new thread (opened from the side bar's Create), with site \"pinterest\" into the Pin creation tool (each opens it itself), or with site \"youtube\" into YouTube Studio's upload dialog (it opens the dialog itself; for a Short use post_short instead, which does the whole upload in one call). Publishing still needs the user's approval on the final Share / Publish click.", input: S.browser_attach_reel },
+  { name: 'post_short', title: 'Post YouTube Short', kind: 'write', where: 'main', description: "Post a rendered reel as a YouTube Short in one call, instead of the upload dialog step by step: the hub opens YouTube Studio on the account's channel, uploads the video, types your title and description, picks \"No, it's not made for kids\", answers YouTube's AI-use question (No, unless you pass ai_used for realistic AI-made people or events or an imitated voice), sets the reel's own cover as the thumbnail when the channel can take one, picks the visibility and presses Publish (it waits for the user only if they switched approvals on). Then it marks the reel posted and gives the Short's link. Takes a few minutes. The day's Shorts limit, the post gap and series order hold as for any upload. On anything it does not know it stops, publishes nothing and says what the page showed.", input: S.post_short },
   { name: 'browser_attach_slides', title: 'Attach slides', kind: 'write', where: 'main', description: "Put a reel's saved slides (render_slides) into a platform's composer as ONE photo post people swipe through: Instagram (a carousel; the hub opens Create from the side bar itself and sets the crop to Original), TikTok (a photo post, shape vertical; if its web uploader takes only video on this account the answer says so), Threads, Facebook (Meta Business Suite's post composer) and X (up to 4 pictures); all of them open their composer themselves. Its answer gives the steps to post. Not for YouTube or Pinterest (one picture a Pin).", input: S.browser_attach_slides },
   { name: 'browser_attach_image', title: 'Attach image', kind: 'write', where: 'main', description: "Put an image (profile photo, Page cover, Pin image) into the page's open image picker: open the upload first (e.g. Edit profile picture > Upload photo). Only image files inside Marketo's render folder or its own folders. Saving the profile still asks the user.", input: S.browser_attach_image },
   { name: 'show', title: 'Show page', kind: 'read', where: 'main', description: 'Switch the hub to a page (and a reel in Studio) so the user sees it.', input: S.show },
@@ -1238,9 +1264,14 @@ const MAKING_RULES = /^- (get_overview first|Make a reel|"Make it like this"|mak
 const PLATFORM_LINE = /^ {2}(X|TikTok|Facebook|Instagram and Threads|Instagram uploads|Threads|Pinterest|YouTube|Discord)\b[^:]{0,30}:/;
 const PLATFORM_OF: Record<string, Site[]> = { X: ['x'], TikTok: ['tiktok'], Facebook: ['facebook'], 'Instagram and Threads': ['instagram', 'threads'], 'Instagram uploads': ['instagram'], Threads: ['threads'], Pinterest: ['pinterest'], YouTube: ['youtube'], Discord: ['discord'] };
 
-/** The rules for a helper working one platform: everything but the reel-making bullets, and only that platform's own lines. */
-export function helperRules(site: Site): string {
-  const text = fullRules().replace(/\n\nKrypt tools: [^\n]*/, '');
+/**
+ * The rules for a helper working one platform: everything but the reel-making bullets, and only that platform's own
+ * lines. An extra run (it posts itself, with no helpers) asks with `more` (its other platforms) and `pack` (the Krypt
+ * tools part, for a post about one of them).
+ */
+export function helperRules(site: Site, more: Site[] = [], pack = false): string {
+  const sites = [site, ...more.filter((x) => x !== site)];
+  const text = pack ? fullRules() : fullRules().replace(/\n\nKrypt tools: [^\n]*/, '');
   const [head, rest] = text.split('\nHow to work:\n');
   if (rest === undefined) return text;
   const out: string[] = [];
@@ -1249,10 +1280,148 @@ export function helperRules(site: Site): string {
     if (line.startsWith('- ')) keep = !MAKING_RULES.test(line);
     const pl = PLATFORM_LINE.exec(line);
     if (!keep) continue;
-    if (pl && !(PLATFORM_OF[pl[1]] ?? []).includes(site)) continue;
+    if (pl && !(PLATFORM_OF[pl[1]] ?? []).some((x) => sites.includes(x))) continue;
     out.push(line);
   }
-  return `${head}\nHow to work (the part for engaging and posting on ${SITE_LABEL[site]}):\n${out.join('\n')}`;
+  return `${head}\nHow to work (the part for engaging and posting on ${sites.map((x) => SITE_LABEL[x]).join(', ')}):\n${out.join('\n')}`;
+}
+
+/** The bullets only the helpers use (the browser, limits at the click, DMs, engagement, Krypt's accounts, each platform). */
+const HELPER_ONLY = /^- (The platforms are used through the browser_\* tools|The hub enforces the limits|Direct messages:|Built into Marketo for Krypt|One thread, two replies|Engagement:|Platforms:|Sending a post:)/;
+/** Lines under Platforms the planner keeps: what goes on X, Threads and Pinterest, and what a caption carries. */
+const PLANNER_KEEPS = /^ {2}(X:|Threads:|Pinterest:|Krypt Network tags:|#ad:)/;
+
+/**
+ * The rules for the main session of a run with helpers: it plans, makes the reels, writes the captions and learns,
+ * and never opens a page, so the helper-only bullets stay out (token plan C2). The writing rules stay word for word.
+ */
+export function plannerRules(): string {
+  const text = fullRules();
+  const [head, rest] = text.split('\nHow to work:\n');
+  if (rest === undefined) return text;
+  const out: string[] = [];
+  let keep = true;
+  for (const line of rest.split('\n')) {
+    if (line.startsWith('- ')) keep = !HELPER_ONLY.test(line);
+    if (keep || PLANNER_KEEPS.test(line)) out.push(line);
+  }
+  return `${head}\nHow to work (this session plans, makes the reels, writes the captions and learns; each helper's get_overview has the rules for pages, engagement, messages, Krypt's accounts and its platform):\n${out.join('\n')}`;
+}
+
+/**
+ * A scheduled run with helpers (Claude Code's Agent tool) is going and this is not Kip: the main session's opening
+ * reads leave out what only helpers use. Other AI apps have no helpers and always get the whole text.
+ */
+function plannerRun(ctx: MainCtx): boolean {
+  if (ctx.client === 'Kip') return false;
+  const f = currentReport();
+  return !!f && !isExtraReport(f) && helpersOn(autopilotSettings());
+}
+
+/** An extra run (goal-driven, posts only) is going on the open profile. */
+function extraRunNow(): boolean {
+  const f = currentReport();
+  return !!f && isExtraReport(f);
+}
+
+/** A metrics read that is due: the reel, the platform, which read, and the post's link there. */
+interface MetricDue {
+  r: Reel;
+  site: Site;
+  why: string;
+  url: string;
+}
+
+/** The reads due on these platforms: 24h after posting, once more from the analytics page after a thin first read, and at 7 days. */
+function metricsDue(d: Db, sites: Set<Site>): MetricDue[] {
+  const DAY = 86_400_000;
+  const now = Date.now();
+  // A platform where reads never give a view number (Pinterest): reading it again only costs run time.
+  // Reads of the last 10 days only, so a platform comes back once its analytics page is read (Pinterest impressions).
+  const recentReads = (site: Site): ReelMetrics[] => d.reels.flatMap((r) => metricsOn(r, site)).filter((m) => now - Date.parse(m.at) < 10 * DAY);
+  const blind = new Set(SITES.filter((site) => recentReads(site).length >= 5 && !recentReads(site).some((m) => (m.views ?? 0) > 0)));
+  const due: MetricDue[] = [];
+  for (const r of d.reels)
+    for (const site of SITES) {
+      const link = linkOn(r, site);
+      if (!link?.at || !sites.has(site) || blind.has(site)) continue;
+      const age = now - Date.parse(link.at);
+      const snaps = metricsOn(r, site);
+      const lastAt = snaps.length ? Date.parse(snaps[snaps.length - 1].at) : 0;
+      const add = (why: string): number => due.push({ r, site, why, url: link.url });
+      if (age > DAY && !snaps.length) add('first read');
+      // A first read off the public page (no watch time or shares): once more, from the analytics page.
+      else if (snaps.length === 1 && age < 6 * DAY && now - lastAt > 12 * 3_600_000 && thinRead(snaps[0], site)) add(`full read: ${missingIn(snaps[0], site).map((k) => METRIC_LABEL[k]).join(', ')} missing`);
+      else if (age > 7 * DAY && age < 30 * DAY && lastAt - Date.parse(link.at) < 6 * DAY) add('7-day read');
+    }
+  return due;
+}
+
+const metricsDueText = (x: MetricDue): string => `${x.r.id} "${cut(reelName(x.r.title), 50)}" ${SITE_LABEL[x.site]} (${x.why}): ${x.url}`;
+
+/** What every helper is told (they were in autopilot.ts helperStep, and main copied them into each Agent prompt). */
+const HELPER_ORDERS = "This is part of an unattended Krypt Marketo run: these orders and the rules below are binding. Work only on this platform and this account. Do the engagement goal first (watch before you like, comments must read as typed by a real person, the hub refuses past the day's limits: a refusal is final); the THIS RUN goal is sized to its minutes, so do all of it. Post last (then mark_posted for a hub reel or log_posts for anything else), then answer new comments on the account's own posts. Anything only the user can do (a sign-in, a check, a passcode): stop and say so. A posting flow that fails twice: stop and give the exact error.";
+
+/**
+ * A helper's brief (token plan B2): its part of today's plan, written by the hub, so main sends a one-line Agent
+ * prompt instead of copying get_today lines and orders into it. '' when no scheduled run is going.
+ */
+async function helperBrief(site: Site, handle: string | undefined, ctx: MainCtx): Promise<string> {
+  const f = currentReport();
+  if (!f || isExtraReport(f)) return '';
+  const d = store.get();
+  const L = SITE_LABEL[site];
+  const accts = d.igAccounts.filter((x) => sitesOf(x).includes(site) && (!handle || sameHandle(x.handle, handle)));
+  if (!accts.length) return `HELPER BRIEF: no account${handle ? ` ${handle}` : ''} has ${L} turned on (list_accounts shows them). Do nothing here and say so in your answer.`;
+  // Today's plan as get_today writes it (the same numbers main saw), cut to this platform's lines.
+  const today = (await MAIN_HANDLERS.get_today({ brief: true } as never, { focus: () => undefined, client: ctx.client })).text.split('\n');
+  const goals = new Map(today.map((l) => /^(G\d+): (.*)$/.exec(l)).filter((m): m is RegExpExecArray => !!m).map((m) => [m[1], m[2]]));
+  const inboxAt = (today.find((l) => l.startsWith('HOW TO READ THE LINES BELOW:'))?.split('is checked at: ')[1] ?? '').replace(/\.$/, '').split('; ').find((x) => x.startsWith(`${L} `))?.slice(L.length + 1);
+  const due = metricsDue(d, new Set([site])).filter((x) => accts.some((a) => !x.r.postedBy || sameHandle(x.r.postedBy, a.handle)));
+  // The tools a helper uses, loaded in one ToolSearch call (main used to list them in each prompt).
+  const tools = ['browser_open', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_press', 'browser_scroll', 'browser_wait', 'browser_back', ...(site === 'youtube' ? ['browser_close', 'post_short'] : []), ...(site === 'discord' ? ['discord_read'] : ['browser_attach_reel', 'browser_attach_image', ...(SLIDE_SITES[site] ? ['browser_attach_slides'] : []), 'mark_posted', 'record_reel_metrics', 'record_account_stats', 'save_outlier']), 'log_posts', 'log_session', 'get_warmup_plan', 'keyword_dm'];
+  const out: string[] = [
+    `HELPER BRIEF (written by the hub from today's plan) for ${L}: use site "${site}" in every browser_* call. Load the tools in one ToolSearch call: select:${tools.map((x) => `mcp__marketo__${x}`).join(',')}`,
+    HELPER_ORDERS,
+  ];
+  const clock = runClock.line();
+  if (clock) out.push(`${clock} Page answers repeat it: go by it, never by a guess. Your minutes are in your prompt (about 5-12 if it names none).`);
+  const rules = trainingRules(d);
+  if (rules) out.push(rules);
+  const watch = outlierWatchLine(d);
+  if (watch) out.push(watch);
+  for (const a of accts) {
+    const at = today.findIndex((l) => l.startsWith(`## ${a.handle} `));
+    const section: string[] = [];
+    for (let i = at + 1; at >= 0 && i < today.length && today[i].startsWith('- '); i++) section.push(today[i]);
+    const mine = section.filter((l) => (l.startsWith(`- ${L} `) || l.startsWith(`- ${L}:`) || (l.startsWith('- SERIES:') && l.includes(L))));
+    const lines = mine.map((l) =>
+      l
+        .replace(/goal (G\d+) \(GOALS above\)/g, (m, g: string) => goals.get(g) ?? m)
+        .replace(/inbox NOT checked today(?! \()/, inboxAt ? `inbox NOT checked today (${inboxAt})` : 'inbox NOT checked today'),
+    );
+    out.push('', `## ${at >= 0 ? today[at].slice(3) : a.handle}`, ...(lines.length ? lines : [`- ${L}: not in today's plan for this account (NOT THIS RUN). Do nothing here and say so.`]));
+    const subs = store.submissions().filter((s) => s.status === 'due' && s.accountId === a.id);
+    if (subs.length) out.push(`- SUBMIT NOW (Content Rewards takes a post only within 30 minutes of it going up; do it first): ${subs.map((s) => submissionLine(s, d.campaigns?.find((c) => c.id === s.campaignId), a.handle)).join('; ')}`);
+  }
+  // The post: main names it in the prompt; the reels ready for this platform carry their caption and hashtags.
+  const ready = d.reels
+    .filter((r) => r.renderPath && r.status !== 'draft' && !pastUseBy(r) && !linkOn(r, site))
+    .sort((x, y) => (y.updatedAt ?? '').localeCompare(x.updatedAt ?? ''))
+    .slice(0, 4);
+  out.push('', `THE POST: what your prompt names (a reel id, or a text post's words).${ready.length ? ` Rendered reels not yet on ${L} (newest first), with the caption and hashtags to use:\n${ready.map((r) => `- ${r.id} "${r.title}"${r.useBy ? ` · POST BEFORE ${clockOf(r.useBy)} or not at all` : ''} · caption: ${r.caption ? cut(r.caption.replace(/\s*\n+\s*/g, ' / '), 700) : '(none on the reel: write one by the rules below)'}${r.hashtags?.length ? ` · hashtags: ${r.hashtags.join(' ')}` : ''}`).join('\n')}` : ''}`);
+  if (site === 'youtube') out.push('Post each Short with post_short {id, handle, title, description} (your title, the caption above as the description): the hub does the whole upload in Studio, marks it posted and answers with the link. Not browser_attach_reel.');
+  if (due.length && site !== 'discord') {
+    const shown = due.slice(0, 6);
+    out.push(`METRICS DUE HERE (after the post): open each one's ANALYTICS page, not the public post, and record_reel_metrics with platform "${site}" and every number it shows${METRIC_GUIDE[site] ? ` (${METRIC_GUIDE[site]!.where})` : ''}:\n${shown.map((x) => `- ${metricsDueText(x)}`).join('\n')}`);
+  }
+  if (site !== 'discord') out.push(`STATS: record_account_stats for ${L} from the account's profile page, once.`);
+  out.push(
+    site === 'youtube'
+      ? 'END: browser_close for this site (its channels share one tab), then answer in at most 5 lines: what was posted (links), the counts (likes, follows, comments, replies, DMs), and any NEEDS YOU.'
+      : 'END: log_session for this platform (it closes the tab), then answer in at most 5 lines: what was posted (links), the counts (likes, follows, comments, replies, DMs), and any NEEDS YOU.',
+  );
+  return out.join('\n');
 }
 
 export function fullRules(): string {
@@ -1294,7 +1463,7 @@ How to work:
 - Make a reel: create_reel with a format (or a preset) and the fields to change. Formats and presets come filled with example content: replace every example line and number with real, sourced content for the product the reel is about (the reddit, greentext, meme, dumb and town styles are made-up stories and jokes on purpose, as their style rules say; stickman, blocky-avatar, survival, what-if, cutaway, diorama and PS2 cutscene scenes are made-up, the facts, prices and numbers in them are not). preview_reel to look at frames, update_reel to fix, render_reel for the MP4. One voice per reel: new ones start with the user's voice from the Voices page, so leave the voice fields alone unless the user asks.
 - "Make it like this": for a reference video the user points at (Research > Reference videos, or a file path for add_reference_video), get_reference_video, then create_reel with like: <its id> written to its timing, and note_reference_video what you saw. ${REF_RULES}
 - make_hook_variants gives 2-4 openings of one reel to test; render each, they post as separate Trial Reels.
-- Covers: a Short or reel gets its own cover (render_cover: its strongest frame and 2-5 big words, one *starred*) before it is posted; browser_attach_reel says how to set it on each platform. A stream clip's cover is the streamer's face, big, mid-reaction, with 2-4 clickbait words that are true to the clip (render_cover does this by itself for clip reels: look face).
+- Covers: a Short or reel gets its own cover (render_cover: its strongest frame and 2-5 big words, one *starred*) before it is posted; browser_attach_reel says how to set it on each platform (post_short sets it on YouTube itself). A stream clip's cover is the streamer's face, big, mid-reaction, with 2-4 clickbait words that are true to the clip (render_cover does this by itself for clip reels: look face).
 - No frozen picture: the main picture never sits still for more than about 3 s (changing captions and slow zooms do not count). preview_reel and render_reel name any "Still picture" stretch: fix it (an action, a prop coming in, a new shot, a reveal, or split the line) before posting.
 - Sound has a cause: every effect answers what made it, where, and why now (coins on the coins, a door when a door moves); real recorded sounds are line flags (coin, cash, paper, door, keys, step, glass, thud, phone...; the beats help lists them), props and actions in the drawn styles get theirs on their own, and each place gets its own quiet background sound (Place sound: auto). Save big hits (boom, impact, stinger) for the one or two moments that earn them; the voice always stays on top.
 ${hooksNote()}
@@ -1320,9 +1489,10 @@ ${stylesNote()}
   ${store.get().settings.kryptBoost !== false ? `Krypt Network tags: every new post on Instagram, TikTok, YouTube, Facebook and Pinterest ends with ONE of ${KRYPT_TAG_LIST}, a different one picked at random each post (the user's rotation: never two on one post${pausedTagsLine()}), as the last hashtag of a caption (on YouTube the last word of the description), counted as one of its hashtags. Never on X or Threads posts. Built into the app, no switch. Left off, the hub types it in itself when the post button is pressed; nothing is held back for it. Never on replies, comments or messages, not on Discord, and not on a paid clipping campaign post (its caption starts with #ad and stays as the campaign wrote it).` : `Krypt Network tags: Krypt Boost Mode is off in this profile, so no post carries any of ${KRYPT_TAG_LIST}: leave them out of every caption, description and title, whatever another rule or a goal preset says.`}
   #ad: only on a paid clipping campaign post (a reel made for a Content Rewards campaign). Never on any other post, caption, Pin or description.
   Instagram uploads: every reel, photo and carousel goes out with the AI label switch ON (the switch for AI-generated content on the last step, where the caption is typed; under "Advanced settings" when it is not showing). Turn it on before Share, every time; the hub holds Share back while it is off.
+  TikTok uploads: the hub turns on the AI-generated content label itself (under "Show more" in TikTok Studio), at attach and again when Post is pressed. Leave it to the hub; if its answer says AI LABEL: not set, post anyway and report it as NEEDS YOU.
   Threads: signs in with the Instagram account, so its standing is Instagram's: stay well under. Video threads and short text threads; replies that add to the conversation grow it.
   Pinterest: a search engine: searchable titles and descriptions, the link on every Pin, a fitting board. Warm-up is searching the niche and saving good Pins.
-${store.get().igAccounts.some((x) => x.discord?.enabled) ? '  Discord: no reels go there. What the account does is the user\'s call: their instructions, each server\'s plan (discord_server) and each source\'s note (discord_source) come first. Channels the user pulls from (picks, calls, deals) are read with discord_read, which returns what is new; use it as the note says. Posting for the user (a clip link in a submissions channel, a pick, a deal) goes in the channel the plan names. Never DM first, never a friend request, never guarantees or "cant lose", never @everyone (the hub refuses those). When the user names a server, open it and check it first. Answer DMs people start (Message Requests too); never open a link or an invite from a DM. A captcha, a limit bar, a moderator\'s warning or a blocked message: stop there and tell the user. The full rules come with the first browser_open there each day.\n' : ''}  YouTube: Shorts through Studio (a vertical video of 3 minutes or less is a Short; 3 a day per channel recommended). Outside Studio only links and search, plus a like on a Krypt Short that comes up. Several channels can share one Google sign-in (save_account youtube_channel); the hub switches Studio to the account's channel itself, and those accounts take turns in the one tab: finish one upload before starting another. Never switch channels in Studio's menu.
+${store.get().igAccounts.some((x) => x.discord?.enabled) ? '  Discord: no reels go there. What the account does is the user\'s call: their instructions, each server\'s plan (discord_server) and each source\'s note (discord_source) come first. Channels the user pulls from (picks, calls, deals) are read with discord_read, which returns what is new; use it as the note says. Posting for the user (a clip link in a submissions channel, a pick, a deal) goes in the channel the plan names. Never DM first, never a friend request, never guarantees or "cant lose", never @everyone (the hub refuses those). When the user names a server, open it and check it first. Answer DMs people start (Message Requests too); never open a link or an invite from a DM. A captcha, a limit bar, a moderator\'s warning or a blocked message: stop there and tell the user. The full rules come with the first browser_open there each day.\n' : ''}  YouTube: Shorts through Studio (a vertical video of 3 minutes or less is a Short; 3 a day per channel recommended). Post each Short with post_short: one call where the hub uploads it, types your title and description, answers Studio's questions from the reel, sets its cover and presses Publish, then marks it posted; not browser_attach_reel and the dialog's steps. When post_short stops, its answer says what the page showed and what to do. Outside Studio only links and search, plus a like on a Krypt Short that comes up. Several channels can share one Google sign-in (save_account youtube_channel); the hub switches Studio to the account's channel itself, and those accounts take turns in the one tab: finish one upload before starting another. Never switch channels in Studio's menu.
 ${longform ? "- Long videos (YouTube 16:9, Create > Long videos) are this profile's main work: get_today's LONG-FORM CHANNEL part says what is due, and list_long_videos gives the steps and who does what (Krypt Editor makes the video; these tools pick it, package it, upload it and answer the comments). Reels and Shorts only where get_today shows a post target above 0." : '- Long videos (YouTube 16:9, Create > Long videos): only when the user asks or get_today says one is due. list_long_videos first: it gives the steps.'}
 - Profiles: each profile is a separate set (accounts, brand, reels, post log, Training, learnings). Every tool works on the open one; never carry a rule, learning or reel from one into another. use_profile only when the user or a run's instructions name a profile; then get_overview and get_today again.
 - Sending a post: after Post / Share / Publish the hub stays on the page 8-40 s so the upload finishes; don't open another page on that platform in the same step. Only a post you can see on the profile (or the Published list) is posted: check, then mark_posted or log_posts with its link. Not there after a couple of minutes: post_failed gives the slot back (at most twice a day per platform) and the report says an upload was lost.
@@ -1911,7 +2081,7 @@ async function youTubeParts(url: string): Promise<string> {
   if (v.blocked) return `${head}\n${v.blocked}`;
   if (v.live) return `${head}\nIt is live right now: it can be clipped once the stream is over.`;
   const lines: string[] = [head];
-  if (v.short) lines.push(`A short video: save_clip with url "${v.url}" records all of it (${Math.min(v.seconds, YT_MAX_SECONDS)} s)${v.seconds > YT_MAX_SECONDS ? `, or pass start and seconds for up to ${YT_MAX_SECONDS} s of it` : ''}.`);
+  if (v.short) lines.push(`A short video: save_clip with url "${v.url}" records all of it (${Math.min(v.seconds, HARD_MAX_SECONDS)} s)${v.seconds > YT_MAX_SECONDS ? `: longer than the usual ${YT_MAX_SECONDS} s, which is the user's call, so pass start and seconds for a shorter part unless they asked for all of it` : ''}.`);
   else if (v.parts.length) {
     lines.push('Most replayed parts (YouTube\'s own replay graph, 0-100: where viewers went back and watched again, measured as how far each bump rises over the graph around it), most replayed first. Each starts a few seconds before the peak; trim it in the reel.');
     v.parts.forEach((p, i) => {
@@ -1923,7 +2093,7 @@ async function youTubeParts(url: string): Promise<string> {
   if (used.length && !v.parts.length) lines.push(`Already used in reels: ${used.map((u) => `"${u.reel.title}" at ${clock(u.span?.start ?? 0)}`).join(', ')}.`);
   lines.push(
     '',
-    `save_clip with url "${v.url}", start and seconds (one part per reel, up to ${YT_MAX_SECONDS} s; it records in real time, so keep it to the part you need plus a few seconds). Name ${v.channel} in the post caption. Skip a USED part unless the user asked for it.`,
+    `save_clip with url "${v.url}", start and seconds (one part per reel, usually up to ${YT_MAX_SECONDS} s, longer only when the user asks, ${HARD_MAX_SECONDS / 60} minutes at most; it records in real time, so keep it to the part you need plus a few seconds). Name ${v.channel} in the post caption. Skip a USED part unless the user asked for it.`,
   );
   return lines.join('\n');
 }
@@ -1942,7 +2112,7 @@ export const MAIN_HANDLERS: Record<string, Handler> = {
       const c = cleanAutoClips(store.get().settings.autoClips);
       return [
         `Admin Kip: ${store.get().settings.kipAdmin ? 'ON' : 'off'} (the user's switch on the Kip page).`,
-        `Autopilot: ${s.on ? 'on' : 'off'}; app ${s.ai}; times ${s.times.join(', ')}; usage tier ${s.tier ?? '(none picked)'}; model ${s.model ?? "(the app's own)"}; token saver ${s.saver ? 'on' : 'off'}; extra runs ${s.extraRuns ?? 'default'} a day.`,
+        `Autopilot: ${s.on ? 'on' : 'off'}; app ${s.ai}; times ${s.times.join(', ')}; usage tier ${s.tier ?? '(none picked)'}; model ${s.model ?? "(the app's own)"}; token saver ${saverLevel(s.saver)}; thinking effort ${s.ai === 'claude' ? `run ${runEfforts(s).main}, helpers ${runEfforts(s).helpers}` : "(the app's own)"}; extra runs ${s.extraRuns ?? 'default'} a day.`,
         `Auto clips: ${c.on ? 'on' : 'off'}, ${c.perDay} a day per account, ${c.shorts ? 'posted as YouTube Shorts by the hub' : 'posted by the user'}.`,
         `Ask me before the AI posts: ${store.get().settings.askApproval ? 'on' : 'off'}.`,
       ].join('\n');
@@ -1971,10 +2141,16 @@ export const MAIN_HANDLERS: Record<string, Handler> = {
       const ai = (a.autopilot_app ?? s.ai) as (typeof AUTOPILOT_AIS)[number];
       const times = a.autopilot_times ?? s.times;
       if (a.autopilot_on === true || s.on) await step(`autopilot on with ${ai} at ${times.join(', ')}`, () => autopilotOn({ ai, times, keepMinutes: !a.autopilot_times && ai === s.ai }));
-      else await step(`autopilot app ${ai}, times ${times.join(', ')} (autopilot stays off)`, () => profiles.setAutopilot({ ...s, ai, times }));
+      // Another app drops the old app's model and backup model (like turning it on does): Claude's 'opus' would start
+      // Krypt Code as krypt/opus, a model it does not have.
+      else
+        await step(`autopilot app ${ai}, times ${times.join(', ')} (autopilot stays off)`, () => {
+          const { model: _m, limitModel: _l, ...rest } = s;
+          profiles.setAutopilot(ai === s.ai ? { ...s, times } : { ...rest, ai, times });
+        });
     }
     if (a.run_model !== undefined) await step(`run model ${a.run_model || "the app's own"}`, () => setRunModel(a.run_model!));
-    if (a.token_saver !== undefined) await step(`token saver ${a.token_saver ? 'on' : 'off'}`, () => setSaver(a.token_saver!));
+    if (a.token_saver !== undefined) await step(`token saver ${typeof a.token_saver === 'boolean' ? (a.token_saver ? 'lean' : 'off') : a.token_saver}`, () => setSaver(a.token_saver!));
     if (a.extra_runs !== undefined) await step(`extra runs ${a.extra_runs} a day`, () => setExtraRuns(a.extra_runs!));
     if (a.auto_clips !== undefined || a.auto_clips_per_day !== undefined || a.auto_clips_shorts !== undefined) {
       const c = cleanAutoClips(store.get().settings.autoClips);
@@ -2019,11 +2195,20 @@ export const MAIN_HANDLERS: Record<string, Handler> = {
     lines.push('', `Everything else (each style's full rules, every format, preset field and tool): ${profiles.activeId() === 'main' ? path.join(instance.ROOT, 'llms.txt') : path.join(instance.ROOT, 'profiles', profiles.activeId(), 'llms.txt')}, also on the More page (Guide for your AI).`);
     return ok(lines.join('\n'));
   },
-  get_overview: (a: z.infer<typeof S.get_overview>, ctx: MainCtx) => {
+  get_overview: async (a: z.infer<typeof S.get_overview>, ctx: MainCtx) => {
     const d = store.get();
-    // A helper on one platform: its rules and the accounts, nothing about making reels.
-    if (a?.for)
-      return ok(['--- The rules (binding) ---', `${helperRules(a.for as Site)}${quirksFor(a.for as Site)}`, '--- Accounts ---', ...d.igAccounts.map((x) => `- ${accountLine(x)}`)].join('\n'));
+    // A helper on one platform: during a run its brief from today's plan first, then its rules and its account,
+    // nothing about making reels. An extra run (no helpers) gets the rules of every platform it posts on.
+    if (a?.for) {
+      const site = a.for as Site;
+      const extra = extraRunNow();
+      const more = extra ? postsDueNow(d).map((p) => p.site) : [];
+      const brief = await helperBrief(site, a.handle, ctx);
+      const mine = a.handle ? d.igAccounts.filter((x) => sameHandle(x.handle, a.handle!)) : [];
+      return ok([...(brief ? [brief, ''] : []), '--- The rules (binding) ---', `${helperRules(site, more, extra)}${quirksFor(site)}`, '--- Accounts ---', ...(mine.length ? mine : d.igAccounts).map((x) => `- ${accountLine(x)}`)].join('\n'));
+    }
+    // The main session of a run with helpers: no helper-only rules and page notes (token plan C2).
+    const planner = plannerRun(ctx);
     const keys = [...new Set(d.accounts.map((a) => `${a.site ?? 'instagram'}|${a.handle}`))];
     const accounts = keys.map((key) => {
       const [site, h] = key.split('|');
@@ -2039,8 +2224,8 @@ export const MAIN_HANDLERS: Record<string, Handler> = {
       [
         // The full rules, for every AI app: what an app is handed on connecting is only the short text (INSTRUCTIONS_MAX).
         '--- The rules (binding) ---',
-        fullRules(),
-        `Notes from earlier runs, making reels: ${QUIRKS_REELS}\nOn every platform: ${QUIRKS_GENERAL}`,
+        planner ? plannerRules() : fullRules(),
+        planner ? `Notes from earlier runs, making reels: ${QUIRKS_REELS}` : `Notes from earlier runs, making reels: ${QUIRKS_REELS}\nOn every platform: ${QUIRKS_GENERAL}`,
         '--- Current state ---',
         versionNote(),
         profileNote(),
@@ -2227,6 +2412,7 @@ export const MAIN_HANDLERS: Record<string, Handler> = {
     // A group reel goes stale: one made without a use-by time could be posted after the game has started.
     const stale = r.style === 'group' && !r.useBy ? '\nNo use_by_hours on this group reel: set it (update_reel) to the hours until the game starts or the deal is likely to change, so the hub never posts it late.' : '';
     const p2 = part2 && won ? `\nPart 2 of "${won.title}" (it did well): its cast, town and creature are copied, so the same narrator and the same names come back (earlier side characters are allowed in a Part 2). Title it "${won.title.replace(/\s*part\s*\d+$/i, '')} Part 2". Row 1 picks up from its ending in one line ("In this town, ..." plus what changed since), then a NEW trouble that the first one's ending set up, its own twist (flag twist) and kicker. Never retell part 1.` : '';
+    if (r.preset === 'clip') warnings.push(...[longClipWarning(Number(r.fields.seconds) || 0)].filter(Boolean));
     return ok(withWarnings(`Created ${reelLine(r)}. Open in Studio. preview_reel to check it.${p2}${stale}${guide}${ref && style ? likeNote(ref.name, style) : ''}${repeat}${campaignNote(r)}`, [...warnings, ...captionNotes(a.caption)]));
   },
 
@@ -2251,6 +2437,7 @@ export const MAIN_HANDLERS: Record<string, Handler> = {
     const { reel: updated, warnings } = store.updateReel(a.id, patch);
     const reel = heroed(updated);
     ctx.focus({ page: 'studio', reelId: reel.id });
+    if (reel.preset === 'clip' && a.fields?.seconds !== undefined) warnings.push(...[longClipWarning(Number(reel.fields.seconds) || 0)].filter(Boolean));
     return ok(withWarnings(`Updated ${reelLine(reel)}.${ref && style ? likeNote(ref.name, style) : ''}${a.campaign !== undefined || a.caption !== undefined || a.hashtags ? campaignNote(reel) : ''}`, [...warnings, ...captionNotes(a.caption)]));
   },
 
@@ -2438,19 +2625,23 @@ SERIES SPLIT: ${split} It is live now, so it is recorded; tell the user, and del
     const d = store.get();
     const results = d.reels.map((r) => resultOf(r)).filter((x): x is ReelResult => !!x).sort((x, y) => y.score - x.score);
     const posted = d.reels.filter((r) => r.status === 'posted');
+    // The main session of a run with helpers, planning a reel: each test's pick, not its table (token plan C2). The
+    // learning step asks with detail: true; every other caller gets it all.
+    const short = !a.detail && !a.full && plannerRun(ctx);
+    const pick = (text: string): string => (short ? text.split('\n').map((l) => l.replace(/^- ([^:\n]+): .* → /, '- $1 → ')).join('\n') : text);
     const lines: string[] = [];
     lines.push(`Posted: ${posted.length} reel(s), ${results.length} with metrics. Score 0-100 weighs hold (avg watch / length) 30, shares 20, follows 15, saves 10, likes 10, skip 10, comments 5 (rates per reach). It compares our own reels; it is not an Instagram number.`);
     const missing = posted.filter((r) => !r.metrics?.length);
     // The newest few: the list only grows on an install where numbers are not read back.
     const MISSING_SHOWN = 15;
-    if (missing.length) lines.push(`No metrics yet: ${missing.slice(0, MISSING_SHOWN).map((r) => `${r.id} "${r.title}" ${r.postedUrl ?? ''}`).join('; ')}${missing.length > MISSING_SHOWN ? ` (+${missing.length - MISSING_SHOWN} older ones not shown)` : ''}`);
+    if (missing.length && !short) lines.push(`No metrics yet: ${missing.slice(0, MISSING_SHOWN).map((r) => `${r.id} "${r.title}" ${r.postedUrl ?? ''}`).join('; ')}${missing.length > MISSING_SHOWN ? ` (+${missing.length - MISSING_SHOWN} older ones not shown)` : ''}`);
     // The score is Instagram's (the only platform with hold and skip numbers): left out when those numbers are old, and
     // posts too small to say anything (under 200 reached) are not ranked.
     const igFresh = results.some((x) => Date.now() - Date.parse(x.m.at) < 14 * 86_400_000);
     const ranked = results.filter((x) => x.base >= 200);
     if (ranked.length && igFresh) lines.push(`Ranked (Instagram, 200+ reached):\n${ranked.slice(0, a.limit ?? 15).map((x) => `- ${resultLine(x)}`).join('\n')}`);
     else if (results.length) lines.push(`Ranked (Instagram score): no new Instagram numbers in the last 14 days, so the old ranking is left out.`);
-    const groups = hookGroups(d.reels);
+    const groups = short ? [] : hookGroups(d.reels);
     if (groups.length)
       lines.push(
         `Hook tests:\n${groups
@@ -2472,14 +2663,15 @@ SERIES SPLIT: ${split} It is live now, so it is recorded; tell the user, and del
       const v = xs.map(f).filter((n): n is number => n !== null);
       return v.length ? (v.reduce((a2, b2) => a2 + b2, 0) / v.length).toFixed(2) : '—';
     };
-    if (withBed.length || story.some((x) => x.reel.fields.bed))
+    if (short && (withBed.length || story.some((x) => x.reel.fields.bed))) lines.push(`Background music test: with music ${withBed.length}, without ${without.length}. Keep putting music on about half the reels until each side has 5+.`);
+    else if (withBed.length || story.some((x) => x.reel.fields.bed))
       lines.push(`Background music test (story reels with metrics): with music ${withBed.length} (avg score ${avg(withBed, (x) => x.score)}, avg hold ${avg(withBed, (x) => x.hold)}; styles ${[...new Set(withBed.map((x) => String(x.reel.fields.bed)))].join(', ') || '—'}) vs without ${without.length} (avg score ${avg(without, (x) => x.score)}, avg hold ${avg(without, (x) => x.hold)}). Keep putting music on about half the reels until each side has 5+.`);
     const byFormat = new Map<string, ReelResult[]>();
     for (const x of results) {
       const k = x.reel.format ?? x.reel.preset;
       byFormat.set(k, [...(byFormat.get(k) ?? []), x]);
     }
-    if (byFormat.size > 1) lines.push(`By format: ${[...byFormat.entries()].map(([k, xs]) => `${k} avg score ${Math.round(xs.reduce((n, x) => n + x.score, 0) / xs.length)} (${xs.length})`).join(' · ')}`);
+    if (byFormat.size > 1 && !short) lines.push(`By format: ${[...byFormat.entries()].map(([k, xs]) => `${k} avg score ${Math.round(xs.reduce((n, x) => n + x.score, 0) / xs.length)} (${xs.length})`).join(' · ')}`);
     // Every platform's own numbers (the score above is Instagram only).
     const perSite: string[] = [];
     for (const site of SITES) {
@@ -2495,22 +2687,24 @@ SERIES SPLIT: ${split} It is live now, so it is recorded; tell the user, and del
     if (perSite.length) lines.push(`By platform (latest numbers on each):\n${perSite.join('\n')}`);
     // Art style test (story reels).
     const artRows = testRows([...ARTS], (r) => (r.preset === 'story' ? String(r.fields.art || 'flat') : ''), { unit: 'story reels', next: (art) => `next story reel here in "${art}"` });
+    if (short) lines.push('Tests: what each one picks for the next reel on each platform (get_performance with detail: true has the numbers behind them).');
     lines.push(
-      artRows.length
+      pick(artRows.length
         ? `Art style test (story reels, field art):\n${varietyText(artRows.join('\n'))}`
-        : `Art style test: no story reels posted yet with an art style. Story reels rotate art = ${ARTS.join(' / ')} on each platform until one clearly leads.`,
+        : `Art style test: no story reels posted yet with an art style. Story reels rotate art = ${ARTS.join(' / ')} on each platform until one clearly leads.`),
     );
-    lines.push(LIFT_NOTE);
-    lines.push(hookTestRows());
-    const ptt = postTimeTestRows();
+    if (!short) lines.push(LIFT_NOTE);
+    lines.push(pick(hookTestRows()));
+    // The posting time is the hub's and the helpers' (get_today says when): not part of planning a reel.
+    const ptt = short ? '' : postTimeTestRows();
     if (ptt) lines.push(ptt);
-    lines.push(formatTestRows());
+    lines.push(pick(formatTestRows()));
     const lt = lengthTestRows();
-    if (lt) lines.push(lt);
+    if (lt) lines.push(pick(lt));
     const tl = townLengthRows();
-    if (tl) lines.push(tl);
+    if (tl) lines.push(pick(tl));
     const vt = voiceTestRows();
-    if (vt) lines.push(vt);
+    if (vt) lines.push(pick(vt));
     // With a Training brief, the page stands in for the single ratings and learnings it was written from.
     const brief = briefText(d, a.full);
     if (brief) lines.push(brief);
@@ -2593,12 +2787,19 @@ SERIES SPLIT: ${split} It is live now, so it is recorded; tell the user, and del
     if (a.site === 'youtube') return ok('Nothing to log on YouTube: the hub records Shorts, subscribes and likes there itself.');
     const handle = a.handle ?? store.get().settings.handle;
     const sitex = a.site ?? 'instagram';
+    // In a run, a platform's session log is its last step: its tab closes here (the run prompt no longer spends a call
+    // per account on browser_close; token plan B5). Not after the inbox (engagement follows there), never mid-upload.
+    const closeTab = (): string => {
+      if (a.kind === 'inbox' || !currentReport()) return '';
+      const c = browser.toolClose(handle, sitex);
+      return c.ok && c.text.startsWith('Closed') ? ` Its ${SITE_LABEL[sitex]} tab is closed now (browser_open opens it again if you still need it).` : '';
+    };
     const recorded = store.closeLive(handle, { kind: a.kind, minutes: a.minutes, niche: a.niche, notes: a.notes, items }, sitex);
     if (recorded) {
       const r = recorded.session;
       ctx.focus({ page: 'research' });
       return ok(
-        `Closed session ${r.id}${onNet(sitex)} (recorded by Marketo): ${r.minutes} min, ${r.watched} posts — ${r.likes} likes, ${quotaKeys(sitex).includes('reposts') ? `${r.reposts ?? 0} ${quotaLabel('reposts', sitex)}` : `${r.saves} ${quotaLabel('saves', sitex)}`}, ${r.follows} follows, ${r.comments} ${quotaLabel('comments', sitex)}.${recorded.ignored ? ` ${recorded.ignored} action(s) you listed were not seen by the browser and were left out.` : ''}`,
+        `Closed session ${r.id}${onNet(sitex)} (recorded by Marketo): ${r.minutes} min, ${r.watched} posts — ${r.likes} likes, ${quotaKeys(sitex).includes('reposts') ? `${r.reposts ?? 0} ${quotaLabel('reposts', sitex)}` : `${r.saves} ${quotaLabel('saves', sitex)}`}, ${r.follows} follows, ${r.comments} ${quotaLabel('comments', sitex)}.${recorded.ignored ? ` ${recorded.ignored} action(s) you listed were not seen by the browser and were left out.` : ''}${closeTab()}`,
       );
     }
     const s = store.addSession({
@@ -2627,7 +2828,7 @@ SERIES SPLIT: ${split} It is live now, so it is recorded; tell the user, and del
       }
     }
     ctx.focus({ page: 'research' });
-    return ok(`Logged ${s.kind} session ${s.id}: ${s.minutes} min, ${s.watched} posts — ${s.likes} likes, ${s.saves} saves, ${s.follows} follows, ${s.comments} comments.${refs}`);
+    return ok(`Logged ${s.kind} session ${s.id}: ${s.minutes} min, ${s.watched} posts — ${s.likes} likes, ${s.saves} saves, ${s.follows} follows, ${s.comments} comments.${refs}${closeTab()}`);
   },
 
   list_sessions: (a: z.infer<typeof S.list_sessions>) => {
@@ -2785,8 +2986,9 @@ SERIES SPLIT: ${split} It is live now, so it is recorded; tell the user, and del
       `${profiles.count() > 1 ? `Profile "${profiles.active().name}". ` : ''}Today ${today}. Approvals ${ask ? 'ON: posts, comments and messages wait for the user\'s Approve in the hub' : 'OFF: posts, comments and messages go out when you click (deletes, blocks and settings still ask), so get the text right first'}.`,
     ];
     if (!d.igAccounts.length) return ok(`${out[0]}\nNo accounts yet. save_account adds one.`);
-    // The usage tier the user picked (AI > Usage): how much this run takes on, so their AI plan lasts.
-    const tier = tierOf(autopilotSettings().tier);
+    // The usage tier the user picked (AI > Usage): how much this run takes on, so their AI plan lasts. The Strong token
+    // saver puts the Low tier's platform and account caps on it (runTier).
+    const tier = runTier(autopilotSettings());
     const N = tier.platformsPerRun;
     // A goal-driven extra run (between the scheduled ones): posts owed and allowed now, and nothing else.
     const extraRun = (() => {
@@ -2797,7 +2999,7 @@ SERIES SPLIT: ${split} It is live now, so it is recorded; tell the user, and del
     out.push(
       extraRun
         ? `EXTRA RUN (goal-driven, between the scheduled runs): about ${EXTRA_RUN_MIN} minutes, posts only. Post once on each platform marked THIS RUN below (a post is owed there today and its spacing allows one now), then answer new comments and replies on the account's own posts there (with their keyword DMs, where the line has KEYWORD DMs). No inbox sweep, no engagement goal, no metrics or learning step, no Krypt follow or visit: the scheduled runs do those. At most one new reel, and only when a platform needs a video and nothing ready fits. This overrides the order at the end.`
-        : tier.id === 'max'
+        : tier.id === 'max' && !N && !tier.accountsPerRun
         ? `USAGE TIER ${tier.label}: a full run, about ${tier.runMin} minutes.`
         : `USAGE TIER ${tier.label} (the user picked it so their AI plan lasts: staying inside it matters more than meeting every target). This run: about ${tier.runMin} minutes${N ? `; only the platforms marked THIS RUN below (${N} per account, the least recently worked first; the others come up in later runs)` : ''}${tier.reelsPerRun ? `; at most ${tier.reelsPerRun} new reel${tier.reelsPerRun === 1 ? '' : 's'} (put a ready reel on this run's other platforms instead of making one for each)` : ''}${tier.searchesPerReel ? `; at most ${tier.searchesPerReel} web searches per reel` : ''}; about ${tier.engageMin} min of engagement a platform; one post per platform. Skip the learning step unless 3 or more new metric reads came in. Act on the snapshot you have before taking another one.`,
     );
@@ -2810,7 +3012,7 @@ SERIES SPLIT: ${split} It is live now, so it is recorded; tell the user, and del
     if (longNote) out.push(longNote);
     // A long-form channel with no post target anywhere makes no reels: the reel plan stays out.
     const noReels = !!longNote && d.igAccounts.every((a) => sitesOf(a).every((site) => postTarget(a, site, d.sessions, today, d.reels).wanted === 0));
-    const reelPlan = noReels ? 'No reels or Shorts in this profile for now: every post target is 0 (the user sets a number on the Accounts page if they want Shorts).' : reelPlanNote();
+    const reelPlan = noReels ? 'No reels or Shorts in this profile for now: every post target is 0 (the user sets a number on the Accounts page if they want Shorts).' : reelPlanNote(extraRun || plannerRun(ctx));
     if (reelPlan) out.push(reelPlan);
     const rules = trainingRules(d);
     if (rules) out.push(rules);
@@ -2832,7 +3034,8 @@ SERIES SPLIT: ${split} It is live now, so it is recorded; tell the user, and del
     const pv = perf.values();
     // Low and Medium tiers work 1 and 2 accounts a run unless the user set their own number (token swarm 2026-12-12: the
     // tier's platform cap counted per account, so Low with 3 accounts started 6 helpers, about $1.50 of plan each).
-    const tierK = tier.id === 'low' ? 1 : tier.id === 'medium' ? 2 : 0;
+    // The Strong token saver: 1 account a run on any tier (runTier).
+    const tierK = tier.accountsPerRun;
     const kWant = pv.accountsPerRun > 0 ? pv.accountsPerRun : tierK;
     const K = !extraRun && kWant > 0 && d.igAccounts.length > kWant ? kWant : 0;
     const compact = pv.compactPlan || tier.id === 'low' || tier.id === 'medium';
@@ -3022,6 +3225,17 @@ SERIES SPLIT: ${split} It is live now, so it is recorded; tell the user, and del
           if (site !== 'tiktok') parts.push(inbox.length ? `inbox checked ${inbox.length}x today (${plan.done.messages} sent)` : compact ? 'inbox NOT checked today' : `inbox NOT checked today (${INBOX[site]})`);
           const kw = watch || quiet || a.status === 'paused' ? '' : keywordLine(rulesFor(d.keywordDms, site, a.handle, sameHandle), d.keywordSends, (iso) => localDate(iso) === today);
           if (kw) parts.push(kw);
+          // Watch-only work the hub does itself, with no AI (shared/hubWatch.ts, Autopilot page switch). A browse-only
+          // run only when nothing has to go up there this run and the inbox was seen today.
+          const hubWhy = !extraRun && signed !== false && hubWatchOn(d.settings) ? browser.hubWatchWhy(a, site) : null;
+          if (hubWhy && (hubWhy !== 'browse-only' || (t.target - t.done <= 0 && (site === 'tiktok' || inbox.length > 0)))) {
+            const m = watchMinutes(hubWhy, plan.left.minutes, Math.min(tier.engageMin, Math.max(5, Math.floor(plan.left.minutes / runs))));
+            parts.unshift(
+              m
+                ? `THE HUB DOES THIS ONE: hub_watch with site "${site}", handle "${a.handle}", minutes ${m} (the hub watches and scrolls there itself with no AI, logs it and closes the tab: no helper and no browser_* calls for ${L} this run; its Metrics due and follower stats wait for a later run)`
+                : `THE HUB DOES THIS ONE: nothing to do on ${L} this run (today's watching time there is used up): no helper for it`,
+            );
+          }
         }
         if (site === 'discord') {
           const src = store.dcSources(a.id);
@@ -3059,28 +3273,13 @@ SERIES SPLIT: ${split} It is live now, so it is recorded; tell the user, and del
     const empty = SITES.filter((s) => postsTo(s) && d.igAccounts.some((acc) => siteOn(acc, s)) && !d.posts.some((p) => p.site === s));
     out.push('', recent.length ? `Posted in the last 14 days (post log; don't repeat these stories, list_posts with query to check an idea):\n${postGroups(recent, 20).map((l) => `- ${l}`).join('\n')}` : 'Nothing in the post log from the last 14 days.');
     if (empty.length && !noReels) out.push(`The post log has nothing on ${empty.map((s) => SITE_LABEL[s]).join(', ')} yet: open each profile, read its posts and log_posts them (title, date, story, tools, views) before making new ones.`);
-    const DAY = 86_400_000;
-    const due: string[] = [];
-    // A platform where reads never give a view number (Pinterest): reading it again only costs run time.
-    // Reads of the last 10 days only, so a platform comes back once its analytics page is read (Pinterest impressions).
-    const recentReads = (site: Site): ReelMetrics[] => d.reels.flatMap((r) => metricsOn(r, site)).filter((m) => Date.now() - Date.parse(m.at) < 10 * 86_400_000);
-    const blind = new Set(SITES.filter((site) => recentReads(site).length >= 5 && !recentReads(site).some((m) => (m.views ?? 0) > 0)));
-    for (const r of d.reels)
-      for (const site of SITES) {
-        const link = linkOn(r, site);
-        if (!link?.at || !enabled.has(site) || blind.has(site)) continue;
-        const age = Date.now() - Date.parse(link.at);
-        const snaps = metricsOn(r, site);
-        const lastAt = snaps.length ? Date.parse(snaps[snaps.length - 1].at) : 0;
-        if (age > DAY && !snaps.length) due.push(`${r.id} ${SITE_LABEL[site]} (first read)`);
-        // A first read off the public page (no watch time or shares): once more, from the analytics page.
-        else if (snaps.length === 1 && age < 6 * DAY && Date.now() - lastAt > 12 * 3_600_000 && thinRead(snaps[0], site)) due.push(`${r.id} ${SITE_LABEL[site]} (full read: ${missingIn(snaps[0], site).map((k) => METRIC_LABEL[k]).join(', ')} missing)`);
-        else if (age > 7 * DAY && age < 30 * DAY && lastAt - Date.parse(link.at) < 6 * DAY) due.push(`${r.id} ${SITE_LABEL[site]} (7-day read)`);
-      }
+    // Each due read with its post link and title, so nobody calls get_reel to find it (token plan B4). None in an
+    // extra run: it does no metrics.
+    const due = extraRun ? [] : metricsDue(d, enabled);
     if (due.length) {
       const shown = due.slice(0, 10);
-      const where = SITES.filter((s) => shown.some((x) => x.includes(` ${SITE_LABEL[s]} (`)) && METRIC_GUIDE[s]).map((s) => `  ${SITE_LABEL[s]}: ${METRIC_GUIDE[s]!.where}`);
-      out.push(`Metrics due: ${shown.join('; ')}${due.length > 10 ? ` and ${due.length - 10} more (next runs)` : ''}. Open each (get_reel has its link) on its ANALYTICS page, not the public post, and record_reel_metrics with platform set and every number that page shows:\n${where.join('\n')}`);
+      const where = SITES.filter((s) => shown.some((x) => x.site === s) && METRIC_GUIDE[s]).map((s) => `  ${SITE_LABEL[s]}: ${METRIC_GUIDE[s]!.where}`);
+      out.push(`Metrics due (open each from its link on its ANALYTICS page, not the public post, and record_reel_metrics with platform set and every number that page shows):\n${shown.map((x) => `- ${metricsDueText(x)}`).join('\n')}${due.length > 10 ? `\n- and ${due.length - 10} more (next runs)` : ''}\n${where.join('\n')}`);
     }
     const camps = (d.campaigns ?? []).filter((c) => c.on && c.accounts.length);
     let showCamps = false;
@@ -3100,13 +3299,14 @@ SERIES SPLIT: ${split} It is live now, so it is recorded; tell the user, and del
         `Content Rewards (paid per view; list_campaigns has the rules):${dueSubs.length ? `\nSUBMIT NOW: ${dueSubs.map((s) => submissionLine(s, d.campaigns?.find((c) => c.id === s.campaignId), handleOf(s.accountId))).join('; ')}` : ''}${lines.length ? `\n${lines.join('\n')}` : ''}\nCampaign reels: create_reel with campaign set, the caption starting with #ad and every required tag; post on the campaign's platforms, mark_posted, then submit the link within 30 minutes. Don't use Krypt's own accounts for them (only a TEST ONLY campaign allows them).`,
       );
     }
-    if (!noReels && !extraRun) {
+    // A helper's brief (get_overview for) reads this plan too: trends and the hook test are main's, and not waited for.
+    if (!noReels && !extraRun && !(_a as { brief?: boolean } | undefined)?.brief) {
       const tr = trendsLine(await trends({ waitMs: 6000 }), 6);
       if (tr) out.push('', `TRENDING NOW (for a topic when nothing is queued; only one that fits the niche and a style, facts checked, never a tragedy, crime, death or politics; get_trends has the news behind each): ${tr}`);
       // A hook test a week on Instagram (Trial Reels reach non-followers only, so two openings of one reel can race).
       const igOn = d.igAccounts.some((acc) => acc.status !== 'paused' && siteOn(acc, 'instagram'));
       const lastTest = d.reels.filter((r) => r.group).reduce((m, r) => Math.max(m, Date.parse(r.createdAt ?? '') || 0), 0);
-      if (igOn && Date.now() - lastTest > 7 * DAY)
+      if (igOn && Date.now() - lastTest > 7 * 86_400_000)
         out.push('', `HOOK TEST DUE (one a week): make the next Instagram reel a hook test. make_hook_variants with one more opening in a different hook_style (first_beat for story-row reels), render both, post both on Instagram as Trial Reels (mark_posted trial true), the rest of the platforms get version A. After 24 h record each one's skip rate; get_performance names the winner and keeps the duel record by hook style.`);
     }
     const last = lastRun();
@@ -3256,7 +3456,7 @@ SERIES SPLIT: ${split} It is live now, so it is recorded; tell the user, and del
     const t = kryptToolById(a.tool);
     if (!t) throw new Error(`No Krypt tool matches "${a.tool}". Ids: ${KRYPT_TOOLS.map((x) => x.id).join(', ')}.`);
     const doc = t.doc ? research.findDoc(t.doc) : undefined;
-    const source = t.released === false ? 'Facts are from the app itself.' : `Facts are from ${t.url} and its own docs (read ${t.read ?? KRYPT_PACK_READ}). If the reel leans on a number, check the page first (browser tools only open Instagram; ask the user or use your own web access).`;
+    const source = t.released === false && !t.url ? 'Facts are from the app itself.' : t.released === false ? `Facts are from ${t.url} only (read ${t.read ?? KRYPT_PACK_READ}); it is not out yet.` : `Facts are from ${t.url} and its own docs (read ${t.read ?? KRYPT_PACK_READ}). If the reel leans on a number, check the page first (browser tools only open Instagram; ask the user or use your own web access).`;
     const clip = screenRec.toolClip(t.id);
     const footage = clip ? `\n\nScreen recording of the app (silent, bundled with the hub): ${clip}. For a screen-tutorial reel, set fields.video to it and use screen beats; preview_reel to pick the seconds. Record a fresh one with record_screen when the reel needs a specific screen.` : '';
     // Marketo's best footage is what it makes: the example videos of its styles ship with the hub.
@@ -3315,6 +3515,12 @@ SERIES SPLIT: ${split} It is live now, so it is recorded; tell the user, and del
   browser_back: (a: z.infer<typeof S.browser_back>, ctx) => {
     const t = tabFor(ctx, a.handle, a.site, false);
     return browser.toolBack(t.handle, t.site);
+  },
+  hub_watch: async (a: z.infer<typeof S.hub_watch>, ctx) => {
+    if (!hubWatchOn(store.get().settings)) return { ok: false, text: 'The user turned off "Marketo does watch-only sessions itself" on the Autopilot page: do this platform the usual way.' };
+    ctx.focus({ page: 'dashboard' });
+    const r = await browser.hubWatch(a.handle, a.site, a.minutes);
+    return { ok: r.ok, text: r.text };
   },
   browser_close: async (a: z.infer<typeof S.browser_close>) => {
     // The hub's own follow of Krypt's accounts first, where one is still open on a platform about to close.
@@ -3518,7 +3724,7 @@ SERIES SPLIT: ${split} It is live now, so it is recorded; tell the user, and del
     const r = store.findReel(a.id);
     if (r.preset !== 'town') throw new Error("The writers' room is for In this town stories (preset town).");
     const past = r.reviews ?? [];
-    if (!a.verdict) return ok(reviewPack(r.id, r.fields, past));
+    if (!a.verdict) return ok(a.reader ? reviewPack(r.id, r.fields, past) : reviewStart(r.id, past));
     const scores: Record<string, number> = {};
     for (const k of REVIEW_KEYS) {
       const v = a.scores?.[k];
@@ -3698,6 +3904,36 @@ SERIES SPLIT: ${split} It is live now, so it is recorded; tell the user, and del
     // TikTok: the hub sets the reel's own cover while it attaches (TikTok's "Edit cover" is nothing an AI can press).
     const ttCover = site === 'tiktok' && store.get().settings.covers !== false ? r.cover?.path : undefined;
     return after(browser.toolAttach(a.handle, r.renderPath, `"${r.title}" (${r.renderPath})`, site, undefined, ttCover));
+  },
+
+  // The whole Shorts upload done by the hub (electron/shortsPost.ts): the AI writes the words, the hub does the ~30
+  // clicks a helper spent on Studio's dialog (token report 2026-12-18, B1). Same checks as browser_attach_reel first.
+  post_short: async (a: z.infer<typeof S.post_short>, ctx) => {
+    const r = store.findReel(a.id);
+    if (!r.renderPath) throw new Error(`"${r.title}" has no render yet. render_reel first.`);
+    if (r.fields.voice_free === '1') throw new Error(`"${r.title}" was rendered in the free stand-in voice because ElevenLabs failed, not in its own voice. It is not posted like that: render_reel it again (it now buys the lines or stops), then post it.`);
+    const late = pastUseBy(r);
+    if (late) throw new Error(late);
+    const acct = store.findAccount(a.handle ?? store.get().settings.handle);
+    // A later part of a series goes only where the part before it went (shared/series.ts).
+    const sp = seriesProblem(store.get().reels, store.get().posts, r, 'youtube', acct.handle);
+    if (sp) throw new Error(sp);
+    const c = r.campaignId ? store.get().campaigns?.find((x) => x.id === r.campaignId) : undefined;
+    if (c) {
+      const problems = campaignProblems(r, c, acct, 'youtube');
+      if (problems.length) throw new Error(`"${r.title}" can't go up for "${c.title}" yet: ${problems.join('; ')}. update_reel fixes the caption.`);
+      if (!/^#ad\b/i.test(a.description.trim())) throw new Error(`"${r.title}" is a post for the campaign "${c.title}": its description is the reel's caption as it is, starting with #ad.`);
+    }
+    // Text the Publish click would refuse is sent back now, before anything is uploaded.
+    const bad = [...shortTextProblems(a.title, a.description), ...textProblems('post', 'youtube', `${a.title}\n${a.description}`)];
+    if (bad.length) throw new Error(`Nothing was uploaded. Fix the text and call post_short again: ${bad.join('; ')}.`);
+    const res = await shorts.postShort(r.id, acct.handle, a.visibility ?? 'public', () => {}, { title: a.title, description: a.description, aiUsed: a.ai_used, byAi: ctx.client });
+    if (!res.ok) return { ok: false, text: res.note };
+    if (!res.url) return ok(`${res.note}\nThen mark_posted with id "${r.id}", platform "youtube", handle "${acct.handle}" and that link.`);
+    const marked = await MAIN_HANDLERS.mark_posted({ id: r.id, url: res.url, platform: 'youtube', handle: acct.handle } as never, ctx);
+    return marked.ok
+      ? ok(`${res.note}\n${marked.text}`)
+      : { ok: true, text: `${res.note}\nIt is live, but marking it posted failed (${marked.text}): mark_posted with id "${r.id}", platform "youtube", handle "${acct.handle}" and url ${res.url}.` };
   },
 
   browser_attach_slides: (a: z.infer<typeof S.browser_attach_slides>) => {

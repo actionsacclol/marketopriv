@@ -65,6 +65,7 @@ function MuteButton() {
 
 const NO_ACCOUNTS: IgAccount[] = [];
 
+import { KryptAgentPopup } from './components/KryptAgentCard';
 import { GROUPS, SIMPLE_GROUPS, groupOf, type GroupId } from './lib/nav';
 /** The page each group last showed, so going back to a group lands where you were. */
 const lastIn: Partial<Record<GroupId, PageId>> = {};
@@ -397,6 +398,7 @@ export default function App() {
         </div>
       </main>
       {ready && <KipFloat />}
+      {ready && <KryptAgentPopup />}
       <Toasts />
     </div>
   );

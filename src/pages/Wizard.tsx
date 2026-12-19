@@ -23,8 +23,9 @@ import { autopilotRunner, type SetupLine } from '../lib/setupChecklist';
 import { clearWizardStart, wizardStartStep } from '../lib/wizardStart';
 import { fieldsFor } from './Setup';
 import { EditorSetup, LongformPlanFields, useEditorStatus } from '../components/Longform';
-import { ClientRow } from './Agents';
+import { ClientRow, appOrder } from './Agents';
 import { GoalButtons, ProductField } from '../components/GoalPicker';
+import { KryptAgentPage } from '../components/KryptAgentCard';
 import type { GoalId } from '@shared/goals';
 
 // First-run setup: what you promote, which platforms, where the accounts are
@@ -33,7 +34,7 @@ import type { GoalId } from '@shared/goals';
 
 /** What the install is for: Krypt's tools, the user's own brand, a clip channel (clipping style only), or a long-form YouTube channel. */
 type Mode = 'krypt' | 'own' | 'clips' | 'longform';
-type StepId = 'start' | 'plan' | 'editor' | 'brand' | 'platforms' | 'where' | 'signin' | 'ai' | 'voice' | 'rules';
+type StepId = 'start' | 'plan' | 'editor' | 'brand' | 'platforms' | 'where' | 'signin' | 'ai' | 'agent' | 'voice' | 'rules';
 /** The clip channel's extra step after Start: the short plan and the clipping guide video. */
 const PLAN_STEP: { id: StepId; label: string } = { id: 'plan', label: 'The plan' };
 /** The long-form channel's extra step after Start: install Krypt Editor, where its videos are made. */
@@ -46,6 +47,8 @@ const STEPS: Array<{ id: StepId; label: string }> = [
   { id: 'platforms', label: 'Platforms' },
   { id: 'signin', label: 'Sign in' },
   { id: 'ai', label: 'Your AI' },
+  // Krypt Agent's own page right after the AI step (user, 2026-12-19: "a full page, after the ai step").
+  { id: 'agent', label: 'Krypt Agent' },
   { id: 'voice', label: 'Voice' },
   { id: 'rules', label: 'Daily rules' },
 ];
@@ -276,7 +279,7 @@ export default function Wizard() {
    * "Look around first": leave the wizard without finishing it. What is saved stays. The wizard does not open by
    * itself again; Home's checklist shows what is left and its "Continue setup" button comes back to this screen.
    */
-  const skipAll = async (): Promise<void> => {
+  const skipAll = async (dest: 'dashboard' | 'chat' = 'dashboard'): Promise<void> => {
     setBusy(true);
     // A new profile that came set up (made from another one) has nothing left to continue.
     const cameSetUp = db.brand.setupDone;
@@ -289,7 +292,7 @@ export default function Wizard() {
     if (!r.ok) return toast('error', r.message ?? 'Could not skip.');
     toast('ok', cameSetUp ? 'Setup skipped. This profile keeps what it was made with; Setup and Accounts have the rest.' : 'Setup is not finished yet. Home shows what is left, and "Continue setup" there brings you back.');
     setWizard(false);
-    go('dashboard');
+    go(dest);
   };
 
   /** Each mode's form, as typed here, so going back and forth between the cards loses nothing. */
@@ -540,7 +543,7 @@ export default function Wizard() {
       },
       { title: 'Pick the streamers to clip', about: 'On the next page. Kick or Twitch, as many as you like; you can change them later on the Styles page.' },
       { title: 'Add the Marketo Chrome extension and sign in', about: 'Your accounts run in your own Chrome. New accounts warm up for about a week before they post.' },
-      { title: 'Connect your AI', about: 'Claude Code, Codex, Gemini CLI or OpenCode do everything: you chat with it, Kip (Marketo’s AI manager) thinks with it, and autopilot runs on it. The list shows what each app can do. Changed your mind? You can also pick auto clips on that step.' },
+      { title: 'Connect your AI', about: 'Claude Code, Codex, Gemini CLI, OpenCode or Krypt Code do everything: you chat with it, Kip (Marketo’s AI manager) thinks with it, and autopilot runs on it. The list shows what each app can do. Changed your mind? You can also pick auto clips on that step.' },
       {
         title: 'Join a campaign and let Kip clip',
         about: 'Join a campaign on Content Rewards, then add it in Create → Campaigns. Kip makes clips to its rules, posts them and submits each link within the 30-minute window.',
@@ -879,7 +882,7 @@ export default function Wizard() {
         <div className="mt-3 grid gap-2 text-xs sm:grid-cols-3" data-ai-uses>
           {[
             ['You chat with it', 'You ask your AI app, in its own window, and it works in Marketo. Every app below can.'],
-            ['Kip', 'Marketo’s manager on the Kip page. He thinks with Claude Code, Codex, Gemini CLI, OpenCode, Cursor’s or Copilot’s command-line program, or an API key.'],
+            ['Kip', 'Marketo’s manager on the Kip page. He thinks with Claude Code, Codex, Gemini CLI, OpenCode, Krypt Code, Cursor’s or Copilot’s command-line program, or an API key.'],
             ['Autopilot', 'Runs your accounts by itself a few times a day, on the same apps as Kip (not on an API key).'],
           ].map(([t, d]) => (
             <div key={t} className="rounded-xl border border-white/10 bg-white/[0.02] p-3">
@@ -890,7 +893,7 @@ export default function Wizard() {
         </div>
         <Card padded={false} className="mt-5 divide-y divide-white/5">
           {[...clients]
-            .sort((a, b) => Number(b.connected) - Number(a.connected) || Number(b.detected) - Number(a.detected))
+            .sort(appOrder)
             .map((c) => (
               <ClientRow key={c.id} c={c} onChanged={refreshClients} />
             ))}
@@ -959,7 +962,10 @@ export default function Wizard() {
           <Status ok={aiConnected}>{(mcp?.clients.length ?? 0) > 0 ? `Talking to Marketo now: ${mcp!.clients.map((c) => c.name).join(', ')}` : aiConnected ? 'Connected. It shows up here once it makes its first call.' : 'No AI connected yet'}</Status>
           <GhostButton
             small
+            // On a first setup close() alone leaves the wizard up (setup is not done yet): leave it the way "Look
+            // around first" does (audit 2026-12-19).
             onClick={() => {
+              if (!db.brand.setupDone) return void skipAll('chat');
               close();
               go('chat');
             }}
@@ -969,6 +975,8 @@ export default function Wizard() {
         </div>
       </>
     );
+  } else if (step === 'agent') {
+    body = <KryptAgentPage />;
   } else if (step === 'voice') {
     body = (
       <>
@@ -1003,7 +1011,7 @@ export default function Wizard() {
     const runsWith = (ap?.on ? ap.ais.find((x) => x.id === ap.ai)?.name : runner?.name) ?? 'your AI app';
     const runsADay = `${runTimes.length} run${runTimes.length === 1 ? '' : 's'} a day`;
     const timesText = runTimes.length > 1 ? `${runTimes.slice(0, -1).join(', ')} and ${runTimes[runTimes.length - 1]}` : runTimes.join('');
-    const needsRunner = 'This switch needs an AI app installed as a command-line program (Claude Code, Codex, OpenCode, Gemini CLI, Cursor or Copilot). Claude Code, Codex and OpenCode also need Connect (the "Your AI" step).';
+    const needsRunner = 'This switch needs an AI app installed as a command-line program (Claude Code, Codex, OpenCode, Krypt Code, Gemini CLI, Cursor or Copilot). Claude Code, Codex and OpenCode also need Connect (the "Your AI" step).';
     const stillMissing = (setup?.lines ?? []).some((l) => (SETUP_KEYS as readonly string[]).includes(l.key) && !l.done);
     /** A missing line's button goes to its screen of the wizard. */
     const fixHere = (l: SetupLine): void => {

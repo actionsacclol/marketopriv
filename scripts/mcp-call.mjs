@@ -2,6 +2,7 @@
 // Call a Krypt Marketo MCP tool through the real stdio bridge, like Claude Code does.
 //   node scripts/mcp-call.mjs list                       → tool names
 //   node scripts/mcp-call.mjs <tool> '<json args>' [--out <dir>]   → result text; images saved to --out
+//   MCP_CALL_CLIENT=<name> calls as another app (e.g. one the hub did not set up, to test the long-tool answers)
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,7 +14,7 @@ const [tool = 'list', rawArgs = '{}', ...rest] = process.argv.slice(2);
 const outDir = rest[0] === '--out' ? rest[1] : null;
 const argsJson = rawArgs.startsWith('@') ? fs.readFileSync(rawArgs.slice(1), 'utf8') : rawArgs;
 
-const child = spawn(process.execPath, [shim, '--client', 'mcp-call', '--no-launch'], { stdio: ['pipe', 'pipe', 'inherit'] });
+const child = spawn(process.execPath, [shim, '--client', process.env.MCP_CALL_CLIENT || 'mcp-call', '--no-launch'], { stdio: ['pipe', 'pipe', 'inherit'] });
 let buf = '';
 const waiters = new Map();
 child.stdout.setEncoding('utf8');

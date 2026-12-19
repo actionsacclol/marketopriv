@@ -14,6 +14,7 @@ import { STICK_KNOCKS, STICK_LIGHTNING_AT } from './stickman';
 import { BARK_EVERY, DOOR_KNOCKS, DOOR_OPEN_AT, DOOR_SLAM_AT, THROW_BREAKS, THROW_FLIGHT, THROW_FOOD, THROW_RELEASE, THROW_SPLASH, TWIST_PAUSE, isTownMood, isTownPlace, townAmbience, townProps, townWho } from './town';
 import { isSceneLight, SCENE_MOVES, sceneWho } from './scene';
 import { mindActs, mindLanes, mindStates } from './mind';
+import { chatPlan } from './saas';
 // The beat-flag sounds (FX_SOUNDS in presets.ts; kept here too so the two files don't import each other).
 // Stickman poses that are not mascot actions (their big word pops like a mascot's label).
 const STICK_WORD_POSES = ['idle', 'thumbsup', 'angry', 'walk', 'run', 'sit', 'type', 'phone', 'sleep', 'fall', 'jump', 'dance', 'groove', 'spin'];
@@ -171,6 +172,7 @@ const STICK_PROP_SFX: Record<string, [number, SfxKind, number]> = {
 
 export function storySfx(beats: StoryBeat[], fields?: Record<string, unknown>): SfxEvent[] {
   if (fields?.toon === 'mind') return mindSfx(beats, fields);
+  if (fields?.tilt !== undefined && fields?.product !== undefined) return saasSfx(beats);
   const ev: SfxEvent[] = [];
   const stick = isStick(fields);
   beats.forEach((b, i) => {
@@ -1054,4 +1056,67 @@ export function storyAmbience(beats: StoryBeat[], f?: Record<string, unknown>): 
     } else cur = null;
   }
   return out;
+}
+
+/** Product ads (shared/saas.ts): a whoosh on every cut, then each scene's own small sounds, timed to src/render/kit/saas.ts. */
+function saasSfx(beats: StoryBeat[]): SfxEvent[] {
+  const ev: SfxEvent[] = [];
+  const parts = (x: string): string[] => x.split(/\s+\/\/\s+/).filter((y) => y.trim());
+  beats.forEach((b, i) => {
+    const at = (t: number, kind: SfxKind, gain: number, dur?: number): void => {
+      if (t >= 0 && t < b.dur) ev.push({ t: b.start + t, kind, gain, ...(dur ? { dur } : {}) });
+    };
+    if (i > 0) at(0, 'whoosh', 0.4, 0.28);
+    const items = parts(b.a);
+    switch (b.visual) {
+      case 'type':
+        at(0.06, 'impact', i === 0 ? 0.7 : 0.45);
+        break;
+      case 'screen':
+        at(0.3, 'whirr', 0.18, 0.6);
+        break;
+      case 'convo': {
+        // The same schedule the chat is drawn with, squeezed the same way, so each pop lands on its bubble.
+        const { plan, fit } = chatPlan(items, b.dur);
+        for (const m of plan) at(m.start * fit, m.me ? 'whoosh' : 'pop', m.me ? 0.3 : 0.6, m.me ? 0.15 : undefined);
+        break;
+      }
+      case 'term':
+        for (let k = 0; k < Math.min(10, Math.floor(b.dur / 0.22)); k++) at(0.2 + k * 0.2, 'tick', 0.22);
+        break;
+      case 'receipts': {
+        const step = Math.min(0.42, Math.max(0.16, (b.dur * 0.55) / Math.max(1, items.length)));
+        items.forEach((_, k) => at(0.25 + k * step, 'tick', 0.55));
+        const strike = 0.25 + items.length * step + 0.25;
+        at(strike, 'scratch', 0.35);
+        if (b.b.trim()) at(strike + 0.45, 'ding', 0.6);
+        break;
+      }
+      case 'cards':
+        items.slice(0, 4).forEach((_, k) => at(0.15 + k * 0.16, 'pop', 0.5));
+        break;
+      case 'plans':
+        items.slice(0, 3).forEach((_, k) => at(0.12 + k * 0.12, 'pop', 0.45));
+        if (b.b.trim()) at(0.85, 'click', 0.8);
+        break;
+      case 'map':
+        at(0.05, 'pop', 0.6);
+        parts(b.b).slice(0, 6).forEach((_, k) => at(0.65 + k * 0.16, 'tick', 0.45));
+        break;
+      case 'toast': {
+        const step = Math.min(0.7, Math.max(0.3, (b.dur - 0.6) / Math.max(1, items.length)));
+        items.slice(0, 5).forEach((_, k) => at(0.2 + k * step, 'ding', 0.4));
+        break;
+      }
+      case 'end':
+        at(0.05, 'impact', 0.6);
+        if (b.a.trim()) at(0.35, 'pop', 0.6);
+        break;
+      default:
+        break;
+    }
+    // The row's own sound flags (boom@1.2, riser, a sample like coin@0.4), the same as every other preset.
+    for (const fx of b.fx) if (isFxSound(fx.kind)) at(fx.at, fx.kind as SfxKind, 1);
+  });
+  return ev.sort((x, y) => x.t - y.t);
 }

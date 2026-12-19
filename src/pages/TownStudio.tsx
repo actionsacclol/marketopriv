@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { MessageCircle, RotateCcw, Save, X } from 'lucide-react';
-import { BLOX_HAIR, BLOX_HATS, BLOX_SKINS } from '@shared/blox';
+import { BLOX_BEARDS, BLOX_BOTTOMS, BLOX_HAIR, BLOX_HATS, BLOX_SKINS, BLOX_TOPS } from '@shared/blox';
 import { PRESETS, defaultsFor } from '@shared/presets';
 import { TOWN_ITEMS, townAutoLook, type TownHero } from '@shared/town';
 import { townRuleOf } from '@shared/townSeed';
@@ -25,30 +25,49 @@ interface Parts {
   hat: string;
   hatColor: string;
   item: string;
+  /** The look's other items (item=glasses+scarf): the Extra picker only shows the first. */
+  items: string[];
+  top: string;
+  topColor: string;
+  bottom: string;
+  shoes: string;
+  beard: string;
+  /** Parts of the look this page does not edit (wear=, print= and the rest), written back as they were. */
+  other: string[];
 }
 
 const COLORS = ['#E5484D', '#F97316', '#F5C518', '#3FB950', '#22B8A6', '#0EA5E9', '#3B82F6', '#A855F7', '#EC4899', '#F4F1EA', '#64748B', '#1F2937', '#111827', '#5B4636', '#B45309'];
-const HAIR_COLORS = ['#15121C', '#2B1B10', '#6B4423', '#A0522D', '#C9A86A', '#8A8378', '#E5484D', '#3B82F6'];
+const HAIR_COLORS = ['#15121C', '#2B1B10', '#4A2E1E', '#6B4423', '#A0522D', '#B9542A', '#C9A86A', '#E6CC85', '#F0E4C2', '#8A8378', '#D8D4CC', '#E0559A', '#3B82F6', '#8B5CF6'];
+const SHOE_COLORS = ['#F4F4F2', '#1A1A1E', '#5A3A24', '#8A8F98', '#C0392B', '#1F3A6E', '#C9B79A'];
+/** The tops that take a second colour. */
+const TWO_TONE = ['jacket', 'vest', 'stripes'];
 
 function parse(look: string): Parts {
-  const p: Parts = { age: 'adult', skin: 'tan', shirt: '#E5484D', pants: '#1F2937', hair: 'short', hairColor: '#2B1B10', hat: 'none', hatColor: '#E5484D', item: '' };
+  const p: Parts = { age: 'adult', skin: 'tan', shirt: '#E5484D', pants: '#1F2937', hair: 'short', hairColor: '#2B1B10', hat: 'none', hatColor: '#E5484D', item: '', items: [], top: 'long', topColor: '#1C1D22', bottom: 'pants', shoes: '', beard: 'none', other: [] };
   for (const raw of look.split(/[;\n]+/)) {
     const t = raw.trim().toLowerCase();
     const [k, v = ''] = t.split('=');
     if (t === 'kid' || t === 'size=kid') p.age = 'kid';
     else if (t === 'size=tall') p.age = 'tall';
+    else if (t === 'size=adult') p.age = 'adult';
     else if (k === 'skin') p.skin = v;
     else if (k === 'shirt') p.shirt = v.toUpperCase();
     else if (k === 'pants') p.pants = v.toUpperCase();
     else if (k === 'hair') [p.hair, p.hairColor = p.hairColor] = v.split(':');
     else if (k === 'hat') [p.hat, p.hatColor = p.hatColor] = v.split(':');
-    else if (k === 'item') p.item = v.split(/[+,\s]+/)[0] ?? '';
+    else if (k === 'item') [p.item = '', ...p.items] = v.split(/[+,\s]+/).filter(Boolean);
+    else if (k === 'top') [p.top, p.topColor = p.topColor] = v.split(':');
+    else if (k === 'bottom') p.bottom = v;
+    else if (k === 'shoes') p.shoes = v.toUpperCase();
+    else if (k === 'beard') p.beard = v;
+    else if (t) p.other.push(raw.trim());
   }
   return p;
 }
 
 function lookOf(p: Parts): string {
-  return [p.age === 'kid' ? 'kid' : p.age === 'tall' ? 'size=tall' : '', `skin=${p.skin}`, `shirt=${p.shirt}`, `pants=${p.pants}`, `hair=${p.hair}:${p.hairColor}`, p.hat !== 'none' ? `hat=${p.hat}:${p.hatColor}` : '', p.item ? `item=${p.item}` : ''].filter(Boolean).join(';');
+  return [p.age === 'kid' ? 'kid' : p.age === 'tall' ? 'size=tall' : '', `skin=${p.skin}`, `shirt=${p.shirt}`, `pants=${p.pants}`, `hair=${p.hair}:${p.hairColor}`, p.hat !== 'none' ? `hat=${p.hat}:${p.hatColor}` : '', p.item ? `item=${[p.item, ...p.items.filter((x) => x !== p.item)].join('+')}` : '',
+    `top=${p.top}${TWO_TONE.includes(p.top) ? `:${p.topColor.toUpperCase()}` : ''}`, p.bottom !== 'pants' ? `bottom=${p.bottom}` : '', p.shoes ? `shoes=${p.shoes}` : '', p.beard !== 'none' && p.age !== 'kid' ? `beard=${p.beard}` : '', ...p.other].filter(Boolean).join(';');
 }
 
 const TOWN = PRESETS.find((p) => p.id === 'town')!;
@@ -188,8 +207,20 @@ export default function TownStudio() {
               <Row label="Shirt">
                 <Swatches value={parts.shirt} colors={COLORS} onPick={(c) => set('shirt', c)} />
               </Row>
+              <Row label="Top">
+                <div className="space-y-2">
+                  <Choice value={parts.top} options={BLOX_TOPS} onPick={(v) => set('top', v)} label={(v) => (v === 'long' ? 'long sleeves' : v === 'tee' ? 'T-shirt' : v)} />
+                  {TWO_TONE.includes(parts.top) && <Swatches value={parts.topColor} colors={COLORS} onPick={(c) => set('topColor', c)} />}
+                </div>
+              </Row>
               <Row label="Pants">
-                <Swatches value={parts.pants} colors={COLORS} onPick={(c) => set('pants', c)} />
+                <div className="space-y-2">
+                  <Choice value={parts.bottom} options={BLOX_BOTTOMS} onPick={(v) => set('bottom', v)} />
+                  <Swatches value={parts.pants} colors={COLORS} onPick={(c) => set('pants', c)} />
+                </div>
+              </Row>
+              <Row label="Shoes">
+                <Swatches value={parts.shoes || '#1A1A1E'} colors={SHOE_COLORS} onPick={(c) => set('shoes', c)} />
               </Row>
               <Row label="Hair">
                 <div className="space-y-2">
@@ -197,6 +228,11 @@ export default function TownStudio() {
                   {parts.hair !== 'none' && <Swatches value={parts.hairColor} colors={HAIR_COLORS} onPick={(c) => set('hairColor', c)} />}
                 </div>
               </Row>
+              {parts.age !== 'kid' && (
+                <Row label="Beard">
+                  <Choice value={parts.beard} options={BLOX_BEARDS} onPick={(v) => set('beard', v)} />
+                </Row>
+              )}
               <Row label="Hat">
                 <div className="space-y-2">
                   <Choice value={parts.hat} options={BLOX_HATS} onPick={(v) => set('hat', v)} />
@@ -204,7 +240,7 @@ export default function TownStudio() {
                 </div>
               </Row>
               <Row label="Extra">
-                <Choice value={parts.item || 'none'} options={['none', ...TOWN_ITEMS.filter((i) => !['crown', 'dome', 'hood', 'sash', 'mailbag'].includes(i))]} onPick={(v) => set('item', v === 'none' ? '' : v)} />
+                <Choice value={parts.item || 'none'} options={['none', ...TOWN_ITEMS.filter((i) => !['crown', 'dome', 'hood', 'sash', 'mailbag'].includes(i))]} onPick={(v) => setParts((p) => (v === 'none' ? { ...p, item: '', items: [] } : { ...p, item: v }))} />
               </Row>
               <div className="flex flex-wrap gap-2 pt-1">
                 <PrimaryButton onClick={() => void save()}>
@@ -216,7 +252,7 @@ export default function TownStudio() {
                   </GhostButton>
                 )}
               </div>
-              {saved && saved.look !== look && <p className="text-xs text-amber-300">Not saved yet: stories still use the saved look.</p>}
+              {saved && lookOf(parse(saved.look)) !== look && <p className="text-xs text-amber-300">Not saved yet: stories still use the saved look.</p>}
             </Card>
           </Section>
 

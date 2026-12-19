@@ -17,8 +17,11 @@ export interface RunUsage {
   /** Tokens re-read from the cache: the long conversation sent again on every step. The bulk of a run. */
   cacheRead: number;
   cacheWrite: number;
-  /** The run was made with the token saver on. */
-  saver?: boolean;
+  /** The run was made with the token saver on: its level (true = an older run, with the 150k summary point only). */
+  saver?: boolean | 'lean' | 'strong';
+  /** Claude Code: the effort the run and its helpers were started with. Missing on runs from before it was pinned. */
+  effort?: string;
+  helperEffort?: string;
   /** The usage tier it ran on. Missing on runs from before tiers (full runs). */
   tier?: UsageTier;
   /** What the AI app says this would cost at API list prices, in USD. Missing when it does not say. */
@@ -137,9 +140,15 @@ export interface TierSpec {
   model: string;
   /** Run times a day (local HH:MM). */
   times: string[];
-  saver: boolean;
+  saver: SaverLevel;
+  /** Claude Code: how hard the run itself thinks (--effort), unless the user picks another level. */
+  effort: EffortLevel;
+  /** Claude Code: how hard the helpers think, unless the user picks another level. */
+  helperEffort: EffortLevel;
   /** Platforms each account works on in one run (0 = all of them); the rest come up in the next runs. */
   platformsPerRun: number;
+  /** Accounts worked in one run (0 = all of them), unless the user set their own number (Setup > Performance). */
+  accountsPerRun: number;
   /** Minutes of engagement per platform in a run (at most). */
   engageMin: number;
   /** About how long a run should take. */
@@ -151,12 +160,51 @@ export interface TierSpec {
 }
 
 // Every tier runs on Opus or bigger (the user, 2026-11-19: Sonnet's runs were weaker); Low and Medium save by doing less.
+// Effort (2026-12-18): runs pin it instead of taking the user's own Claude Code setting. The run itself stays on high on
+// High and Max (what Krypt's runs had); Low and Medium get medium, Claude Code's own default for Opus. Helpers are on
+// medium on every tier (the user: "helpers on medium good idea").
 export const USAGE_TIERS: Record<UsageTier, TierSpec> = {
-  low: { id: 'low', label: 'Low', plan: '$20 plans (Claude Pro, ChatGPT Plus): made to last the whole month', model: 'opus', times: ['12:00'], saver: true, platformsPerRun: 2, engageMin: 6, runMin: 20, reelsPerRun: 1, searchesPerReel: 2 },
-  medium: { id: 'medium', label: 'Medium', plan: 'a $20 plan with room to spare, or a light $100 plan', model: 'opus', times: ['10:00', '18:00'], saver: true, platformsPerRun: 4, engageMin: 10, runMin: 35, reelsPerRun: 2, searchesPerReel: 4 },
-  high: { id: 'high', label: 'High', plan: '$100 plans (Claude Max 5x)', model: 'opus', times: ['09:00', '15:00', '21:00'], saver: false, platformsPerRun: 0, engageMin: 12, runMin: 50, reelsPerRun: 0, searchesPerReel: 0 },
-  max: { id: 'max', label: 'Max', plan: '$200 plans (Claude Max 20x) or an API key: full runs, what Krypt runs', model: 'fable', times: ['09:00', '13:00', '17:00', '21:00'], saver: false, platformsPerRun: 0, engageMin: 15, runMin: 60, reelsPerRun: 0, searchesPerReel: 0 },
+  low: { id: 'low', label: 'Low', plan: '$20 plans (Claude Pro, ChatGPT Plus): made to last the whole month', model: 'opus', times: ['12:00'], saver: 'lean', effort: 'medium', helperEffort: 'medium', platformsPerRun: 2, accountsPerRun: 1, engageMin: 6, runMin: 20, reelsPerRun: 1, searchesPerReel: 2 },
+  medium: { id: 'medium', label: 'Medium', plan: 'a $20 plan with room to spare, or a light $100 plan', model: 'opus', times: ['10:00', '18:00'], saver: 'lean', effort: 'medium', helperEffort: 'medium', platformsPerRun: 4, accountsPerRun: 2, engageMin: 10, runMin: 35, reelsPerRun: 2, searchesPerReel: 4 },
+  high: { id: 'high', label: 'High', plan: '$100 plans (Claude Max 5x)', model: 'opus', times: ['09:00', '15:00', '21:00'], saver: 'off', effort: 'high', helperEffort: 'medium', platformsPerRun: 0, accountsPerRun: 0, engageMin: 12, runMin: 50, reelsPerRun: 0, searchesPerReel: 0 },
+  max: { id: 'max', label: 'Max', plan: '$200 plans (Claude Max 20x) or an API key: full runs, what Krypt runs', model: 'fable', times: ['09:00', '13:00', '17:00', '21:00'], saver: 'off', effort: 'high', helperEffort: 'medium', platformsPerRun: 0, accountsPerRun: 0, engageMin: 15, runMin: 60, reelsPerRun: 0, searchesPerReel: 0 },
 };
+
+// ── Effort and token saver levels ──
+/** Claude Code's thinking effort levels, lowest first (its --effort option). Fewer hidden thinking tokens on a lower one. */
+export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export const EFFORT_LEVELS: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+export const isEffort = (v: unknown): v is EffortLevel => typeof v === 'string' && (EFFORT_LEVELS as string[]).includes(v);
+
+/**
+ * Token saver levels (Claude Code only). Lean: helpers think on medium at most, and a 200k summary point as a safety
+ * net. Strong: Lean, plus the run itself on medium at most and the Low tier's caps (2 platforms and 1 account a run),
+ * and no extra runs.
+ */
+export type SaverLevel = 'off' | 'lean' | 'strong';
+export const SAVER_LEVELS: SaverLevel[] = ['off', 'lean', 'strong'];
+/** The saved setting as a level: true (the old on/off switch) is Lean. */
+export const saverLevel = (v: unknown): SaverLevel => (v === true || v === 'lean' ? 'lean' : v === 'strong' ? 'strong' : 'off');
+
+const lower = (a: EffortLevel, b: EffortLevel): EffortLevel => (EFFORT_LEVELS.indexOf(a) <= EFFORT_LEVELS.indexOf(b) ? a : b);
+
+/** The effort a run and its helpers get: the user's pick, else the tier's, held at medium by the token saver. */
+export function runEfforts(s: { tier?: string; saver?: unknown; effort?: unknown; helperEffort?: unknown }): { main: EffortLevel; helpers: EffortLevel } {
+  const t = tierOf(s.tier);
+  const lvl = saverLevel(s.saver);
+  const main = isEffort(s.effort) ? s.effort : t.effort;
+  const helpers = isEffort(s.helperEffort) ? s.helperEffort : t.helperEffort;
+  return { main: lvl === 'strong' ? lower(main, 'medium') : main, helpers: lvl === 'off' ? helpers : lower(helpers, 'medium') };
+}
+
+/** The tier a run is sized to: the picked one, with the Low tier's platform and account caps on the Strong token saver. */
+export function runTier(s: { tier?: string; saver?: unknown }): TierSpec {
+  const t = tierOf(s.tier);
+  if (saverLevel(s.saver) !== 'strong') return t;
+  const low = USAGE_TIERS.low;
+  const cap = (a: number, b: number): number => (a > 0 ? Math.min(a, b) : b);
+  return { ...t, label: `${t.label}, strong token saver`, platformsPerRun: cap(t.platformsPerRun, low.platformsPerRun), accountsPerRun: cap(t.accountsPerRun, low.accountsPerRun) };
+}
 
 /** Older installs have no tier: their runs were full runs. */
 /** The model Low and Medium had until 2026-11-19: an install still on it there is moved to the tier's model now. */
@@ -167,7 +215,7 @@ export const tierOf = (t: string | undefined): TierSpec => USAGE_TIERS[(USAGE_TI
 /** What the tier's settings are, in one line ("Sonnet · 1 run a day · 2 platforms a run · token saver"). */
 export function tierSummary(t: TierSpec): string {
   const model = CLAUDE_MODELS.find((m) => m.id === t.model)?.label ?? t.model;
-  return [model, `${t.times.length} run${t.times.length === 1 ? '' : 's'} a day`, t.platformsPerRun ? `${t.platformsPerRun} platforms a run` : 'every platform each run', t.id === 'low' ? '1 account a run' : t.id === 'medium' ? '2 accounts a run' : '', `~${t.runMin} min a run`, t.saver ? 'token saver' : ''].filter(Boolean).join(' · ');
+  return [model, `${t.times.length} run${t.times.length === 1 ? '' : 's'} a day`, t.platformsPerRun ? `${t.platformsPerRun} platforms a run` : 'every platform each run', t.accountsPerRun ? `${t.accountsPerRun} account${t.accountsPerRun === 1 ? '' : 's'} a run` : '', `~${t.runMin} min a run`, t.saver !== 'off' ? `token saver ${t.saver === 'strong' ? 'Strong' : 'Lean'}` : ''].filter(Boolean).join(' · ');
 }
 
 /**
@@ -179,7 +227,7 @@ export function tierRun<T extends TokenCount>(full: T, t: TierSpec): T {
   const k = Math.pow(Math.min(1, t.runMin / 60), 1.5);
   const steps = Math.min(1, t.runMin / 60);
   const run = { ...full, cacheRead: Math.round(full.cacheRead * k), cacheWrite: Math.round(full.cacheWrite * steps), output: Math.round(full.output * steps), input: Math.round(full.input * steps) };
-  return t.saver ? withSaver(run) : run;
+  return withSaver(run, t.saver, t.effort);
 }
 
 /** A model name the run script can carry: letters, digits, dots, dashes and underscores only. */
@@ -210,18 +258,30 @@ const middle = (list: number[]): number => {
 
 /** The typical run on this computer: the middle of its last measured runs (up to 10). Null before the first one. */
 /**
- * Token saver: the conversation size (tokens) at which Claude Code is told to summarise it and carry on. Its own
- * default lets a run grow past 300k before that. 150k was the smallest tried that still finished a test task;
- * at 100k the summary came so early the AI lost its place.
+ * Token saver (Lean and Strong): the conversation size (tokens) at which Claude Code is told to summarise it and carry
+ * on. Only a safety net: since helpers came in, a run's own conversation passes 150k in only 4-5 of 17-19 runs, and a
+ * summary costs about what it saves (token report 2026-12-18, measured), so it is set where it rarely comes into play.
  */
-export const SAVER_WINDOW = 150_000;
-/** With the saver on and nothing measured yet: the share of re-reading left, from replaying ten real runs with the lower limit. */
-export const SAVER_READ = 0.45;
-/** The summaries are not free: about three more a run, each written out and put in the cache (tokens a run, same replay). */
-export const SAVER_EXTRA = { output: 18_000, cacheWrite: 40_000 };
-/** A run as the token saver is expected to change it, for when none has been measured with it on. */
-export function withSaver<T extends TokenCount>(run: T): T {
-  return { ...run, cacheRead: Math.round(run.cacheRead * SAVER_READ), output: run.output + SAVER_EXTRA.output, cacheWrite: run.cacheWrite + SAVER_EXTRA.cacheWrite };
+export const SAVER_WINDOW = 200_000;
+/** Share of a run's output tokens that is hidden thinking (MEASURED, 2026-12-18: about 72%). */
+export const THINK_SHARE = 0.72;
+/** Helpers' share of a run (MEASURED, 2026-12-18: about 60% of its cost). */
+export const HELPER_SHARE = 0.6;
+/** Thinking left out going from high to medium effort (ESTIMATE: not measured yet). */
+export const MEDIUM_CUT = 0.35;
+/** Claude Max 20x: dollars of use at API prices per 1% of the weekly limit (ESTIMATE from hours when only runs went, 2026-12-18; other fits gave $7-20). */
+export const PLAN_USD_PER_POINT_MAX20 = 13;
+/**
+ * A run as a token saver level is expected to change it, for when none has been measured with it on. ESTIMATE: what
+ * saves is less thinking (helpers on medium; on Strong the run itself too), not the summary point, which comes to
+ * about nothing. Strong's fewer platforms and accounts a run are not in it. `effort` is the run's own level without
+ * the saver: already on medium, Strong takes nothing more off it.
+ */
+export function withSaver<T extends TokenCount>(run: T, level: SaverLevel = 'lean', effort: EffortLevel = 'high'): T {
+  if (level === 'off') return run;
+  const main = level === 'strong' && EFFORT_LEVELS.indexOf(effort) > EFFORT_LEVELS.indexOf('medium') ? 1 - HELPER_SHARE : 0;
+  const cut = THINK_SHARE * MEDIUM_CUT * (HELPER_SHARE + main);
+  return { ...run, output: Math.round(run.output * (1 - cut)) };
 }
 
 export function typicalRun(rows: RunUsage[]): (TokenCount & { runs: number; model?: string }) | null {

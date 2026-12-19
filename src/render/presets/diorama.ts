@@ -9,6 +9,7 @@ import { applyView, fxMoves, fxPost, fxView } from './fx';
 import { ANCHOR, BX, BY, BZ, FH, FW, LAYERS, TH, TW, layersCanvas, paintFront, paintTopItems, tx, tz, type Built, type SoilLayer } from './cutaway';
 import { makeAir, makeExplosion, makeFire, makeSmoke, type Air, type AirKind, type Explosion, type Fire, type Smoke } from '../kit';
 import { FONT, H, W, clamp01, easeBack, easeInOut, easeOut, fit, font, lerp, markLightFrame, prog, registerPreset, rrect, withAlpha, type Ctx, type Env } from '../engine';
+import { gpuUsed, onGpuIdle } from '../kit/gpuIdle';
 
 // Dioramas: the backyard cutaway's look for any story. A block of ground floats in the sky and turns slowly; each
 // line adds pieces that stay (placed automatically so they never overlap), takes some away, or makes something happen
@@ -2207,6 +2208,7 @@ function drawBlock(ctx: Ctx, env: Env, beats: StoryBeat[], i: number, t: number,
   const fast = perfNow().fast3d;
   const rh = half ? Math.round((RW * fr.h) / fr.w) : RH;
   const key = `${fast}:${ground}:${rh}`;
+  gpuUsed();
   let st = stages.get(fr.slot);
   if (st && st.key !== key) {
     st.renderer.dispose();
@@ -3089,3 +3091,13 @@ function chip(ctx: Ctx, text: string, x: number, y: number, k: number, hi: strin
 }
 
 registerPreset('diorama', draw);
+
+// Three minutes without a render: give this module's graphics memory back (src/render/kit/gpuIdle.ts).
+onGpuIdle('diorama', () => {
+  for (const st of stages.values()) {
+    st.renderer.dispose();
+    st.renderer.forceContextLoss();
+  }
+  stages.clear();
+  plans.clear();
+});

@@ -172,6 +172,8 @@ function describe(a: McpActivity): { text: string; icon: typeof Zap; site?: Site
       return { text: `Attached ${a.tool.endsWith('reel') ? 'a video' : a.tool.endsWith('slides') ? 'a slideshow' : 'a picture'}${on}`, icon: Send, site, quiet: false };
     case 'mark_posted':
       return { text: 'Posted a reel', icon: Send, quiet: false };
+    case 'post_short':
+      return { text: 'Posted a YouTube Short', icon: Send, site: 'youtube', quiet: false };
     case 'create_reel':
     case 'duplicate_reel':
     case 'make_hook_variants':
@@ -194,6 +196,8 @@ function describe(a: McpActivity): { text: string; icon: typeof Zap; site?: Site
       return { text: 'Checked a reel frame by frame', icon: Eye, quiet: true };
     case 'log_session':
       return { text: 'Logged a session', icon: Activity, quiet: false };
+    case 'hub_watch':
+      return { text: `Watched${on} (Marketo itself, no AI)`, icon: Eye, site, quiet: false };
     case 'record_account_stats':
     case 'record_reel_metrics':
       return { text: 'Recorded new numbers', icon: LineChart, quiet: false };

@@ -7,11 +7,12 @@ import { STICK_FLAG, STICK_GEAR, STICK_HELP, STICK_SHIRTS, stickScreenStart } fr
 import { DUO_FLAG, DUO_HELP, DUO_SETS, duoLines } from './duo';
 import { BLOX_FLAG, BLOX_HELP, BLOX_LOOK_A, BLOX_LOOK_B, BLOX_LOOK_HELP, BLOX_SETS, BLOX_TIMES } from './blox';
 import { MORPH_FLAG, MORPH_HELP } from './morph';
+import { SAAS_FLAG, SAAS_HELP } from './saas';
 import { LECTURE_FLAG, LECTURE_HELP } from './lecture';
 import { SPACE_FLAG, SPACE_HELP } from './space';
 import { CUT_FLAG, CUT_HELP } from './cutaway';
 import { PS2_CAST_NAMES, PS2_FLAG, PS2_HELP, PS2_SETS } from './ps2';
-import { FLAT_ANIMALS_HELP, FLAT_CAST_HELP, TWIST_PAUSE, TOWN_CAST_HELP, TOWN_FLAG, TOWN_HELP, TOWN_MOODS, TOWN_PLACES, TOWN_THINGS } from './town';
+import { FLAT_ANIMALS_HELP, FLAT_CAST_HELP, FLAT_LANDMARKS_HELP, TWIST_PAUSE, TOWN_CAST_HELP, TOWN_FLAG, TOWN_HELP, TOWN_MOODS, TOWN_PLACES, TOWN_THINGS } from './town';
 import { MADE_HELP } from './townWorld';
 import { SCENE_CAST_HELP, SCENE_FLAG, SCENE_GRADES, SCENE_HELP, SCENE_LIGHTS, SCENE_SETS } from './scene';
 import { INK_CAST_NAMES, INK_FLAG, INK_HELP, INK_PALETTES, INK_SETS } from './ink';
@@ -96,7 +97,7 @@ export function parseFx(tok: string): Fx | null {
  */
 export const PRESET_PACE: Record<string, number> = { flat: 0.9 };
 
-export const VOICED_PRESETS = ['story', 'narrated', 'meme', 'stickman', 'blox', 'slides', 'duo', 'morph', 'lecture', 'space', 'cutaway', 'diorama', 'ps2', 'ink', 'tv', 'hose', 'pixel', 'town', 'flat', 'scene', 'mind'];
+export const VOICED_PRESETS = ['story', 'narrated', 'meme', 'stickman', 'blox', 'slides', 'duo', 'morph', 'lecture', 'space', 'cutaway', 'diorama', 'ps2', 'ink', 'tv', 'hose', 'pixel', 'town', 'flat', 'scene', 'mind', 'saas'];
 export const isVoiced = (preset: string): boolean => VOICED_PRESETS.includes(preset);
 
 export const ACCENTS: Record<string, [string, string, string]> = {
@@ -295,10 +296,10 @@ export const PRESETS: PresetMeta[] = [
     fields: [
       { key: 'video', label: 'Video', type: 'file', fileKind: 'video', default: '', help: 'Screen recording or any clip.' },
       { key: 'start', label: 'Start at (s)', type: 'number', default: 0, min: 0, max: 3600, step: 0.1 },
-      { key: 'seconds', label: 'Length (s)', type: 'number', default: 12, min: 2, max: 90, step: 0.5 },
+      { key: 'seconds', label: 'Length (s)', type: 'number', default: 12, min: 2, max: 900, step: 0.5, help: 'Usually 90 s at most, 15 minutes the most this computer can make. Longer than 90 s is the user\'s call: Shorts and Reels take up to 3 minutes, and on YouTube one copyright claim blocks a Short over 1 minute everywhere.' },
       { key: 'fit', label: 'Framing', type: 'select', default: 'blur', options: ['blur', 'cover', 'full', 'split'], help: 'blur = whole frame over a blurred copy (landscape recordings). cover = fill 9:16, slightly dimmed for the hook. full = fill 9:16 untouched (a finished vertical video made elsewhere). split = a stream clip: the facecam on top, the gameplay below.' },
       { key: 'cam', label: 'Facecam area', type: 'text', default: '', help: 'Split framing: where the streamer\'s camera is in the video, as "x,y,w,h" fractions of the frame (0.72,0.05,0.26,0.3 = top right). Empty = no camera: the gameplay fills the screen.' },
-      { key: 'game', label: 'Area to show', type: 'text', default: '', help: 'Split framing: the part of the frame to show below the camera (the gameplay). Cover framing: the part of the recording that fills the screen, e.g. the one panel that matters in a wide app window (desktop text is too small to read at phone width otherwise); it can move: "0 | x,y,w,h; 8.5 | x,y,w,h" glides to each area at its time (follow the action). "x,y,w,h" fractions of the frame. Empty = the middle of the whole frame.' },
+      { key: 'game', label: 'Area to show', type: 'text', default: '', help: 'Split framing: the part of the frame to show below the camera (the gameplay). Cover framing: the part of the recording that fills the screen, e.g. the one panel that matters in a wide app window (desktop text is too small to read at phone width otherwise); it can move: "0 | x,y,w,h; 8.5 | x,y,w,h" glides to each area at its time (follow the action). "x,y,w,h" fractions of the frame. Empty = the middle of the whole frame. auto (cover framing) = it follows the action by itself: the hub reads the recording and pans to where it changes (typing, clicks, a panel opening), so a wide app window reads on a phone without reading areas off the frames.' },
       { key: 'source', label: 'Source clip', type: 'text', default: '', help: 'The Twitch / Kick clip, or the YouTube video at the part\'s start (…&t=123s), this reel is cut from (clipping style): keeps the same clip from being used twice.' },
       { key: 'sound', label: "Keep the clip's sound", type: 'toggle', default: false, help: 'Use the audio that is in the video file (a finished video with its own voice and music).' },
       { key: 'zoom', label: 'Slow punch-in', type: 'toggle', default: true },
@@ -526,7 +527,7 @@ export const PRESETS: PresetMeta[] = [
           '1 | And I turned its arm myself. | me:reach:smirk | | statue | | shot=low',
           '1 | This morning, the whole town was at our door. | me:shock, crowd:wave:happy | DINNER | | | set=home day crowd=14 flash',
         ].join('\n'),
-        help: TOWN_HELP + FX_HELP,
+        help: TOWN_HELP + FLAT_LANDMARKS_HELP + FX_HELP,
       },
       { key: 'cast', label: 'Cast', type: 'lines', default: ['me | kid;skin=tan;shirt=#E5484D;pants=#1F2937;hair=swoop:#2B1B10;hat=cap:#E5484D', 'mom | skin=tan;shirt=#3B82F6;pants=#374151;hair=long:#2B1B10;item=apron'].join('\n'), help: TOWN_CAST_HELP },
       { key: 'world', label: 'World', type: 'lines', default: '', help: MADE_HELP },
@@ -565,7 +566,7 @@ export const PRESETS: PresetMeta[] = [
           '1 | Sand pours onto the rail, right under the wheel. | driver:cheer:happy | GRIP | | | day',
           '1 | And thousands of tonnes start moving again. | driver:wave:grin, crowd:cheer | | | | crowd=12 shot=wide flash',
         ].join('\n'),
-        help: TOWN_HELP + FLAT_ANIMALS_HELP + FX_HELP + ' A row flagged card shows a Reddit post card over the scene (the Reddit field fills its header); that row\'s sentence is the post title, read out, so it carries no captions.',
+        help: TOWN_HELP + FLAT_ANIMALS_HELP + FLAT_LANDMARKS_HELP + FX_HELP + ' A row flagged card shows a Reddit post card over the scene (the Reddit field fills its header); that row\'s sentence is the post title, read out, so it carries no captions.',
       },
       { key: 'reddit', label: 'Reddit card', type: 'text', default: '', help: 'For a Reddit story (rows flagged card): r/<community> · u/<made-up name> · <votes>;<comments>, e.g. "r/AmItheAsshole · u/quietbaker · 9.5K;1.2K". Empty = no card.' },
       { key: 'cast', label: 'Cast', type: 'lines', default: ['driver | skin=light;hair=short:#3A2A1E;item=conductor+mustache'].join('\n'), help: FLAT_CAST_HELP },
@@ -708,6 +709,41 @@ export const PRESETS: PresetMeta[] = [
       { key: 'wps', label: 'Reading speed (words/s)', type: 'number', default: 3, min: 1.5, max: 8, step: 0.1, hidden: true },
       { key: 'motion', label: 'Motion', type: 'select', default: 'calm', options: ['calm', 'kinetic'], hidden: true },
       { key: 'loop', label: 'Loop', type: 'toggle', default: true, help: 'The last state morphs back into the first, so it replays with no seam (no end card).' },
+      ...COMMON.map((f) => (f.key === 'cta_seconds' ? { ...f, default: 0 } : f)),
+    ],
+  },
+  {
+    id: 'saas',
+    name: 'Product ad',
+    tagline: 'A software ad the way AI tools launch in 2026: the real app in a framed window that leans in 3D and zooms by itself onto whatever is happening, huge type landing word by word on the beat, and drawn UI (a chat that types, a terminal, a receipts stack, feature and plan cards, an app map, notifications) between the shots.',
+    inspiredBy: 'Launch videos of AI and SaaS tools on X and TikTok (Screen Studio-style auto-zoom demos, kinetic-type trailers, "I cancelled 5 subscriptions" receipts posts)',
+    fields: [
+      {
+        key: 'beats',
+        label: 'Scenes',
+        type: 'lines',
+        default: [
+          // Rival prices only as krypt_tools has them (Krypt Code's rivals, third-party price pages, December 2026).
+          '1.6 | You pay for *three* AI plans. | type | | | | big',
+          '3.2 | | receipts | ChatGPT Plus $20/mo // Claude Pro $20/mo // Google AI Pro $19.99/mo | Krypt Code Pro $20/mo',
+          '1.4 | One plan, *every* model. | type',
+          '3.4 | Ask it anything | screen | 0 | It builds while you watch | tilt',
+          '3.0 | | convo | me: make me a landing page // ai: On it. Writing the page, the styles and the form. // ai: Done. Open it at localhost:3000',
+          '2.6 | What you *get* | cards | Every model: Claude, GPT, Gemini, Grok // Plan mode: works it out before it edits // Terminal or desktop: the same agent',
+          '2.2 | | end | krypt.cc/code | A coding agent. Every model.',
+        ].join('\n'),
+        help: SAAS_HELP + ' ' + FX_HELP,
+      },
+      { key: 'product', label: 'Product name', type: 'text', default: 'Krypt Code', help: 'Shown on the end scene, the window bar and the notifications. For the Krypt brand, a Krypt tool\'s name exactly as krypt_tools has it; for another brand, the user\'s own product.' },
+      { key: 'video', label: 'Screen recording', type: 'file', fileKind: 'video', default: '', help: 'The app at work (record_screen makes one). Each screen scene picks its own start second; the window zooms in on whatever moves by itself.' },
+      { key: 'look', label: 'Look', type: 'select', default: 'dark', options: ['dark', 'light'], help: 'dark = near-black stage with soft accent light (most AI launches); light = pale stage, white cards (clean SaaS).' },
+      { key: 'zoom', label: 'Auto zoom', type: 'select', default: 'auto', options: ['auto', 'gentle', 'off'], help: 'auto = the window glides in on where the recording changes (typing, a click, a panel opening) and back out when the whole screen changes; gentle = the same, less close; off = the whole window always.' },
+      { key: 'tilt', label: '3D lean', type: 'select', default: 'first', options: ['first', 'all', 'off'], help: 'first = the first screen scene leans back in 3D and settles flat (a launch-trailer move), the rest are flat unless their row says tilt; all = every screen scene leans; off = none.' },
+      { key: 'cursor', label: 'Cursor', type: 'toggle', default: true, help: 'A drawn pointer that clicks the lit plan and the end link (screen scenes show the recording\'s own pointer).' },
+      ...VOICE_FIELDS.map((f) => (f.key === 'voiceover' ? { ...f, default: false } : f.key === 'bed' ? { ...f, default: 'pulse' } : f.key === 'bed_volume' ? { ...f, default: 0.7 } : f)),
+      { key: 'gap', label: 'Pause between lines (s)', type: 'number', default: 0.15, min: 0, max: 1.5, step: 0.02, hidden: true },
+      { key: 'wps', label: 'Reading speed (words/s)', type: 'number', default: 4, min: 1.5, max: 8, step: 0.1, hidden: true },
+      { key: 'motion', label: 'Motion', type: 'select', default: 'kinetic', options: ['kinetic', 'calm'], hidden: true },
       ...COMMON.map((f) => (f.key === 'cta_seconds' ? { ...f, default: 0 } : f)),
     ],
   },
@@ -1239,6 +1275,7 @@ export function timingFor(presetId: string, f: Fields): Timing {
     case 'flat':
     case 'scene':
     case 'mind':
+    case 'saas':
     case 'slides': {
       const b = storyBeats(f);
       body = b.length ? b[b.length - 1].start + b[b.length - 1].dur : 3;
@@ -1362,7 +1399,7 @@ function beatFlags(raw: string): { theme: '' | 'light' | 'dark'; wipe: boolean; 
     else if (tok.startsWith('speed=')) {
       const s = Number(tok.slice(6));
       if (Number.isFinite(s) && s > 0) out.speed = Math.min(1.5, Math.max(0.7, s));
-    } else if (STICK_FLAG.test(tok) || SLIDE_FLAG.test(tok) || DUO_FLAG.test(tok) || BLOX_FLAG.test(tok) || MORPH_FLAG.test(tok) || LECTURE_FLAG.test(tok) || SPACE_FLAG.test(tok) || CUT_FLAG.test(tok) || DIO_FLAG.test(tok) || PS2_FLAG.test(tok) || INK_FLAG.test(tok) || TV_FLAG.test(tok) || HOSE_FLAG.test(tok) || PIXEL_FLAG.test(tok) || TOWN_FLAG.test(tok) || SCENE_FLAG.test(tok) || MIND_FLAG.test(tok)) out.tags.push(tok);
+    } else if (STICK_FLAG.test(tok) || SLIDE_FLAG.test(tok) || DUO_FLAG.test(tok) || BLOX_FLAG.test(tok) || MORPH_FLAG.test(tok) || LECTURE_FLAG.test(tok) || SPACE_FLAG.test(tok) || CUT_FLAG.test(tok) || DIO_FLAG.test(tok) || PS2_FLAG.test(tok) || INK_FLAG.test(tok) || TV_FLAG.test(tok) || HOSE_FLAG.test(tok) || PIXEL_FLAG.test(tok) || TOWN_FLAG.test(tok) || SCENE_FLAG.test(tok) || MIND_FLAG.test(tok) || SAAS_FLAG.test(tok)) out.tags.push(tok);
     // Anything else (an old per-line voice name) is ignored: one voice per reel.
   }
   return out;
@@ -1371,7 +1408,7 @@ function beatFlags(raw: string): { theme: '' | 'light' | 'dark'; wipe: boolean; 
 /** Whether a column holds only flags (never spoken). */
 const flagsOnly = (s: string): boolean => {
   const toks = flagTokens(s);
-  return toks.length > 0 && toks.every((t) => /^(?:light|dark|wipe|pause=[\d.]+|speed=[\d.]+)$/.test(t) || LAYOUTS.includes(t) || STICK_FLAG.test(t) || SLIDE_FLAG.test(t) || DUO_FLAG.test(t) || BLOX_FLAG.test(t) || MORPH_FLAG.test(t) || LECTURE_FLAG.test(t) || SPACE_FLAG.test(t) || CUT_FLAG.test(t) || DIO_FLAG.test(t) || PS2_FLAG.test(t) || INK_FLAG.test(t) || TV_FLAG.test(t) || HOSE_FLAG.test(t) || PIXEL_FLAG.test(t) || TOWN_FLAG.test(t) || SCENE_FLAG.test(t) || MIND_FLAG.test(t) || !!parseFx(t));
+  return toks.length > 0 && toks.every((t) => /^(?:light|dark|wipe|pause=[\d.]+|speed=[\d.]+)$/.test(t) || LAYOUTS.includes(t) || STICK_FLAG.test(t) || SLIDE_FLAG.test(t) || DUO_FLAG.test(t) || BLOX_FLAG.test(t) || MORPH_FLAG.test(t) || LECTURE_FLAG.test(t) || SPACE_FLAG.test(t) || CUT_FLAG.test(t) || DIO_FLAG.test(t) || PS2_FLAG.test(t) || INK_FLAG.test(t) || TV_FLAG.test(t) || HOSE_FLAG.test(t) || PIXEL_FLAG.test(t) || TOWN_FLAG.test(t) || SCENE_FLAG.test(t) || MIND_FLAG.test(t) || SAAS_FLAG.test(t) || !!parseFx(t));
 };
 
 /** A beat row's spoken line and its flags. */
@@ -1532,10 +1569,21 @@ export function storyVideoTime(f: Fields, t: number, beats = storyBeats(f), vide
     }
     return null;
   }
+  // Product ads: a cut out of a screen scene blows the window up and fades it over the next scene's first 0.2 s, so
+  // the recording holds its last frame through that moment.
+  const bi = beats.indexOf(b);
+  if (f.tilt !== undefined && f.product !== undefined && b.visual !== 'screen' && bi > 0 && t - b.start < 0.2 && beats[bi - 1].visual === 'screen') {
+    const pb = beats[bi - 1];
+    const rate = Number(pb.tags.find((x) => x.startsWith('rate='))?.slice(5) ?? 1);
+    return Math.max(0, screenStart(pb.a) + pb.dur * (rate > 1 ? Math.min(30, rate) : 1));
+  }
   // Story and meme screen beats: a = the start second. Stickman beats: a laptop / monitor / screen / phone prop's value.
   const from = b.visual === 'screen' ? screenStart(b.a) : stickScreenStart(b.b);
   if (from === null) return null;
   let local = Math.min(t, b.start + b.dur) - b.start;
+  // Product ads: rate=N plays the recording N times faster (a timelapse of real work).
+  const rate = b.visual === 'screen' ? Number(b.tags.find((x) => x.startsWith('rate='))?.slice(5) ?? 1) : 1;
+  if (rate > 1) local *= Math.min(30, rate);
   // A freeze effect stops the video from its time on.
   const freeze = b.fx.find((x) => x.kind === 'freeze');
   if (freeze) local = Math.min(local, freeze.at);
